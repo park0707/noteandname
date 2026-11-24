@@ -8399,7 +8399,7 @@ export default function WorldMap({
                 /* 2. 폴백: 기존 인물 관계도 노드 리스트 */
                 relationNodes.filter(node => !characterSelectorSearch.trim() || node.name.toLowerCase().includes(characterSelectorSearch.trim().toLowerCase())).length === 0 ? (
                   <div className="text-center py-8 text-xs text-gray-500">
-                    등록된 아카이브 및 인물 관계도 대상이 없습니다.
+                    등록된 아카이브 및 캐릭터 관계 캔버스 대상이 없습니다.
                   </div>
                 ) : (
                   relationNodes

@@ -190,7 +190,7 @@ function PanelRenderer(props: PanelRendererProps) {
       case 'naming':
         return 'AI 작명 엔진';
       case 'relations':
-        return '인물 관계도';
+        return '캐릭터 관계 캔버스';
       case 'history':
         return '캐릭터 히스토리';
 
@@ -442,6 +442,7 @@ function PanelRenderer(props: PanelRendererProps) {
         {panel.activeFeature === 'relations' && (
           <RelationsMap
             isDark={isDark}
+            projectId={selectedProject.id}
             relationNodes={relationNodes}
             setRelationNodes={setRelationNodes}
             archiveItems={archiveItems}

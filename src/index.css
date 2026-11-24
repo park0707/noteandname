@@ -1081,3 +1081,15 @@ kbd {
     opacity: 1;
     transform: translateY(0);
 }
+
+/* 캐릭터 관계 캔버스: 연결 점(Handle) 시각 노출 완전 차단 (엣지 좌표 측정 및 전체 카드 연결 영역 보존) */
+.novelflow-relations-canvas .react-flow__handle {
+    opacity: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+
+.novelflow-relations-canvas:not(.is-connecting-mode) .react-flow__handle {
+    pointer-events: none !important;
+}

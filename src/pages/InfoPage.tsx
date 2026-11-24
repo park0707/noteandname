@@ -142,7 +142,7 @@ function TermsContent({ isDark }: { isDark: boolean }) {
         <ul>
           <Li>AI 기반 소설 작명 엔진</Li>
           <Li>한글 자모 유사도 필터</Li>
-          <Li>인물 관계도 시각화 캔버스</Li>
+          <Li>캐릭터 관계 캔버스</Li>
           <Li>복선 타임라인 관리</Li>
           <Li>세계관 지도 및 스마트 집필 환경</Li>
           <Li>기타 창작 보조 도구</Li>
@@ -207,7 +207,7 @@ function PrivacyContent({ isDark }: { isDark: boolean }) {
       <Section title="2. 개인정보의 처리 목적" isDark={isDark}>
         <ul>
           <Li>회원 가입 및 본인 확인</Li>
-          <Li>서비스 제공 (AI 작명, 관계도, 타임라인 등)</Li>
+          <Li>서비스 제공 (AI 작명, 캐릭터 관계 캔버스, 타임라인 등)</Li>
           <Li>창작 데이터 저장 및 동기화</Li>
           <Li>서비스 개선 및 신규 기능 개발</Li>
           <Li>고객 문의 및 불만 처리</Li>
@@ -440,10 +440,10 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
                 <td className="px-3 py-2">3D 그래픽 렌더링 Engine</td>
               </tr>
               <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
-                <td className="px-3 py-2 font-semibold">React Flow (v11)</td>
+                <td className="px-3 py-2 font-semibold">@xyflow/react (React Flow v12)</td>
                 <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
                 <td className="px-3 py-2 font-mono">Copyright (c) webkid GmbH / xyflow</td>
-                <td className="px-3 py-2">노드 에디터 다이어그램</td>
+                <td className="px-3 py-2">캐릭터 관계 캔버스 다이어그램</td>
               </tr>
               <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
                 <td className="px-3 py-2 font-semibold">React Resizable Panels</td>

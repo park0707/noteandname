@@ -202,9 +202,9 @@
 - **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
 
 #### `src/components/workspace/RelationsMap.tsx`
-- **역할**: 인물 간 관계를 2D 캔버스 위 마우스 드래그 배치 및 SVG 커스텀 관계선 연결 시각화 도구.
-- **어떤 파일을 사용**: `src/components/workspace/types.ts`
-- **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
+- **역할**: 캐릭터 관계 캔버스 컴포넌트. `@xyflow/react` (v12, MIT) 기반으로 캐릭터 노드 드래그 배치, 네이티브 다크/라이트 테마(`colorMode`), 관계선 시각화 및 아카이브 양방향 동기화 제공.
+- **어떤 파일을 사용**: `@xyflow/react`, `src/components/workspace/types.ts`, `lucide-react`
+- **어떤 파일에서 사용됨**: `src/components/workspace/WorkspaceLayoutManager.tsx`
 
 #### `src/components/workspace/ForeshadowingTimeline.tsx`
 - **역할**: 소설 회차별 미회수 복선 등록 및 회수 현황 추적 타임라인.
