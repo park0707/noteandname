@@ -116,6 +116,8 @@ graph TD
 
 ## 4. 캐릭터 히스토리 (Character History)
 
+> **상세 구현 명세서 참조**: 본 섹션의 엔드투엔드 데이터 모델(TypeScript & Supabase DDL), 아카이브 통합 타임라인 UI, `CSS.highlights` 기반 에디터 무변이 인라인 호버 툴팁, 회차 탈고 기반 AI 반자동 상태 추출 및 4중 비용 방어 설계는 [character_dynamic_history_spec.md](file:///c:/project/noteandname/Documents/specs/character_dynamic_history_spec.md)에 구체화되어 있습니다.
+
 각 등장인물의 서사 흐름, 외모/지위 변화, 그리고 사건에 따른 아크 성장 추적 시스템을 구축합니다.
 
 ### 4.1 인물 정보 연동 회차별 로그 캘린더

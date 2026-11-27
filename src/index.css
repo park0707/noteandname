@@ -1082,6 +1082,17 @@ kbd {
     transform: translateY(0);
 }
 
+/* 캐릭터 관계 캔버스: 드래그 영역 선택(Marquee) 및 다중 선택 그룹 박스 스타일 */
+.novelflow-relations-canvas {
+    --xy-selection-background-color: rgba(94, 106, 210, 0.14);
+    --xy-selection-border: 1.5px dashed rgba(94, 106, 210, 0.85);
+}
+
+.novelflow-relations-canvas .react-flow__selection,
+.novelflow-relations-canvas .react-flow__nodesselection-rect {
+    border-radius: 10px;
+}
+
 /* 캐릭터 관계 캔버스: 연결 점(Handle) 시각 노출 완전 차단 (엣지 좌표 측정 및 전체 카드 연결 영역 보존) */
 .novelflow-relations-canvas .react-flow__handle {
     opacity: 0 !important;
@@ -1093,3 +1104,20 @@ kbd {
 .novelflow-relations-canvas:not(.is-connecting-mode) .react-flow__handle {
     pointer-events: none !important;
 }
+
+/* 캐릭터 관계 캔버스: 서식 목록 긴 이름 슬라이드(Marquee) 애니메이션 */
+@keyframes novelflow-marquee-slide {
+    0%, 15% {
+        transform: translateX(0%);
+    }
+    85%, 100% {
+        transform: translateX(calc(-100% + 6.5rem));
+    }
+}
+
+.novelflow-marquee-track {
+    display: inline-block;
+    white-space: nowrap;
+    animation: novelflow-marquee-slide 4.2s ease-in-out infinite alternate;
+}
+

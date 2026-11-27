@@ -10,9 +10,11 @@ import {
   Position,
   ConnectionMode,
   ConnectionLineType,
-  MarkerType,
+  SelectionMode,
   applyNodeChanges,
   getBezierPath,
+  getSmoothStepPath,
+  getStraightPath,
   useInternalNode,
 } from '@xyflow/react';
 import type {
@@ -23,6 +25,7 @@ import type {
   InternalNode,
   NodeChange,
   OnNodeDrag,
+  SelectionDragHandler,
   NodeMouseHandler,
   EdgeMouseHandler,
   OnConnect,
@@ -46,8 +49,34 @@ import {
   Unlink,
   Eye,
   ArrowRight,
+  BookmarkPlus,
+  BookmarkCheck,
+  ChevronDown,
+  AlertCircle,
+  Hand,
+  SquareDashedMousePointer,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 import type { Node, ArchiveItem, ArchiveCategory } from './types';
+
+/** 캔버스 관계선 위 및 서식 목록의 기본 표시 최대 글자 수 (N = 8) */
+const MAX_CANVAS_LABEL_CHARS = 8;
+
+/** 실행 취소(Undo) / 다시 실행(Redo) 최대 보관 스냅샷 수 */
+const MAX_HISTORY_STEPS = 50;
+
+const RELATION_TEMPLATES_STORAGE_KEY = 'novelflow_relation_templates_v1';
+
+export type RelationLineStyle = 'solid' | 'dashed' | 'dotted';
+export type RelationCurveType = 'bezier' | 'smoothstep' | 'step' | 'straight';
+export type RelationMarkerShape =
+  | 'none'
+  | 'arrowClosed'
+  | 'arrow'
+  | 'circle'
+  | 'diamond'
+  | 'bar';
 
 interface RelationsMapProps {
   isDark: boolean;
@@ -64,8 +93,28 @@ interface RelationEdgeItem {
   to: string;
   label: string;
   color: string;
-  dashed: boolean;
+  lineStyle?: RelationLineStyle;
+  curveType?: RelationCurveType;
+  startMarker?: RelationMarkerShape;
+  endMarker?: RelationMarkerShape;
+  // 레거시 하위 호환 프로퍼티
+  dashed?: boolean;
   directed?: boolean;
+}
+
+interface RelationHistorySnapshot {
+  nodes: Node[];
+  links: RelationEdgeItem[];
+}
+
+interface RelationPresetTemplate {
+  id: string;
+  name: string;
+  color: string;
+  lineStyle: RelationLineStyle;
+  curveType: RelationCurveType;
+  startMarker: RelationMarkerShape;
+  endMarker: RelationMarkerShape;
 }
 
 type RelationNodeData = {
@@ -80,8 +129,10 @@ type RelationFlowNode = FlowNode<RelationNodeData, 'relationCharacter'>;
 type RelationEdgeData = {
   labelText: string;
   color: string;
-  dashed: boolean;
-  directed?: boolean;
+  lineStyle: RelationLineStyle;
+  curveType: RelationCurveType;
+  startMarker: RelationMarkerShape;
+  endMarker: RelationMarkerShape;
   isDark: boolean;
   onSelectEdge: (edgeId: string, clientX: number, clientY: number) => void;
 };
@@ -106,17 +157,80 @@ interface EdgeEditorState {
 }
 
 const DEFAULT_RELATION_LINKS: RelationEdgeItem[] = [
-  { id: 'rel-default-1', from: '1', to: '2', label: '동료', color: '#2ECC71', dashed: false },
-  { id: 'rel-default-2', from: '1', to: '3', label: '적대', color: '#E2487A', dashed: false },
+  {
+    id: 'rel-default-1',
+    from: '1',
+    to: '2',
+    label: '동료',
+    color: '#2ECC71',
+    lineStyle: 'solid',
+    curveType: 'bezier',
+    startMarker: 'none',
+    endMarker: 'none',
+  },
+  {
+    id: 'rel-default-2',
+    from: '1',
+    to: '3',
+    label: '적대',
+    color: '#E2487A',
+    lineStyle: 'solid',
+    curveType: 'bezier',
+    startMarker: 'none',
+    endMarker: 'arrowClosed',
+  },
 ];
 
-const RELATION_PRESETS: { label: string; color: string }[] = [
-  { label: '동료', color: '#2ECC71' },
-  { label: '적대', color: '#E2487A' },
-  { label: '가족/혈연', color: '#F59E0B' },
-  { label: '연인/호감', color: '#EC4899' },
-  { label: '사제/조력', color: '#38BDF8' },
-  { label: '주종/계약', color: '#A855F7' },
+const DEFAULT_RELATION_TEMPLATES: RelationPresetTemplate[] = [
+  {
+    id: 'tpl-default-ally',
+    name: '동료',
+    color: '#2ECC71',
+    lineStyle: 'solid',
+    curveType: 'bezier',
+    startMarker: 'none',
+    endMarker: 'none',
+  },
+  {
+    id: 'tpl-default-hostile',
+    name: '적대',
+    color: '#E2487A',
+    lineStyle: 'dashed',
+    curveType: 'bezier',
+    startMarker: 'arrowClosed',
+    endMarker: 'arrowClosed',
+  },
+];
+
+const QUICK_COLOR_SWATCHES = [
+  '#2ECC71',
+  '#E2487A',
+  '#5E6AD2',
+  '#F59E0B',
+  '#38BDF8',
+  '#A855F7',
+];
+
+const LINE_STYLE_OPTIONS: { value: RelationLineStyle; label: string }[] = [
+  { value: 'solid', label: '실선' },
+  { value: 'dashed', label: '파선' },
+  { value: 'dotted', label: '점선' },
+];
+
+const CURVE_TYPE_OPTIONS: { value: RelationCurveType; label: string }[] = [
+  { value: 'bezier', label: '곡선' },
+  { value: 'smoothstep', label: '둥근 직각' },
+  { value: 'step', label: '각진 직각' },
+  { value: 'straight', label: '직선' },
+];
+
+const MARKER_SHAPE_OPTIONS: { value: RelationMarkerShape; label: string }[] = [
+  { value: 'none', label: '없음' },
+  { value: 'arrowClosed', label: '채운 화살표' },
+  { value: 'arrow', label: '열린 화살표' },
+  { value: 'circle', label: '원형' },
+  { value: 'diamond', label: '마름모' },
+  { value: 'bar', label: '수직선' },
 ];
 
 const CATEGORY_MAP: Record<
@@ -166,9 +280,36 @@ const CATEGORY_MAP: Record<
   },
 };
 
+/** 레거시 관계선 데이터를 신규 스타일 필드로 안전하게 정규화 */
+function resolveLineStyle(item: RelationEdgeItem): RelationLineStyle {
+  if (item.lineStyle && item.lineStyle !== ('double' as unknown)) {
+    return item.lineStyle;
+  }
+  return item.dashed ? 'dashed' : 'solid';
+}
+
+function resolveCurveType(item: RelationEdgeItem): RelationCurveType {
+  return item.curveType || 'bezier';
+}
+
+function resolveStartMarker(item: RelationEdgeItem): RelationMarkerShape {
+  return item.startMarker || 'none';
+}
+
+function resolveEndMarker(item: RelationEdgeItem): RelationMarkerShape {
+  if (item.endMarker) return item.endMarker;
+  return item.directed ? 'arrowClosed' : 'none';
+}
+
+/** 캔버스 관계선 위 배지에 표시할 이름을 최대 N(8)자로 제한 */
+function formatCanvasLabel(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= MAX_CANVAS_LABEL_CHARS) return trimmed;
+  return `${trimmed.slice(0, MAX_CANVAS_LABEL_CHARS)}...`;
+}
+
 /**
  * 두 노드 중심을 잇는 직선이 sourceNode 외곽 사각형 테두리와 만나는 교차점 및 방향(360°) 계산
- * (삼각함수 및 0 나누기 NaN 위험이 없는 Ray-Box 슬랩 교차 연산)
  */
 function getNodeBorderIntersection(
   sourceNode: InternalNode,
@@ -216,12 +357,81 @@ function getNodeBorderIntersection(
 }
 
 /**
+ * 양끝 도형(6종)을 위한 SVG <marker> 정의 렌더러
+ * orient="auto-start-reverse"를 사용하여 시작점(markerStart)과 끝점(markerEnd) 모두 외곽 테두리 방향에 맞게 회전
+ */
+function renderMarkerDef(
+  markerId: string,
+  shape: RelationMarkerShape,
+  color: string
+) {
+  if (shape === 'none') return null;
+
+  return (
+    <marker
+      id={markerId}
+      viewBox="0 0 14 14"
+      refX="11"
+      refY="7"
+      markerWidth="13"
+      markerHeight="13"
+      markerUnits="userSpaceOnUse"
+      orient="auto-start-reverse"
+    >
+      {shape === 'arrowClosed' && (
+        <path
+          d="M 1 2 L 12 7 L 1 12 z"
+          fill={color}
+          stroke={color}
+          strokeWidth="1"
+          strokeLinejoin="round"
+        />
+      )}
+      {shape === 'arrow' && (
+        <path
+          d="M 2 2 L 12 7 L 2 12"
+          fill="none"
+          stroke={color}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+      {shape === 'circle' && (
+        <circle cx="7" cy="7" r="4.2" fill={color} stroke={color} strokeWidth="1.2" />
+      )}
+      {shape === 'diamond' && (
+        <path
+          d="M 2 7 L 7 2 L 12 7 L 7 12 z"
+          fill={color}
+          stroke={color}
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+        />
+      )}
+      {shape === 'bar' && (
+        <line
+          x1="10"
+          y1="2"
+          x2="10"
+          y2="12"
+          stroke={color}
+          strokeWidth="2.4"
+          strokeLinecap="round"
+        />
+      )}
+    </marker>
+  );
+}
+
+/**
  * 커스텀 캐릭터 노드:
  * - 상·하단 하얀 점 UI 완전 배제
  * - 관계선 그리기 모드(isConnectMode) 활성화 시 카드 전체가 투명 Easy Connect 핸들로 작동
  */
 const RelationCharacterNode = memo(function RelationCharacterNode({
   data,
+  selected,
 }: NodeProps<RelationFlowNode>) {
   const fullOverlayHandleStyle = {
     position: 'absolute' as const,
@@ -239,6 +449,14 @@ const RelationCharacterNode = memo(function RelationCharacterNode({
     cursor: data.isConnectMode ? 'crosshair' : 'grab',
   };
 
+  const isHighlighted = Boolean(selected) && !data.isConnectMode;
+  const ringOffsetColor = data.isDark ? '#090A0C' : '#FAF8FA';
+  const resolvedBoxShadow = data.isConnectMode
+    ? `0 0 0 3px ${(data.borderColor || '#5E6AD2')}38, 0 4px 6px -1px rgb(0 0 0 / 0.15)`
+    : isHighlighted
+    ? `0 0 0 2px ${ringOffsetColor}, 0 0 0 4px #5E6AD2, 0 8px 20px -2px rgba(94, 106, 210, 0.42)`
+    : '0 4px 6px -1px rgb(0 0 0 / 0.1)';
+
   return (
     <div
       style={{
@@ -249,9 +467,7 @@ const RelationCharacterNode = memo(function RelationCharacterNode({
         fontSize: '12px',
         fontWeight: 700,
         padding: '8px 16px',
-        boxShadow: data.isConnectMode
-          ? `0 0 0 3px ${(data.borderColor || '#5E6AD2')}38, 0 4px 6px -1px rgb(0 0 0 / 0.15)`
-          : '0 4px 6px -1px rgb(0 0 0 / 0.1)',
+        boxShadow: resolvedBoxShadow,
         textAlign: 'center',
         minWidth: '100px',
         transition: 'none',
@@ -280,14 +496,14 @@ const RelationCharacterNode = memo(function RelationCharacterNode({
 });
 
 /**
- * 360° 외곽 테두리 자동 부착 플로팅 관계선 컴포넌트 (@xyflow/react Floating Edges 패턴)
+ * 360° 외곽 테두리 자동 부착 플로팅 관계선 컴포넌트
+ * - 선 유형(실선/파선/점선/이중선), 모서리 유형(곡선/둥근직각/직각/직선), 양끝 도형(각 6종) 지원
+ * - 라벨 배지 앞의 점 제거 및 최대 8자 축약 표시
  */
 const FloatingRelationEdge = memo(function FloatingRelationEdge({
   id,
   source,
   target,
-  style,
-  markerEnd,
   data,
 }: EdgeProps<RelationFlowEdge>) {
   const sourceNode = useInternalNode(source);
@@ -300,29 +516,95 @@ const FloatingRelationEdge = memo(function FloatingRelationEdge({
   const sourceHit = getNodeBorderIntersection(sourceNode, targetNode);
   const targetHit = getNodeBorderIntersection(targetNode, sourceNode);
 
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX: sourceHit.x,
-    sourceY: sourceHit.y,
-    sourcePosition: sourceHit.position,
-    targetX: targetHit.x,
-    targetY: targetHit.y,
-    targetPosition: targetHit.position,
-  });
-
+  const curveType: RelationCurveType = data?.curveType || 'bezier';
+  const lineStyle: RelationLineStyle = data?.lineStyle || 'solid';
+  const startMarker: RelationMarkerShape = data?.startMarker || 'none';
+  const endMarker: RelationMarkerShape = data?.endMarker || 'none';
   const color = data?.color || '#5E6AD2';
   const isDark = data?.isDark ?? true;
   const labelText = data?.labelText || '';
 
+  let edgePath = '';
+  let labelX = 0;
+  let labelY = 0;
+
+  if (curveType === 'straight') {
+    [edgePath, labelX, labelY] = getStraightPath({
+      sourceX: sourceHit.x,
+      sourceY: sourceHit.y,
+      targetX: targetHit.x,
+      targetY: targetHit.y,
+    });
+  } else if (curveType === 'smoothstep') {
+    [edgePath, labelX, labelY] = getSmoothStepPath({
+      sourceX: sourceHit.x,
+      sourceY: sourceHit.y,
+      sourcePosition: sourceHit.position,
+      targetX: targetHit.x,
+      targetY: targetHit.y,
+      targetPosition: targetHit.position,
+      borderRadius: 12,
+    });
+  } else if (curveType === 'step') {
+    [edgePath, labelX, labelY] = getSmoothStepPath({
+      sourceX: sourceHit.x,
+      sourceY: sourceHit.y,
+      sourcePosition: sourceHit.position,
+      targetX: targetHit.x,
+      targetY: targetHit.y,
+      targetPosition: targetHit.position,
+      borderRadius: 0,
+    });
+  } else {
+    [edgePath, labelX, labelY] = getBezierPath({
+      sourceX: sourceHit.x,
+      sourceY: sourceHit.y,
+      sourcePosition: sourceHit.position,
+      targetX: targetHit.x,
+      targetY: targetHit.y,
+      targetPosition: targetHit.position,
+    });
+  }
+
+  const startMarkerId = `rel-marker-start-${id}`;
+  const endMarkerId = `rel-marker-end-${id}`;
+  const markerStartUrl =
+    startMarker !== 'none' ? `url(#${startMarkerId})` : undefined;
+  const markerEndUrl = endMarker !== 'none' ? `url(#${endMarkerId})` : undefined;
+
+  const strokeDasharray =
+    lineStyle === 'dashed'
+      ? '7, 5'
+      : lineStyle === 'dotted'
+      ? '2, 4'
+      : undefined;
+
+  const displayLabel = formatCanvasLabel(labelText);
+
   return (
     <>
+      {(startMarker !== 'none' || endMarker !== 'none') && (
+        <defs>
+          {renderMarkerDef(startMarkerId, startMarker, color)}
+          {renderMarkerDef(endMarkerId, endMarker, color)}
+        </defs>
+      )}
+
       <BaseEdge
         id={id}
         path={edgePath}
-        style={style}
-        markerEnd={markerEnd}
+        style={{
+          stroke: color,
+          strokeWidth: lineStyle === 'dotted' ? 2.5 : 2.2,
+          strokeDasharray,
+          strokeLinecap: lineStyle === 'dotted' ? 'round' : 'butt',
+        }}
+        markerStart={markerStartUrl}
+        markerEnd={markerEndUrl}
         interactionWidth={24}
       />
-      {labelText && (
+
+      {displayLabel && (
         <EdgeLabelRenderer>
           <div
             style={{
@@ -338,7 +620,7 @@ const FloatingRelationEdge = memo(function FloatingRelationEdge({
                 e.stopPropagation();
                 data?.onSelectEdge?.(id, e.clientX, e.clientY);
               }}
-              title="클릭하여 관계 편집 또는 삭제"
+              title={`${labelText} (클릭하여 관계 편집 또는 삭제)`}
               className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shadow-sm transition-transform hover:scale-105 cursor-pointer ${
                 isDark
                   ? 'bg-[#121316]/95 text-[#EDEDEF]'
@@ -348,11 +630,7 @@ const FloatingRelationEdge = memo(function FloatingRelationEdge({
                 borderColor: `${color}66`,
               }}
             >
-              <span
-                className="inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle"
-                style={{ backgroundColor: color }}
-              />
-              {labelText}
+              {displayLabel}
             </button>
           </div>
         </EdgeLabelRenderer>
@@ -381,25 +659,61 @@ export default function RelationsMap({
   const [selectedCategory, setSelectedCategory] = useState<ArchiveCategory | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // 인터랙티브 관계선 그리기 모드 (Easy Connect)
+  // 인터랙티브 관계선 그리기 모드 (Easy Connect) 및 영역 드래그 다중 선택 모드
   const [isConnectMode, setIsConnectMode] = useState(false);
+  const [isSelectMode, setIsSelectMode] = useState(false);
 
-  // 캔버스 래퍼 및 플로팅 팝업 참조
+  // 루트 컨테이너, 캔버스 래퍼 및 플로팅 팝업 참조
+  const rootContainerRef = useRef<HTMLDivElement>(null);
   const canvasWrapperRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const edgeEditorRef = useRef<HTMLDivElement>(null);
+  const relNameInputRef = useRef<HTMLInputElement>(null);
   const lastPointerPosRef = useRef<{ x: number; y: number }>({ x: 220, y: 140 });
+  const isCanvasActiveRef = useRef(false);
 
   // 우클릭 컨텍스트 메뉴 상태 및 관계선 직접 편집 팝오버 상태
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [edgeEditor, setEdgeEditor] = useState<EdgeEditorState | null>(null);
 
-  // 관계 형성/편집 입력 폼 상태
+  // 관계 생성/편집 입력 폼 상태
   const [targetNodeId, setTargetNodeId] = useState('');
-  const [relLabel, setRelLabel] = useState('동료');
+  const [relLabel, setRelLabel] = useState('');
   const [relColor, setRelColor] = useState('#2ECC71');
-  const [relDashed, setRelDashed] = useState(false);
-  const [relDirected, setRelDirected] = useState(false);
+  const [relLineStyle, setRelLineStyle] = useState<RelationLineStyle>('solid');
+  const [relCurveType, setRelCurveType] = useState<RelationCurveType>('bezier');
+  const [relStartMarker, setRelStartMarker] = useState<RelationMarkerShape>('none');
+  const [relEndMarker, setRelEndMarker] = useState<RelationMarkerShape>('none');
+
+  // 필수 입력 검증 및 서식 UI 제어 상태
+  const [relNameError, setRelNameError] = useState('');
+  const [templateNotice, setTemplateNotice] = useState('');
+  const [isTemplateListOpen, setIsTemplateListOpen] = useState(false);
+
+  // 사용자 정의 관계 서식 목록 (localStorage 영구 저장)
+  const [relationTemplates, setRelationTemplates] = useState<RelationPresetTemplate[]>(() => {
+    try {
+      const saved = localStorage.getItem(RELATION_TEMPLATES_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {
+      console.error(e);
+    }
+    return DEFAULT_RELATION_TEMPLATES;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        RELATION_TEMPLATES_STORAGE_KEY,
+        JSON.stringify(relationTemplates)
+      );
+    } catch (e) {
+      console.error(e);
+    }
+  }, [relationTemplates]);
 
   // 프로젝트별 관계선 스토리지 키
   const effectiveProjectKey = useMemo(() => {
@@ -421,8 +735,105 @@ export default function RelationsMap({
     return DEFAULT_RELATION_LINKS;
   });
 
-  // 프로젝트 전환 시 해당 프로젝트의 관계선 복원
+  // Undo / Redo 통합 히스토리 스택 참조 및 툴바 버튼 활성 카운트 상태
+  const historyRef = useRef<{
+    undo: RelationHistorySnapshot[];
+    redo: RelationHistorySnapshot[];
+  }>({ undo: [], redo: [] });
+  const latestStateRef = useRef<RelationHistorySnapshot>({
+    nodes: relationNodes,
+    links: relationLinks,
+  });
+  const dragStartSnapshotRef = useRef<RelationHistorySnapshot | null>(null);
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
+
   useEffect(() => {
+    latestStateRef.current = {
+      nodes: relationNodes,
+      links: relationLinks,
+    };
+  }, [relationNodes, relationLinks]);
+
+  const pushHistory = useCallback((customSnapshot?: RelationHistorySnapshot) => {
+    const base = customSnapshot ?? latestStateRef.current;
+    const cloned: RelationHistorySnapshot = {
+      nodes: structuredClone(base.nodes),
+      links: structuredClone(base.links),
+    };
+    const nextUndo = [...historyRef.current.undo, cloned];
+    if (nextUndo.length > MAX_HISTORY_STEPS) {
+      nextUndo.shift();
+    }
+    historyRef.current = {
+      undo: nextUndo,
+      redo: [],
+    };
+    setHistoryCounts({ undo: nextUndo.length, redo: 0 });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (historyRef.current.undo.length === 0) return;
+
+    const prevSnapshot = historyRef.current.undo[historyRef.current.undo.length - 1];
+    const nextUndo = historyRef.current.undo.slice(0, -1);
+    const currentSnapshot: RelationHistorySnapshot = {
+      nodes: structuredClone(latestStateRef.current.nodes),
+      links: structuredClone(latestStateRef.current.links),
+    };
+    const nextRedo = [...historyRef.current.redo, currentSnapshot];
+    if (nextRedo.length > MAX_HISTORY_STEPS) {
+      nextRedo.shift();
+    }
+
+    historyRef.current = { undo: nextUndo, redo: nextRedo };
+    dragStartSnapshotRef.current = null;
+    const restoredNodes = structuredClone(prevSnapshot.nodes);
+    const restoredLinks = structuredClone(prevSnapshot.links);
+    latestStateRef.current = { nodes: restoredNodes, links: restoredLinks };
+
+    setRelationNodes(restoredNodes);
+    setRelationLinks(restoredLinks);
+    setContextMenu(null);
+    setEdgeEditor(null);
+    setHistoryCounts({ undo: nextUndo.length, redo: nextRedo.length });
+  }, [setRelationNodes]);
+
+  const handleRedo = useCallback(() => {
+    if (historyRef.current.redo.length === 0) return;
+
+    const nextSnapshot = historyRef.current.redo[historyRef.current.redo.length - 1];
+    const nextRedo = historyRef.current.redo.slice(0, -1);
+    const currentSnapshot: RelationHistorySnapshot = {
+      nodes: structuredClone(latestStateRef.current.nodes),
+      links: structuredClone(latestStateRef.current.links),
+    };
+    const nextUndo = [...historyRef.current.undo, currentSnapshot];
+    if (nextUndo.length > MAX_HISTORY_STEPS) {
+      nextUndo.shift();
+    }
+
+    historyRef.current = { undo: nextUndo, redo: nextRedo };
+    dragStartSnapshotRef.current = null;
+    const restoredNodes = structuredClone(nextSnapshot.nodes);
+    const restoredLinks = structuredClone(nextSnapshot.links);
+    latestStateRef.current = { nodes: restoredNodes, links: restoredLinks };
+
+    setRelationNodes(restoredNodes);
+    setRelationLinks(restoredLinks);
+    setContextMenu(null);
+    setEdgeEditor(null);
+    setHistoryCounts({ undo: nextUndo.length, redo: nextRedo.length });
+  }, [setRelationNodes]);
+
+  // 프로젝트 전환 시 해당 프로젝트의 관계선 복원 및 히스토리 스택 초기화
+  useEffect(() => {
+    historyRef.current = { undo: [], redo: [] };
+    dragStartSnapshotRef.current = null;
+    setHistoryCounts({ undo: 0, redo: 0 });
+
     try {
       const saved = localStorage.getItem(effectiveProjectKey);
       if (saved) {
@@ -449,7 +860,7 @@ export default function RelationsMap({
 
   // 컨테이너 경계 내 팝오버 좌표 클램핑 헬퍼
   const clampToCanvas = useCallback(
-    (rawX: number, rawY: number, popWidth = 288, popHeight = 340) => {
+    (rawX: number, rawY: number, popWidth = 310, popHeight = 460) => {
       const rect = canvasWrapperRef.current?.getBoundingClientRect();
       if (!rect) return { x: 24, y: 24 };
       const x = Math.max(12, Math.min(rawX, Math.max(12, rect.width - popWidth - 12)));
@@ -499,6 +910,29 @@ export default function RelationsMap({
     };
   }, [contextMenu, edgeEditor, isConnectMode]);
 
+  // 폼 상태 초기화 헬퍼
+  const loadRelationItemToForm = useCallback((item?: RelationEdgeItem) => {
+    setRelNameError('');
+    setTemplateNotice('');
+    setIsTemplateListOpen(false);
+
+    if (item) {
+      setRelLabel(item.label);
+      setRelColor(item.color);
+      setRelLineStyle(resolveLineStyle(item));
+      setRelCurveType(resolveCurveType(item));
+      setRelStartMarker(resolveStartMarker(item));
+      setRelEndMarker(resolveEndMarker(item));
+    } else {
+      setRelLabel('');
+      setRelColor('#2ECC71');
+      setRelLineStyle('solid');
+      setRelCurveType('bezier');
+      setRelStartMarker('none');
+      setRelEndMarker('none');
+    }
+  }, []);
+
   // 관계선 클릭/라벨 클릭 시 편집 팝오버 오픈
   const openEdgeEditorById = useCallback(
     (edgeId: string, clientX: number, clientY: number) => {
@@ -508,13 +942,10 @@ export default function RelationsMap({
       const rect = canvasWrapperRef.current?.getBoundingClientRect();
       const rawX = rect ? clientX - rect.left : lastPointerPosRef.current.x;
       const rawY = rect ? clientY - rect.top : lastPointerPosRef.current.y;
-      const { x, y } = clampToCanvas(rawX, rawY, 288, 350);
+      const { x, y } = clampToCanvas(rawX, rawY, 310, 460);
 
       setContextMenu(null);
-      setRelLabel(found.label);
-      setRelColor(found.color);
-      setRelDashed(found.dashed);
-      setRelDirected(Boolean(found.directed));
+      loadRelationItemToForm(found);
       setEdgeEditor({
         edgeId: found.id,
         fromId: found.from,
@@ -523,7 +954,7 @@ export default function RelationsMap({
         y,
       });
     },
-    [relationLinks, clampToCanvas]
+    [relationLinks, clampToCanvas, loadRelationItemToForm]
   );
 
   // relationNodes를 커스텀 RelationFlowNode 규격으로 변환
@@ -545,19 +976,47 @@ export default function RelationsMap({
     []
   );
 
-  // ReactFlow 제어용 로컬 노드 상태 (드래그 실시간 이동 반영)
+  // ReactFlow 제어용 로컬 노드 상태
   const [nodes, setNodes] = useState<RelationFlowNode[]>(() =>
     createFlowNodes(relationNodes, isDark, isConnectMode)
   );
 
-  // 외부 relationNodes, 테마, 연결 모드 변경 시 로컬 노드 상태 동기화
   useEffect(() => {
-    setNodes(createFlowNodes(relationNodes, isDark, isConnectMode));
+    setNodes((prevNodes) => {
+      const selectedLookup: { [key: string]: boolean } = {};
+      if (!isConnectMode) {
+        for (const pn of prevNodes) {
+          if (pn.selected) {
+            selectedLookup[pn.id] = true;
+          }
+        }
+      }
+      return createFlowNodes(relationNodes, isDark, isConnectMode).map((nextNode) =>
+        selectedLookup[nextNode.id] ? { ...nextNode, selected: true } : nextNode
+      );
+    });
   }, [relationNodes, isDark, isConnectMode, createFlowNodes]);
 
-  // 노드 드래그 시 실시간 캔버스 좌표 변경 반영
   const onNodesChange = useCallback((changes: NodeChange<RelationFlowNode>[]) => {
     setNodes((nds) => applyNodeChanges(changes, nds));
+  }, []);
+
+  const selectedNodes = useMemo(
+    () => nodes.filter((n) => Boolean(n.selected)),
+    [nodes]
+  );
+
+  const selectedNodeIds = useMemo(
+    () => selectedNodes.map((n) => n.id),
+    [selectedNodes]
+  );
+
+  const clearNodeSelection = useCallback(() => {
+    setNodes((prev) =>
+      prev.some((n) => n.selected)
+        ? prev.map((n) => (n.selected ? { ...n, selected: false } : n))
+        : prev
+    );
   }, []);
 
   // relationLinks를 커스텀 FloatingRelationEdge로 변환
@@ -573,24 +1032,13 @@ export default function RelationsMap({
         source: line.from,
         target: line.to,
         type: 'floatingRelation',
-        style: {
-          stroke: line.color,
-          strokeWidth: 2.2,
-          strokeDasharray: line.dashed ? '5, 5' : undefined,
-        },
-        markerEnd: line.directed
-          ? {
-              type: MarkerType.ArrowClosed,
-              color: line.color,
-              width: 18,
-              height: 18,
-            }
-          : undefined,
         data: {
           labelText: line.label,
           color: line.color,
-          dashed: line.dashed,
-          directed: line.directed,
+          lineStyle: resolveLineStyle(line),
+          curveType: resolveCurveType(line),
+          startMarker: resolveStartMarker(line),
+          endMarker: resolveEndMarker(line),
           isDark,
           onSelectEdge: openEdgeEditorById,
         },
@@ -599,19 +1047,81 @@ export default function RelationsMap({
     return result;
   }, [relationLinks, nodes, isDark, openEdgeEditorById]);
 
-  // 노드 드래그 완료 시 상위 전역 상태에 최종 위치 저장
-  const onNodeDragStop: OnNodeDrag<RelationFlowNode> = useCallback(
-    (_event, node) => {
+  // 드래그 시작 시 이동 전 스냅샷을 캡처하여 실제 이동 발생 시에만 Undo 스택에 1회 적재
+  const captureDragStartSnapshot = useCallback(() => {
+    setContextMenu(null);
+    setEdgeEditor(null);
+    dragStartSnapshotRef.current = {
+      nodes: structuredClone(latestStateRef.current.nodes),
+      links: structuredClone(latestStateRef.current.links),
+    };
+  }, []);
+
+  // 단일/다중 노드 드래그 완료 시 이동된 모든 노드의 좌표를 상위 전역 상태에 일괄 동기화
+  const syncDraggedNodesPosition = useCallback(
+    (draggedNodes: RelationFlowNode[]) => {
+      const startSnapshot = dragStartSnapshotRef.current;
+      dragStartSnapshotRef.current = null;
+
+      if (!draggedNodes || draggedNodes.length === 0) return;
+      const posLookup: { [key: string]: { x: number; y: number } } = {};
+      for (const dn of draggedNodes) {
+        posLookup[dn.id] = { x: dn.position.x, y: dn.position.y };
+      }
+
+      const baselineNodes = startSnapshot ? startSnapshot.nodes : latestStateRef.current.nodes;
+      let hasMoved = false;
+      for (const bn of baselineNodes) {
+        const nextPos = posLookup[bn.id];
+        if (
+          nextPos &&
+          (Math.abs(bn.x - nextPos.x) > 0.5 || Math.abs(bn.y - nextPos.y) > 0.5)
+        ) {
+          hasMoved = true;
+          break;
+        }
+      }
+
+      if (!hasMoved) return;
+
+      pushHistory(startSnapshot ?? undefined);
+
+      const nextNodes = latestStateRef.current.nodes.map((n) => {
+        const nextPos = posLookup[n.id];
+        return nextPos ? { ...n, x: nextPos.x, y: nextPos.y } : n;
+      });
+      latestStateRef.current = {
+        nodes: nextNodes,
+        links: latestStateRef.current.links,
+      };
+
       setRelationNodes((prev) =>
-        prev.map((n) =>
-          n.id === node.id ? { ...n, x: node.position.x, y: node.position.y } : n
-        )
+        prev.map((n) => {
+          const nextPos = posLookup[n.id];
+          return nextPos ? { ...n, x: nextPos.x, y: nextPos.y } : n;
+        })
       );
     },
-    [setRelationNodes]
+    [pushHistory, setRelationNodes]
   );
 
-  // @xyflow/react 내장 인터랙티브 연결 핸들러 (드래그 연결 및 클릭-클릭 연결 공통)
+  const onNodeDragStop: OnNodeDrag<RelationFlowNode> = useCallback(
+    (_event, node, draggedNodes) => {
+      syncDraggedNodesPosition(
+        draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node]
+      );
+    },
+    [syncDraggedNodesPosition]
+  );
+
+  const onSelectionDragStop: SelectionDragHandler<RelationFlowNode> = useCallback(
+    (_event, draggedNodes) => {
+      syncDraggedNodesPosition(draggedNodes);
+    },
+    [syncDraggedNodesPosition]
+  );
+
+  // @xyflow/react 내장 인터랙티브 연결 핸들러
   const onConnect: OnConnect = useCallback(
     (connection) => {
       const sourceId = connection.source;
@@ -625,23 +1135,13 @@ export default function RelationsMap({
       );
 
       setContextMenu(null);
-      if (existing) {
-        setRelLabel(existing.label);
-        setRelColor(existing.color);
-        setRelDashed(existing.dashed);
-        setRelDirected(Boolean(existing.directed));
-      } else {
-        setRelLabel('동료');
-        setRelColor('#2ECC71');
-        setRelDashed(false);
-        setRelDirected(false);
-      }
+      loadRelationItemToForm(existing);
 
       const { x, y } = clampToCanvas(
         lastPointerPosRef.current.x,
         lastPointerPosRef.current.y,
-        288,
-        350
+        310,
+        460
       );
 
       setEdgeEditor({
@@ -652,10 +1152,9 @@ export default function RelationsMap({
         y,
       });
     },
-    [relationLinks, clampToCanvas]
+    [relationLinks, clampToCanvas, loadRelationItemToForm]
   );
 
-  // 관계선 자체 클릭 시 편집 팝오버 오픈
   const onEdgeClick: EdgeMouseHandler<RelationFlowEdge> = useCallback(
     (event, edge) => {
       event.stopPropagation();
@@ -664,7 +1163,7 @@ export default function RelationsMap({
     [openEdgeEditorById]
   );
 
-  // 캐릭터 노드 우클릭 시 플로팅 편집 메뉴 오픈 (컨테이너 경계 클램핑 적용)
+  // 캐릭터 노드 우클릭 시 플로팅 편집 메뉴 오픈
   const onNodeContextMenu: NodeMouseHandler<RelationFlowNode> = useCallback(
     (event, node) => {
       event.preventDefault();
@@ -676,16 +1175,13 @@ export default function RelationsMap({
       const { x: clampedX, y: clampedY } = clampToCanvas(
         event.clientX - rect.left,
         event.clientY - rect.top,
-        288,
-        340
+        310,
+        460
       );
 
       const otherNodes = relationNodes.filter((n) => n.id !== node.id);
       setTargetNodeId(otherNodes[0]?.id || '');
-      setRelLabel('동료');
-      setRelColor('#2ECC71');
-      setRelDashed(false);
-      setRelDirected(false);
+      loadRelationItemToForm(undefined);
       setEdgeEditor(null);
 
       setContextMenu({
@@ -695,10 +1191,9 @@ export default function RelationsMap({
         view: 'main',
       });
     },
-    [relationNodes, clampToCanvas]
+    [relationNodes, clampToCanvas, loadRelationItemToForm]
   );
 
-  // 현재 우클릭 선택된 노드 객체 및 연결된 관계선 목록 조회
   const activeContextNode = useMemo(() => {
     if (!contextMenu) return null;
     return relationNodes.find((n) => n.id === contextMenu.nodeId) || null;
@@ -720,11 +1215,90 @@ export default function RelationsMap({
     return relationNodes.filter((n) => n.id !== contextMenu.nodeId);
   }, [contextMenu, relationNodes]);
 
-  // 두 노드 간 관계선 생성/갱신 공통 처리
-  const upsertRelationLink = useCallback(
-    (sourceId: string, destId: string) => {
-      if (!sourceId || !destId || sourceId === destId || !relLabel.trim()) return;
-      const trimmedLabel = relLabel.trim();
+  // 지정한 속성값으로 두 노드 간 관계선 생성/갱신
+  const upsertRelationLinkWithValues = useCallback(
+    (
+      sourceId: string,
+      destId: string,
+      values: {
+        label: string;
+        color: string;
+        lineStyle: RelationLineStyle;
+        curveType: RelationCurveType;
+        startMarker: RelationMarkerShape;
+        endMarker: RelationMarkerShape;
+      }
+    ) => {
+      const trimmedLabel = values.label.trim();
+      if (!sourceId || !destId || sourceId === destId || !trimmedLabel) return;
+
+      const currentLinks = latestStateRef.current.links;
+      const existingLink = currentLinks.find(
+        (l) =>
+          (l.from === sourceId && l.to === destId) ||
+          (l.from === destId && l.to === sourceId)
+      );
+      if (
+        existingLink &&
+        existingLink.from === sourceId &&
+        existingLink.to === destId &&
+        existingLink.label === trimmedLabel &&
+        existingLink.color === values.color &&
+        resolveLineStyle(existingLink) === values.lineStyle &&
+        resolveCurveType(existingLink) === values.curveType &&
+        resolveStartMarker(existingLink) === values.startMarker &&
+        resolveEndMarker(existingLink) === values.endMarker
+      ) {
+        return;
+      }
+
+      pushHistory();
+
+      const existingIdxInRef = currentLinks.findIndex(
+        (l) =>
+          (l.from === sourceId && l.to === destId) ||
+          (l.from === destId && l.to === sourceId)
+      );
+      const createdId = `rel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextLinksSnapshot: RelationEdgeItem[] =
+        existingIdxInRef !== -1
+          ? currentLinks.map((item, idx) =>
+              idx === existingIdxInRef
+                ? {
+                    ...item,
+                    from: sourceId,
+                    to: destId,
+                    label: trimmedLabel,
+                    color: values.color,
+                    lineStyle: values.lineStyle,
+                    curveType: values.curveType,
+                    startMarker: values.startMarker,
+                    endMarker: values.endMarker,
+                    dashed: values.lineStyle === 'dashed' || values.lineStyle === 'dotted',
+                    directed: values.endMarker !== 'none',
+                  }
+                : item
+            )
+          : [
+              ...currentLinks,
+              {
+                id: createdId,
+                from: sourceId,
+                to: destId,
+                label: trimmedLabel,
+                color: values.color,
+                lineStyle: values.lineStyle,
+                curveType: values.curveType,
+                startMarker: values.startMarker,
+                endMarker: values.endMarker,
+                dashed: values.lineStyle === 'dashed' || values.lineStyle === 'dotted',
+                directed: values.endMarker !== 'none',
+              },
+            ];
+      latestStateRef.current = {
+        nodes: latestStateRef.current.nodes,
+        links: nextLinksSnapshot,
+      };
 
       setRelationLinks((prev) => {
         const existingIdx = prev.findIndex(
@@ -741,56 +1315,331 @@ export default function RelationsMap({
                   from: sourceId,
                   to: destId,
                   label: trimmedLabel,
-                  color: relColor,
-                  dashed: relDashed,
-                  directed: relDirected,
+                  color: values.color,
+                  lineStyle: values.lineStyle,
+                  curveType: values.curveType,
+                  startMarker: values.startMarker,
+                  endMarker: values.endMarker,
+                  dashed: values.lineStyle === 'dashed' || values.lineStyle === 'dotted',
+                  directed: values.endMarker !== 'none',
                 }
               : item
           );
         }
 
         const newLink: RelationEdgeItem = {
-          id: `rel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: createdId,
           from: sourceId,
           to: destId,
           label: trimmedLabel,
-          color: relColor,
-          dashed: relDashed,
-          directed: relDirected,
+          color: values.color,
+          lineStyle: values.lineStyle,
+          curveType: values.curveType,
+          startMarker: values.startMarker,
+          endMarker: values.endMarker,
+          dashed: values.lineStyle === 'dashed' || values.lineStyle === 'dotted',
+          directed: values.endMarker !== 'none',
         };
         return [...prev, newLink];
       });
     },
-    [relLabel, relColor, relDashed, relDirected]
+    [pushHistory]
   );
 
-  // 1) [삭제]: 캔버스에서 해당 캐릭터 제거 및 연결된 관계선 동시 정리 (아카이브 원본 보존)
+  // 관계 명칭 필수 입력 검증 헬퍼
+  const validateRequiredRelationName = useCallback(
+    (customErrorMsg = '관계 명칭을 입력해 주세요. (필수 입력 항목)') => {
+      if (!relLabel.trim()) {
+        setRelNameError(customErrorMsg);
+        setTemplateNotice('');
+        setTimeout(() => {
+          relNameInputRef.current?.focus();
+        }, 0);
+        return false;
+      }
+      setRelNameError('');
+      return true;
+    },
+    [relLabel]
+  );
+
+  // 1) [즉시 삭제]: 확인 모달 없이 대상 캐릭터 및 연결된 관계선 즉시 캐스케이드 제거 (Undo 복구 가능)
+  const deleteNodesImmediately = useCallback(
+    (targetNodeIds: string[]) => {
+      if (!targetNodeIds || targetNodeIds.length === 0) return;
+      const deleteLookup: { [key: string]: boolean } = {};
+      for (const id of targetNodeIds) {
+        deleteLookup[id] = true;
+      }
+      const hasExistingTarget = latestStateRef.current.nodes.some((n) =>
+        Boolean(deleteLookup[n.id])
+      );
+      if (!hasExistingTarget) return;
+
+      pushHistory();
+      latestStateRef.current = {
+        nodes: latestStateRef.current.nodes.filter((n) => !deleteLookup[n.id]),
+        links: latestStateRef.current.links.filter(
+          (link) => !deleteLookup[link.from] && !deleteLookup[link.to]
+        ),
+      };
+
+      setRelationNodes((prev) => prev.filter((n) => !deleteLookup[n.id]));
+      setRelationLinks((prev) =>
+        prev.filter((link) => !deleteLookup[link.from] && !deleteLookup[link.to])
+      );
+      setNodes((prev) => prev.filter((n) => !deleteLookup[n.id]));
+      setContextMenu(null);
+      setEdgeEditor(null);
+    },
+    [pushHistory, setRelationNodes]
+  );
+
   const handleDeleteNodeFromCanvas = () => {
     if (!contextMenu) return;
-    const targetId = contextMenu.nodeId;
-    setRelationNodes((prev) => prev.filter((n) => n.id !== targetId));
-    setRelationLinks((prev) =>
-      prev.filter((link) => link.from !== targetId && link.to !== targetId)
-    );
-    setContextMenu(null);
+    deleteNodesImmediately([contextMenu.nodeId]);
   };
 
-  // 2) [관계 형성 - 우클릭 메뉴]: 선택한 상대 대상과 관계선 연결
+  // 화면 분할(Split View) 환경에서 현재 관계 캔버스 패널(모달 포함)이 마지막 포인터 상호작용 패널인지 상시 추적
+  useEffect(() => {
+    const handleDocumentPointerDown = (e: PointerEvent) => {
+      const target = e.target as globalThis.Node | null;
+      isCanvasActiveRef.current = Boolean(
+        target && rootContainerRef.current?.contains(target)
+      );
+    };
+
+    document.addEventListener('pointerdown', handleDocumentPointerDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleDocumentPointerDown, true);
+    };
+  }, []);
+
+  // 캔버스 단축키(Ctrl+Z Undo / Ctrl+Y·Ctrl+Shift+Z Redo / Delete·Backspace 즉시 삭제 / Escape 선택 해제) 및 인풋·타 패널 가드
+  useEffect(() => {
+    const isEditableTarget = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (el.isContentEditable) return true;
+      return Boolean(
+        el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+      );
+    };
+
+    const handleCanvasKeyDown = (e: KeyboardEvent) => {
+      if (
+        !rootContainerRef.current ||
+        !canvasWrapperRef.current ||
+        canvasWrapperRef.current.offsetParent === null
+      ) {
+        return;
+      }
+      if (e.isComposing) return;
+
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLElement &&
+        activeEl !== document.body &&
+        activeEl !== document.documentElement &&
+        !rootContainerRef.current.contains(activeEl)
+      ) {
+        return;
+      }
+      if (
+        activeEl instanceof HTMLElement &&
+        activeEl.closest('[role="dialog"], [aria-modal="true"]') &&
+        !rootContainerRef.current.contains(activeEl)
+      ) {
+        return;
+      }
+      if (!isCanvasActiveRef.current) {
+        return;
+      }
+      if (
+        isSelectModalOpen ||
+        isEditableTarget(e.target) ||
+        isEditableTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      const isMod = e.ctrlKey || e.metaKey;
+      const keyLower = e.key.toLowerCase();
+      const isZKey = e.code === 'KeyZ' || keyLower === 'z';
+      const isYKey = e.code === 'KeyY' || keyLower === 'y';
+
+      if (isMod && !e.altKey) {
+        if (isZKey) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleRedo();
+          } else {
+            handleUndo();
+          }
+          return;
+        }
+        if (isYKey && !e.shiftKey) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+      }
+
+      if (e.key === 'Escape') {
+        if (!contextMenu && !edgeEditor && !isConnectMode && selectedNodeIds.length > 0) {
+          clearNodeSelection();
+        }
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (
+          contextMenu ||
+          edgeEditor ||
+          isConnectMode ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.altKey
+        ) {
+          return;
+        }
+        if (selectedNodeIds.length > 0) {
+          e.preventDefault();
+          deleteNodesImmediately(selectedNodeIds);
+        }
+      }
+    };
+
+    document.addEventListener('keydown', handleCanvasKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleCanvasKeyDown);
+    };
+  }, [
+    selectedNodeIds,
+    isSelectModalOpen,
+    contextMenu,
+    edgeEditor,
+    isConnectMode,
+    clearNodeSelection,
+    deleteNodesImmediately,
+    handleUndo,
+    handleRedo,
+  ]);
+
+  // 2) [관계 형성 - 우클릭 메뉴]: 이름 필수 검증 후 관계선 연결
   const handleCreateRelation = () => {
-    if (!contextMenu || !targetNodeId || !relLabel.trim()) return;
-    upsertRelationLink(contextMenu.nodeId, targetNodeId);
+    if (!contextMenu || !targetNodeId) return;
+    if (!validateRequiredRelationName()) return;
+
+    upsertRelationLinkWithValues(contextMenu.nodeId, targetNodeId, {
+      label: relLabel,
+      color: relColor,
+      lineStyle: relLineStyle,
+      curveType: relCurveType,
+      startMarker: relStartMarker,
+      endMarker: relEndMarker,
+    });
     setContextMenu((prev) => (prev ? { ...prev, view: 'view_rel' } : null));
   };
 
-  // 2-B) [관계선 그리기 / 클릭 편집 저장]
+  // 2-B) [관계선 그리기 / 클릭 편집 저장]: 이름 필수 검증 후 저장
   const handleSaveEdgeEditor = () => {
-    if (!edgeEditor || !relLabel.trim()) return;
-    upsertRelationLink(edgeEditor.fromId, edgeEditor.toId);
+    if (!edgeEditor) return;
+    if (!validateRequiredRelationName()) return;
+
+    upsertRelationLinkWithValues(edgeEditor.fromId, edgeEditor.toId, {
+      label: relLabel,
+      color: relColor,
+      lineStyle: relLineStyle,
+      curveType: relCurveType,
+      startMarker: relStartMarker,
+      endMarker: relEndMarker,
+    });
     setEdgeEditor(null);
   };
 
-  // 3) [관계 제거]: 특정 관계선 단건 삭제
+  // 3) [서식 저장]: 이름 필수 입력 검증 후 현재 스타일을 서식 목록에 저장
+  const handleSavePresetTemplate = () => {
+    if (!validateRequiredRelationName('서식을 저장하려면 관계 명칭을 입력해 주세요.')) {
+      return;
+    }
+    const trimmedName = relLabel.trim();
+
+    setRelationTemplates((prev) => {
+      const existingIdx = prev.findIndex(
+        (t) => t.name.toLowerCase() === trimmedName.toLowerCase()
+      );
+      const nextTemplate: RelationPresetTemplate = {
+        id:
+          existingIdx !== -1
+            ? prev[existingIdx].id
+            : `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmedName,
+        color: relColor,
+        lineStyle: relLineStyle,
+        curveType: relCurveType,
+        startMarker: relStartMarker,
+        endMarker: relEndMarker,
+      };
+
+      if (existingIdx !== -1) {
+        return prev.map((t, idx) => (idx === existingIdx ? nextTemplate : t));
+      }
+      return [...prev, nextTemplate];
+    });
+
+    setTemplateNotice(`'${trimmedName}' 서식이 저장되었습니다.`);
+    setIsTemplateListOpen(true);
+  };
+
+  // 4) [서식 적용]: 선택한 서식으로 폼 채우기 + 현재 관계선에 즉시 반영
+  const handleApplyPresetTemplate = (tpl: RelationPresetTemplate) => {
+    setRelLabel(tpl.name);
+    setRelColor(tpl.color);
+    setRelLineStyle(tpl.lineStyle);
+    setRelCurveType(tpl.curveType);
+    setRelStartMarker(tpl.startMarker);
+    setRelEndMarker(tpl.endMarker);
+    setRelNameError('');
+    setTemplateNotice(`'${tpl.name}' 서식이 적용되었습니다.`);
+
+    // 현재 관계선을 편집/생성 중인 경우 즉시 해당 서식으로 관계선 데이터 수정 반영
+    if (edgeEditor) {
+      upsertRelationLinkWithValues(edgeEditor.fromId, edgeEditor.toId, {
+        label: tpl.name,
+        color: tpl.color,
+        lineStyle: tpl.lineStyle,
+        curveType: tpl.curveType,
+        startMarker: tpl.startMarker,
+        endMarker: tpl.endMarker,
+      });
+    } else if (contextMenu && contextMenu.view === 'create_rel' && targetNodeId) {
+      upsertRelationLinkWithValues(contextMenu.nodeId, targetNodeId, {
+        label: tpl.name,
+        color: tpl.color,
+        lineStyle: tpl.lineStyle,
+        curveType: tpl.curveType,
+        startMarker: tpl.startMarker,
+        endMarker: tpl.endMarker,
+      });
+    }
+  };
+
+  // 5) [서식 즉시 삭제]: 확인창 없이 바로 삭제
+  const handleDeleteTemplate = (templateId: string) => {
+    setRelationTemplates((prev) => prev.filter((t) => t.id !== templateId));
+    setTemplateNotice('서식이 삭제되었습니다.');
+  };
+
+  // 6) [관계 제거]: 특정 관계선 단건 삭제
   const handleRemoveRelation = (linkId: string) => {
+    if (!latestStateRef.current.links.some((l) => l.id === linkId)) return;
+    pushHistory();
+    latestStateRef.current = {
+      nodes: latestStateRef.current.nodes,
+      links: latestStateRef.current.links.filter((l) => l.id !== linkId),
+    };
     setRelationLinks((prev) => prev.filter((l) => l.id !== linkId));
   };
 
@@ -810,7 +1659,7 @@ export default function RelationsMap({
     });
   }, [archiveItems, selectedCategory, searchQuery]);
 
-  // 이미 캔버스에 추가되었는지 확인 (archiveItemId 일치 또는 공백 제거한 이름 일치)
+  // 이미 캔버스에 추가되었는지 확인
   const isNodeAdded = useCallback(
     (archiveItem: ArchiveItem) => {
       const targetName = archiveItem.name.trim().toLowerCase();
@@ -825,7 +1674,6 @@ export default function RelationsMap({
 
   // 아카이브 대상을 선택하여 캐릭터 관계 캔버스에 추가
   const handleSelectArchiveItem = (item: ArchiveItem) => {
-    // Guard Clause: 이미 캔버스에 추가된 대상은 재추가 원천 차단
     if (isNodeAdded(item)) return;
 
     const catConfig = CATEGORY_MAP[item.category] || CATEGORY_MAP.etc;
@@ -841,6 +1689,11 @@ export default function RelationsMap({
       archiveItemId: item.id,
     };
 
+    pushHistory();
+    latestStateRef.current = {
+      nodes: [...latestStateRef.current.nodes, newNode],
+      links: latestStateRef.current.links,
+    };
     setRelationNodes((prev) => [...prev, newNode]);
   };
 
@@ -851,19 +1704,507 @@ export default function RelationsMap({
     ? relationNodes.find((n) => n.id === edgeEditor.toId) || null
     : null;
 
-  return (
-    <div className="flex-1 h-full w-full overflow-hidden flex flex-col">
-      <div className="px-6 pt-6 pb-4 shrink-0">
-        <h2
-          className={`font-heading font-bold text-xl ${
-            isDark ? 'text-white' : 'text-[#121316]'
+  /**
+   * 관계 생성 / 수정 공통 컨트롤 섹션 렌더러
+   * 구조: 관계 명칭(필수) -> 색상 -> 선 유형 선택 -> 모서리 유형 선택(+양끝 도형 개별 설정) -> 서식 저장 / 서식 적용
+   */
+  const renderRelationStyleFormFields = (onEnterSubmit: () => void) => (
+    <div className="space-y-3">
+      {/* 1. 관계 명칭 (필수 입력 항목) */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label
+            className={`block text-[11px] font-bold ${
+              isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
+            }`}
+          >
+            관계 명칭 <span className="text-red-400">*</span>
+          </label>
+          <span className="text-[10px] opacity-60">
+            캔버스 최대 {MAX_CANVAS_LABEL_CHARS}자 표시
+          </span>
+        </div>
+        <input
+          ref={relNameInputRef}
+          type="text"
+          value={relLabel}
+          onChange={(e) => {
+            setRelLabel(e.target.value);
+            if (e.target.value.trim()) {
+              setRelNameError('');
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              onEnterSubmit();
+            }
+          }}
+          placeholder="관계 명칭을 입력하세요 (필수)"
+          className={`w-full px-2.5 py-1.5 rounded-xl text-xs border outline-none transition-colors ${
+            relNameError
+              ? 'border-red-500 bg-red-500/5 focus:border-red-500'
+              : isDark
+              ? 'bg-[#181920] border-white/[0.1] text-white focus:border-[#5E6AD2]'
+              : 'bg-gray-50 border-black/[0.1] text-[#121316] focus:border-[#5E6AD2]'
+          }`}
+        />
+        {relNameError && (
+          <p className="mt-1 text-[11px] font-semibold text-red-400 flex items-center gap-1">
+            <AlertCircle className="w-3 h-3 shrink-0" />
+            <span>{relNameError}</span>
+          </p>
+        )}
+      </div>
+
+      {/* 2. 색상 선택 */}
+      <div>
+        <label
+          className={`block text-[11px] font-bold mb-1 ${
+            isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
           }`}
         >
-          캐릭터 관계 캔버스
-        </h2>
-        <p className={`text-xs mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-          캐릭터 카드를 드래그해 배치하고, 관계선 그리기 모드나 우클릭 메뉴로 자유롭게 관계를 연결하세요.
-        </p>
+          색상
+        </label>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            {QUICK_COLOR_SWATCHES.map((swatch) => (
+              <button
+                key={swatch}
+                type="button"
+                onClick={() => setRelColor(swatch)}
+                title={swatch}
+                className={`w-5 h-5 rounded-full border transition-transform cursor-pointer ${
+                  relColor.toLowerCase() === swatch.toLowerCase()
+                    ? 'scale-115 ring-2 ring-[#5E6AD2] border-white'
+                    : 'border-white/20 hover:scale-105'
+                }`}
+                style={{ backgroundColor: swatch }}
+              />
+            ))}
+          </div>
+          <label
+            className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1.5 cursor-pointer ${
+              isDark
+                ? 'bg-[#181920] border-white/[0.1] text-[#EDEDEF]'
+                : 'bg-gray-50 border-black/[0.1] text-[#121316]'
+            }`}
+            title="사용자 정의 색상 선택"
+          >
+            <input
+              type="color"
+              value={relColor}
+              onChange={(e) => setRelColor(e.target.value)}
+              className="w-4 h-4 rounded cursor-pointer bg-transparent border-0 p-0"
+            />
+            <span>{relColor.toUpperCase()}</span>
+          </label>
+        </div>
+      </div>
+
+      {/* 3. 선 유형 선택 (실선 / 파선 / 점선) */}
+      <div>
+        <label
+          className={`block text-[11px] font-bold mb-1 ${
+            isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
+          }`}
+        >
+          선 유형 선택
+        </label>
+        <div className="grid grid-cols-3 gap-1">
+          {LINE_STYLE_OPTIONS.map((opt) => {
+            const active = relLineStyle === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setRelLineStyle(opt.value)}
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                  active
+                    ? 'bg-[#5E6AD2]/20 border-[#5E6AD2] text-[#7480E2]'
+                    : isDark
+                    ? 'bg-white/[0.02] border-white/[0.07] text-[#A1A1AA] hover:bg-white/[0.06]'
+                    : 'bg-black/[0.02] border-black/[0.07] text-[#55555A] hover:bg-black/[0.05]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 4. 모서리 유형 선택 & 양끝 도형 개별 설정 */}
+      <div>
+        <label
+          className={`block text-[11px] font-bold mb-1 ${
+            isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
+          }`}
+        >
+          모서리 유형 선택
+        </label>
+        <div className="grid grid-cols-4 gap-1">
+          {CURVE_TYPE_OPTIONS.map((opt) => {
+            const active = relCurveType === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setRelCurveType(opt.value)}
+                className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold border transition-all cursor-pointer truncate ${
+                  active
+                    ? 'bg-[#5E6AD2]/20 border-[#5E6AD2] text-[#7480E2]'
+                    : isDark
+                    ? 'bg-white/[0.02] border-white/[0.07] text-[#A1A1AA] hover:bg-white/[0.06]'
+                    : 'bg-black/[0.02] border-black/[0.07] text-[#55555A] hover:bg-black/[0.05]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 양끝 도형 각각 개별 설정 */}
+        <div className="grid grid-cols-2 gap-2 mt-2">
+          <div>
+            <label
+              className={`block text-[10px] font-bold mb-1 ${
+                isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
+              }`}
+            >
+              시작 끝 도형
+            </label>
+            <select
+              value={relStartMarker}
+              onChange={(e) =>
+                setRelStartMarker(e.target.value as RelationMarkerShape)
+              }
+              className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-semibold border outline-none cursor-pointer ${
+                isDark
+                  ? 'bg-[#181920] border-white/[0.1] text-white focus:border-[#5E6AD2]'
+                  : 'bg-gray-50 border-black/[0.1] text-[#121316] focus:border-[#5E6AD2]'
+              }`}
+            >
+              {MARKER_SHAPE_OPTIONS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label
+              className={`block text-[10px] font-bold mb-1 ${
+                isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
+              }`}
+            >
+              도착 끝 도형
+            </label>
+            <select
+              value={relEndMarker}
+              onChange={(e) =>
+                setRelEndMarker(e.target.value as RelationMarkerShape)
+              }
+              className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-semibold border outline-none cursor-pointer ${
+                isDark
+                  ? 'bg-[#181920] border-white/[0.1] text-white focus:border-[#5E6AD2]'
+                  : 'bg-gray-50 border-black/[0.1] text-[#121316] focus:border-[#5E6AD2]'
+              }`}
+            >
+              {MARKER_SHAPE_OPTIONS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* 5. 서식 저장 & 서식 적용 */}
+      <div
+        className={`pt-2 border-t space-y-2 ${
+          isDark ? 'border-white/[0.07]' : 'border-black/[0.07]'
+        }`}
+      >
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={handleSavePresetTemplate}
+            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              isDark
+                ? 'bg-white/[0.04] border-white/[0.1] text-[#EDEDEF] hover:bg-white/[0.09]'
+                : 'bg-black/[0.03] border-black/[0.1] text-[#121316] hover:bg-black/[0.07]'
+            }`}
+          >
+            <BookmarkPlus className="w-3.5 h-3.5 text-[#5E6AD2]" />
+            <span>서식 저장</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsTemplateListOpen((prev) => !prev);
+            }}
+            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              isTemplateListOpen
+                ? 'bg-[#5E6AD2]/20 border-[#5E6AD2] text-[#7480E2]'
+                : isDark
+                ? 'bg-white/[0.04] border-white/[0.1] text-[#EDEDEF] hover:bg-white/[0.09]'
+                : 'bg-black/[0.03] border-black/[0.1] text-[#121316] hover:bg-black/[0.07]'
+            }`}
+          >
+            <BookmarkCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>서식 적용 ({relationTemplates.length})</span>
+            <ChevronDown
+              className={`w-3 h-3 transition-transform ${
+                isTemplateListOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+        </div>
+
+        {templateNotice && (
+          <p className="text-[10px] font-semibold text-emerald-400 px-1">
+            {templateNotice}
+          </p>
+        )}
+
+        {/* 저장된 서식 목록 드롭다운 (긴 이름은 최대 8자 폭 + 슬라이드 표시, 우측 X 즉시 삭제 버튼) */}
+        {isTemplateListOpen && (
+          <div
+            className={`max-h-36 overflow-y-auto rounded-xl border p-1.5 space-y-1 ${
+              isDark
+                ? 'bg-[#0D0E12] border-white/[0.08]'
+                : 'bg-gray-50 border-black/[0.08]'
+            }`}
+          >
+            {relationTemplates.length > 0 ? (
+              relationTemplates.map((tpl) => {
+                const isLongName = tpl.name.length > MAX_CANVAS_LABEL_CHARS;
+                const lineLabel =
+                  LINE_STYLE_OPTIONS.find((o) => o.value === tpl.lineStyle)
+                    ?.label || '실선';
+                const curveLabel =
+                  CURVE_TYPE_OPTIONS.find((o) => o.value === tpl.curveType)
+                    ?.label || '곡선';
+
+                return (
+                  <div
+                    key={tpl.id}
+                    className={`group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border transition-colors ${
+                      isDark
+                        ? 'bg-white/[0.02] border-white/[0.06] hover:border-[#5E6AD2]/50 hover:bg-white/[0.06]'
+                        : 'bg-white border-black/[0.06] hover:border-[#5E6AD2]/50 hover:bg-indigo-50/40'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPresetTemplate(tpl)}
+                      title={`${tpl.name} 서식 즉시 적용`}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: tpl.color }}
+                      />
+                      {/* 최대 8자 기준 폭 고정 + 초과 시 텍스트 슬라이드 애니메이션 */}
+                      <div className="w-[6.5rem] overflow-hidden whitespace-nowrap shrink-0">
+                        <span
+                          className={`text-[11px] font-bold ${
+                            isLongName ? 'novelflow-marquee-track' : 'inline-block'
+                          }`}
+                        >
+                          {tpl.name}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[9px] px-1.5 py-0.5 rounded font-semibold truncate ${
+                          isDark
+                            ? 'bg-white/[0.05] text-[#A1A1AA]'
+                            : 'bg-black/[0.05] text-[#55555A]'
+                        }`}
+                      >
+                        {lineLabel}·{curveLabel}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteTemplate(tpl.id);
+                      }}
+                      title="서식 삭제"
+                      className={`p-1 rounded-md transition-colors cursor-pointer shrink-0 ${
+                        isDark
+                          ? 'text-[#A1A1AA] hover:text-red-400 hover:bg-red-500/15'
+                          : 'text-[#71717A] hover:text-red-600 hover:bg-red-50'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })
+            ) : (
+              <p className="py-3 text-center text-[11px] opacity-60">
+                저장된 관계 서식이 없습니다.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      ref={rootContainerRef}
+      onPointerDownCapture={() => {
+        isCanvasActiveRef.current = true;
+      }}
+      className="flex-1 h-full w-full overflow-hidden flex flex-col"
+    >
+      {/* 상단 고정 컨트롤 헤더 바: 캐릭터 추가, 이동/선택 모드, 실행 취소/다시 실행, 관계선 그리기 */}
+      <div
+        className={`px-4 py-2.5 shrink-0 select-none flex flex-wrap items-center gap-2 ${
+          isDark ? 'bg-[#0D0E12]' : 'bg-white'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setContextMenu(null);
+            setEdgeEditor(null);
+            setSearchQuery('');
+            setSelectedCategory('all');
+            setIsSelectModalOpen(true);
+          }}
+          className="px-3.5 py-1.5 bg-[#5E6AD2] hover:bg-[#7480E2] text-white text-xs font-bold rounded-lg transition-all duration-150 flex items-center gap-1.5 cursor-pointer shadow-sm shadow-[#5E6AD2]/20"
+        >
+          <Plus className="w-4 h-4" /> 캐릭터 추가
+        </button>
+
+        {/* 인터랙션 모드 토글: 이동 모드(화면 이동) / 선택 모드(영역 드래그) */}
+        <div
+          className={`p-0.5 rounded-lg border flex items-center gap-0.5 ${
+            isDark
+              ? 'bg-white/[0.04] border-white/[0.09]'
+              : 'bg-black/[0.04] border-black/[0.08]'
+          }`}
+          role="group"
+          aria-label="캔버스 조작 모드"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null);
+              setEdgeEditor(null);
+              setIsConnectMode(false);
+              setIsSelectMode(false);
+            }}
+            title="화면 이동 모드 (빈 공간 드래그: 화면 이동 / Shift+드래그: 영역 선택)"
+            className={`px-2.5 py-1 text-xs font-bold rounded-md transition-all duration-150 flex items-center gap-1.5 cursor-pointer ${
+              !isSelectMode && !isConnectMode
+                ? 'bg-[#5E6AD2] text-white shadow-sm'
+                : isDark
+                ? 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.08]'
+                : 'text-[#55555A] hover:text-[#121316] hover:bg-black/[0.06]'
+            }`}
+          >
+            <Hand className="w-3.5 h-3.5" />
+            <span>이동 모드</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null);
+              setEdgeEditor(null);
+              setIsConnectMode(false);
+              setIsSelectMode(true);
+            }}
+            title="영역 선택 모드 (빈 공간 드래그: 다중 선택 / 우클릭·휠·Space+드래그: 화면 이동)"
+            className={`px-2.5 py-1 text-xs font-bold rounded-md transition-all duration-150 flex items-center gap-1.5 cursor-pointer ${
+              isSelectMode && !isConnectMode
+                ? 'bg-[#5E6AD2] text-white shadow-sm'
+                : isDark
+                ? 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.08]'
+                : 'text-[#55555A] hover:text-[#121316] hover:bg-black/[0.06]'
+            }`}
+          >
+            <SquareDashedMousePointer className="w-3.5 h-3.5" />
+            <span>선택 모드</span>
+          </button>
+        </div>
+
+        {/* 실행 취소(Ctrl+Z) / 다시 실행(Ctrl+Y) 버튼 그룹 */}
+        <div
+          className={`p-0.5 rounded-lg border flex items-center gap-0.5 ${
+            isDark
+              ? 'bg-white/[0.04] border-white/[0.09]'
+              : 'bg-black/[0.04] border-black/[0.08]'
+          }`}
+          role="group"
+          aria-label="실행 취소 및 다시 실행"
+        >
+          <button
+            type="button"
+            disabled={historyCounts.undo === 0}
+            onClick={handleUndo}
+            title="실행 취소 (Ctrl+Z)"
+            className={`p-1.5 rounded-md transition-all duration-150 flex items-center justify-center ${
+              historyCounts.undo > 0
+                ? isDark
+                  ? 'text-[#EDEDEF] hover:text-white hover:bg-white/[0.1] cursor-pointer'
+                  : 'text-[#27272A] hover:text-black hover:bg-black/[0.07] cursor-pointer'
+                : isDark
+                ? 'text-white/25 cursor-not-allowed'
+                : 'text-black/25 cursor-not-allowed'
+            }`}
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={historyCounts.redo === 0}
+            onClick={handleRedo}
+            title="다시 실행 (Ctrl+Y)"
+            className={`p-1.5 rounded-md transition-all duration-150 flex items-center justify-center ${
+              historyCounts.redo > 0
+                ? isDark
+                  ? 'text-[#EDEDEF] hover:text-white hover:bg-white/[0.1] cursor-pointer'
+                  : 'text-[#27272A] hover:text-black hover:bg-black/[0.07] cursor-pointer'
+                : isDark
+                ? 'text-white/25 cursor-not-allowed'
+                : 'text-black/25 cursor-not-allowed'
+            }`}
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setContextMenu(null);
+            setEdgeEditor(null);
+            setIsConnectMode((prev) => !prev);
+          }}
+          className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all duration-150 flex items-center gap-1.5 cursor-pointer border ${
+            isConnectMode
+              ? isDark
+                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300 shadow-sm shadow-emerald-500/15'
+                : 'bg-emerald-50 border-emerald-400 text-emerald-700 shadow-xs'
+              : isDark
+              ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.1] text-[#EDEDEF]'
+              : 'bg-black/[0.03] hover:bg-black/[0.07] border-black/[0.1] text-[#27272A]'
+          }`}
+        >
+          <Link2 className="w-3.5 h-3.5" />
+          <span>{isConnectMode ? '관계선 그리기 중 (ESC 해제)' : '관계선 그리기'}</span>
+        </button>
       </div>
 
       <div
@@ -889,6 +2230,7 @@ export default function RelationsMap({
           edgeTypes={EDGE_TYPES}
           nodesDraggable={!isConnectMode}
           nodesConnectable={isConnectMode}
+          elementsSelectable={!isConnectMode}
           connectOnClick={isConnectMode}
           connectionMode={ConnectionMode.Loose}
           connectionLineType={ConnectionLineType.Bezier}
@@ -897,8 +2239,20 @@ export default function RelationsMap({
             strokeWidth: 2.5,
             strokeDasharray: '6, 4',
           }}
+          selectionOnDrag={isSelectMode && !isConnectMode}
+          selectionKeyCode={isConnectMode ? null : 'Shift'}
+          selectionMode={SelectionMode.Partial}
+          panOnDrag={isSelectMode && !isConnectMode ? [1, 2] : true}
+          multiSelectionKeyCode={isConnectMode ? null : ['Meta', 'Control', 'Shift']}
+          deleteKeyCode={null}
           onNodesChange={onNodesChange}
+          onNodeDragStart={captureDragStartSnapshot}
           onNodeDragStop={onNodeDragStop}
+          onSelectionDragStart={captureDragStartSnapshot}
+          onSelectionDragStop={onSelectionDragStop}
+          onSelectionContextMenu={(e) => {
+            e.preventDefault();
+          }}
           onConnect={onConnect}
           onEdgeClick={onEdgeClick}
           onNodeContextMenu={onNodeContextMenu}
@@ -908,10 +2262,6 @@ export default function RelationsMap({
           }}
           onNodeClick={() => {
             setContextMenu(null);
-          }}
-          onNodeDragStart={() => {
-            setContextMenu(null);
-            setEdgeEditor(null);
           }}
           onMoveStart={() => {
             setContextMenu(null);
@@ -926,40 +2276,6 @@ export default function RelationsMap({
           <Background color={isDark ? '#333' : '#ccc'} gap={16} size={1} />
           <Controls />
         </ReactFlow>
-
-        {/* 좌측 상단 플로팅 툴바: 캐릭터 추가 & 관계선 그리기 토글 */}
-        <div className="absolute top-4 left-4 p-2 rounded-xl bg-black/40 backdrop-blur-md border border-white/10 flex items-center gap-2 z-10">
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              setEdgeEditor(null);
-              setSearchQuery('');
-              setSelectedCategory('all');
-              setIsSelectModalOpen(true);
-            }}
-            className="px-3.5 py-2 bg-[#5E6AD2] hover:bg-[#7480E2] text-white text-xs font-bold rounded-lg transition-all duration-150 flex items-center gap-2 cursor-pointer shadow-lg shadow-[#5E6AD2]/20"
-          >
-            <Plus className="w-4 h-4" /> 캐릭터 추가
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              setEdgeEditor(null);
-              setIsConnectMode((prev) => !prev);
-            }}
-            className={`px-3.5 py-2 text-xs font-bold rounded-lg transition-all duration-150 flex items-center gap-2 cursor-pointer border ${
-              isConnectMode
-                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300 shadow-lg shadow-emerald-500/15'
-                : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-white/90'
-            }`}
-          >
-            <Link2 className="w-4 h-4" />
-            <span>{isConnectMode ? '관계선 그리기 중 (ESC 해제)' : '관계선 그리기'}</span>
-          </button>
-        </div>
 
         {/* 관계선 그리기 모드 안내 배너 */}
         {isConnectMode && (
@@ -982,7 +2298,7 @@ export default function RelationsMap({
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
             style={{ left: edgeEditor.x, top: edgeEditor.y }}
-            className={`absolute z-30 w-72 rounded-2xl border shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-100 ${
+            className={`absolute z-30 w-80 max-h-[calc(100%-24px)] overflow-y-auto rounded-2xl border shadow-2xl animate-in fade-in zoom-in-95 duration-100 ${
               isDark
                 ? 'bg-[#121318]/95 border-white/[0.12] text-[#EDEDEF] backdrop-blur-md shadow-black/70'
                 : 'bg-white/95 border-black/[0.1] text-[#121316] backdrop-blur-md shadow-black/15'
@@ -1012,109 +2328,9 @@ export default function RelationsMap({
             </div>
 
             <div className="p-3.5 space-y-3">
-              <div>
-                <label
-                  className={`block text-[11px] font-bold mb-1 ${
-                    isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
-                  }`}
-                >
-                  관계 유형 빠른 선택
-                </label>
-                <div className="grid grid-cols-3 gap-1">
-                  {RELATION_PRESETS.map((preset) => {
-                    const isSelected =
-                      relLabel === preset.label && relColor === preset.color;
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          setRelLabel(preset.label);
-                          setRelColor(preset.color);
-                        }}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer truncate ${
-                          isSelected
-                            ? isDark
-                              ? 'bg-white/[0.1] border-white/30 text-white'
-                              : 'bg-black/[0.08] border-black/30 text-black'
-                            : isDark
-                            ? 'bg-white/[0.02] border-white/[0.06] text-[#A1A1AA] hover:bg-white/[0.06]'
-                            : 'bg-black/[0.02] border-black/[0.06] text-[#55555A] hover:bg-black/[0.05]'
-                        }`}
-                      >
-                        <span
-                          className="inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle"
-                          style={{ backgroundColor: preset.color }}
-                        />
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              {renderRelationStyleFormFields(handleSaveEdgeEditor)}
 
-              <div>
-                <label
-                  className={`block text-[11px] font-bold mb-1 ${
-                    isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
-                  }`}
-                >
-                  관계 명칭 및 선 색상
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={relLabel}
-                    onChange={(e) => setRelLabel(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && relLabel.trim()) {
-                        handleSaveEdgeEditor();
-                      }
-                    }}
-                    placeholder="예: 소꿉친구, 숙적, 스승"
-                    className={`flex-1 px-2.5 py-1.5 rounded-xl text-xs border outline-none ${
-                      isDark
-                        ? 'bg-[#181920] border-white/[0.1] text-white focus:border-[#5E6AD2]'
-                        : 'bg-gray-50 border-black/[0.1] text-[#121316] focus:border-[#5E6AD2]'
-                    }`}
-                  />
-                  <input
-                    type="color"
-                    value={relColor}
-                    onChange={(e) => setRelColor(e.target.value)}
-                    title="관계선 색상 선택"
-                    className="w-7 h-7 rounded-lg cursor-pointer bg-transparent border-0 p-0 shrink-0"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="flex items-center gap-2 text-[11px] font-medium cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={relDashed}
-                    onChange={(e) => setRelDashed(e.target.checked)}
-                    className="rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2]"
-                  />
-                  <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>
-                    점선으로 표시 (비밀·과거·잠재 관계)
-                  </span>
-                </label>
-
-                <label className="flex items-center gap-2 text-[11px] font-medium cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={relDirected}
-                    onChange={(e) => setRelDirected(e.target.checked)}
-                    className="rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2]"
-                  />
-                  <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>
-                    단방향 화살표 표시 ({edgeFromNode.name} → {edgeToNode.name})
-                  </span>
-                </label>
-              </div>
-
-              <div className="flex items-center gap-2 pt-0.5">
+              <div className="flex items-center gap-2 pt-1">
                 {edgeEditor.edgeId && (
                   <button
                     type="button"
@@ -1131,18 +2347,13 @@ export default function RelationsMap({
                     }`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>제거</span>
+                    <span>관계 삭제</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={handleSaveEdgeEditor}
-                  disabled={!relLabel.trim()}
-                  className={`flex-1 py-2 rounded-xl text-xs font-bold transition-all ${
-                    relLabel.trim()
-                      ? 'bg-[#5E6AD2] hover:bg-[#4E5AC2] text-white cursor-pointer shadow-md shadow-[#5E6AD2]/20'
-                      : 'bg-gray-500/20 text-gray-400 cursor-not-allowed'
-                  }`}
+                  className="flex-1 py-2 rounded-xl text-xs font-bold transition-all bg-[#5E6AD2] hover:bg-[#4E5AC2] text-white cursor-pointer shadow-md shadow-[#5E6AD2]/20"
                 >
                   {edgeEditor.edgeId ? '관계 수정 저장' : '관계선 연결하기'}
                 </button>
@@ -1158,7 +2369,7 @@ export default function RelationsMap({
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
             style={{ left: contextMenu.x, top: contextMenu.y }}
-            className={`absolute z-30 w-72 rounded-2xl border shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-100 ${
+            className={`absolute z-30 w-80 max-h-[calc(100%-24px)] overflow-y-auto rounded-2xl border shadow-2xl animate-in fade-in zoom-in-95 duration-100 ${
               isDark
                 ? 'bg-[#121318]/95 border-white/[0.12] text-[#EDEDEF] backdrop-blur-md shadow-black/70'
                 : 'bg-white/95 border-black/[0.1] text-[#121316] backdrop-blur-md shadow-black/15'
@@ -1237,9 +2448,10 @@ export default function RelationsMap({
 
                 <button
                   type="button"
-                  onClick={() =>
-                    setContextMenu((prev) => (prev ? { ...prev, view: 'create_rel' } : null))
-                  }
+                  onClick={() => {
+                    loadRelationItemToForm(undefined);
+                    setContextMenu((prev) => (prev ? { ...prev, view: 'create_rel' } : null));
+                  }}
                   className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors cursor-pointer ${
                     isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-black/[0.05]'
                   }`}
@@ -1311,6 +2523,11 @@ export default function RelationsMap({
                     const counterpart = relationNodes.find((n) => n.id === counterpartId);
                     if (!counterpart) return null;
 
+                    const resolvedStyle = resolveLineStyle(rel);
+                    const styleLabel =
+                      LINE_STYLE_OPTIONS.find((o) => o.value === resolvedStyle)
+                        ?.label || '실선';
+
                     return (
                       <div
                         key={rel.id}
@@ -1332,8 +2549,7 @@ export default function RelationsMap({
                             backgroundColor: `${rel.color}18`,
                           }}
                         >
-                          {rel.label}
-                          {rel.dashed ? ' (점선)' : ''}
+                          {rel.label} ({styleLabel})
                         </span>
                       </div>
                     );
@@ -1343,11 +2559,12 @@ export default function RelationsMap({
                     <p>아직 형성된 관계가 없습니다.</p>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        loadRelationItemToForm(undefined);
                         setContextMenu((prev) =>
                           prev ? { ...prev, view: 'create_rel' } : null
-                        )
-                      }
+                        );
+                      }}
                       className="text-[#5E6AD2] font-bold hover:underline cursor-pointer"
                     >
                       + 새 관계 형성하기
@@ -1408,112 +2625,12 @@ export default function RelationsMap({
                       </select>
                     </div>
 
-                    <div>
-                      <label
-                        className={`block text-[11px] font-bold mb-1 ${
-                          isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
-                        }`}
-                      >
-                        관계 유형 빠른 선택
-                      </label>
-                      <div className="grid grid-cols-3 gap-1">
-                        {RELATION_PRESETS.map((preset) => {
-                          const isSelected =
-                            relLabel === preset.label && relColor === preset.color;
-                          return (
-                            <button
-                              key={preset.label}
-                              type="button"
-                              onClick={() => {
-                                setRelLabel(preset.label);
-                                setRelColor(preset.color);
-                              }}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer truncate ${
-                                isSelected
-                                  ? isDark
-                                    ? 'bg-white/[0.1] border-white/30 text-white'
-                                    : 'bg-black/[0.08] border-black/30 text-black'
-                                  : isDark
-                                  ? 'bg-white/[0.02] border-white/[0.06] text-[#A1A1AA] hover:bg-white/[0.06]'
-                                  : 'bg-black/[0.02] border-black/[0.06] text-[#55555A] hover:bg-black/[0.05]'
-                              }`}
-                            >
-                              <span
-                                className="inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle"
-                                style={{ backgroundColor: preset.color }}
-                              />
-                              {preset.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div>
-                      <label
-                        className={`block text-[11px] font-bold mb-1 ${
-                          isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
-                        }`}
-                      >
-                        관계 명칭 직접 입력
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={relLabel}
-                          onChange={(e) => setRelLabel(e.target.value)}
-                          placeholder="예: 소꿉친구, 숙적, 스승"
-                          className={`flex-1 px-2.5 py-1.5 rounded-xl text-xs border outline-none ${
-                            isDark
-                              ? 'bg-[#181920] border-white/[0.1] text-white focus:border-[#5E6AD2]'
-                              : 'bg-gray-50 border-black/[0.1] text-[#121316] focus:border-[#5E6AD2]'
-                          }`}
-                        />
-                        <input
-                          type="color"
-                          value={relColor}
-                          onChange={(e) => setRelColor(e.target.value)}
-                          title="관계선 색상 선택"
-                          className="w-7 h-7 rounded-lg cursor-pointer bg-transparent border-0 p-0 shrink-0"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="flex items-center gap-2 text-[11px] font-medium cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={relDashed}
-                          onChange={(e) => setRelDashed(e.target.checked)}
-                          className="rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2]"
-                        />
-                        <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>
-                          점선으로 표시 (비밀·과거·일방적 관계)
-                        </span>
-                      </label>
-
-                      <label className="flex items-center gap-2 text-[11px] font-medium cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={relDirected}
-                          onChange={(e) => setRelDirected(e.target.checked)}
-                          className="rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2]"
-                        />
-                        <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>
-                          단방향 화살표 표시
-                        </span>
-                      </label>
-                    </div>
+                    {renderRelationStyleFormFields(handleCreateRelation)}
 
                     <button
                       type="button"
                       onClick={handleCreateRelation}
-                      disabled={!targetNodeId || !relLabel.trim()}
-                      className={`w-full py-2 rounded-xl text-xs font-bold transition-all ${
-                        targetNodeId && relLabel.trim()
-                          ? 'bg-[#5E6AD2] hover:bg-[#4E5AC2] text-white cursor-pointer shadow-md shadow-[#5E6AD2]/20'
-                          : 'bg-gray-500/20 text-gray-400 cursor-not-allowed'
-                      }`}
+                      className="w-full py-2 rounded-xl text-xs font-bold transition-all bg-[#5E6AD2] hover:bg-[#4E5AC2] text-white cursor-pointer shadow-md shadow-[#5E6AD2]/20"
                     >
                       관계 연결하기
                     </button>
@@ -1575,7 +2692,7 @@ export default function RelationsMap({
         )}
       </div>
 
-      {/* 미니 아카이브(축소창) 캐릭터/대상 추가 모달 ('직접 생성' 제거 완료) */}
+      {/* 미니 아카이브(축소창) 캐릭터/대상 추가 모달 */}
       {isSelectModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150"

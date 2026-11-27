@@ -116,6 +116,103 @@ const TAG_COLOR_PALETTE = [
   '#A855F7', '#D97706', '#E11D48', '#0284C7', '#059669'
 ];
 
+type StrokeShapeContext =
+  | { kind: 'closed'; perimeter: number }
+  | { kind: 'open'; hasRoundOrSquareCap?: boolean };
+
+interface ResponsiveStrokeProps {
+  strokeDasharray?: string;
+  strokeDashoffset?: number;
+  strokeLinecap?: 'butt' | 'round' | 'square';
+  strokeLinejoin?: 'miter' | 'round' | 'bevel';
+}
+
+const getEllipsePerimeter = (rx: number, ry: number): number => {
+  if (rx <= 0 || ry <= 0) return 0;
+  const h = Math.pow(rx - ry, 2) / Math.pow(rx + ry, 2);
+  return Math.PI * (rx + ry) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
+};
+
+const getPolygonPerimeter = (pts?: Array<{ x: number; y: number }>): number => {
+  if (!pts || pts.length < 2) return 0;
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const next = pts[(i + 1) % pts.length];
+    sum += Math.hypot(next.x - pts[i].x, next.y - pts[i].y);
+  }
+  return sum;
+};
+
+const getResponsiveStrokeProps = (
+  borderStyle: 'solid' | 'dashed' | 'dotted' | undefined,
+  rawWidth: number,
+  context: StrokeShapeContext,
+  solidFallbackDash?: string
+): ResponsiveStrokeProps => {
+  const width = Math.max(1, rawWidth);
+
+  if (!borderStyle || borderStyle === 'solid') {
+    return { strokeDasharray: solidFallbackDash };
+  }
+
+  if (borderStyle === 'dotted') {
+    const targetStep = Math.max(6, width * 1.8);
+    const dotLen = 0.1;
+    let step = targetStep;
+
+    if (context.kind === 'closed' && context.perimeter > 0) {
+      const minSafeStep = Math.max(4, width * 1.35);
+      const maxCount = Math.floor(context.perimeter / minSafeStep);
+      if (maxCount >= 4) {
+        const idealEven = Math.round(context.perimeter / targetStep / 2) * 2;
+        const maxEven = maxCount % 2 === 0 ? maxCount : maxCount - 1;
+        const count = Math.max(4, Math.min(maxEven, idealEven));
+        step = context.perimeter / count;
+      } else if (maxCount >= 2) {
+        step = context.perimeter / maxCount;
+      }
+    }
+
+    const gapLen = Math.max(1, Number((step - dotLen).toFixed(2)));
+    return {
+      strokeDasharray: `${dotLen},${gapLen}`,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+    };
+  }
+
+  if (context.kind === 'open' && context.hasRoundOrSquareCap) {
+    const dashLen = Math.max(8, Math.round(width * 1.6));
+    const gapLen = Math.max(6 + width, Math.round(width * 2.3));
+    return { strokeDasharray: `${dashLen},${gapLen}` };
+  }
+
+  const targetDash = Math.max(8, width * 2.2);
+  const targetGap = Math.max(6, width * 1.3);
+  const targetPeriod = targetDash + targetGap;
+  let period = targetPeriod;
+
+  if (context.kind === 'closed' && context.perimeter > 0) {
+    const minPeriod = Math.max(14, width * 2.2);
+    const maxCount = Math.floor(context.perimeter / minPeriod);
+    if (maxCount >= 4) {
+      const idealEven = Math.round(context.perimeter / targetPeriod / 2) * 2;
+      const maxEven = maxCount % 2 === 0 ? maxCount : maxCount - 1;
+      const count = Math.max(4, Math.min(maxEven, idealEven));
+      period = context.perimeter / count;
+    } else if (maxCount >= 2) {
+      period = context.perimeter / maxCount;
+    }
+  }
+
+  const dashLen = Number((period * (targetDash / targetPeriod)).toFixed(2));
+  const gapLen = Math.max(1, Number((period - dashLen).toFixed(2)));
+  return {
+    strokeDasharray: `${dashLen},${gapLen}`,
+    strokeDashoffset: context.kind === 'closed' ? Number((dashLen / 2).toFixed(2)) : undefined,
+  };
+};
+
 interface WorldMapProps {
   isDark: boolean;
   selectedProject: Project;
@@ -4862,8 +4959,7 @@ export default function WorldMap({
                 const el = getElementDisplayData(rawEl, activeSnapshotId);
                 if (el.isSnapshotHidden) return null;
 
-                const sidebarFilterType = (el.type === 'border_rect' || el.type === 'border_circle') ? 'polygon' : el.type;
-                if (!selectedSidebarTypes.includes(sidebarFilterType)) return null;
+                if (!selectedSidebarTypes.includes(el.type)) return null;
 
                 if (el.type === 'polygon' || el.type === 'brush' || el.type === 'border_rect' || el.type === 'border_circle') {
                   if (!layerVisibility.political) return null;
@@ -4934,7 +5030,12 @@ export default function WorldMap({
                   const opacity = (selectedElementId === el.id && isDetailOpen) ? (elementEditOpacity / 100) : (el.opacity !== undefined ? el.opacity : 0.3);
                   const borderWidth = (selectedElementId === el.id && isDetailOpen) ? elementEditBorderWidth : (el.borderWidth || 3);
                   const borderStyle = (selectedElementId === el.id && isDetailOpen) ? elementEditBorderStyle : (el.borderStyle || 'solid');
-                  const strokeDash = borderStyle === 'dashed' ? '8,6' : borderStyle === 'dotted' ? '3,3' : (el.statesBySnapshot?.[activeSnapshotId] ? "6,4" : undefined);
+                  const polyStrokeProps = getResponsiveStrokeProps(
+                    borderStyle,
+                    borderWidth,
+                    { kind: 'closed', perimeter: getPolygonPerimeter(el.points) },
+                    el.statesBySnapshot?.[activeSnapshotId] ? '6,4' : undefined
+                  );
                   const ptsString = el.points?.map(p => `${p.x},${p.y}`).join(' ') || '';
                   const isSelected = isElementSelected(el.id);
 
@@ -4977,7 +5078,10 @@ export default function WorldMap({
                         fillOpacity={opacity}
                         stroke={isSelected ? "#E74C3C" : color}
                         strokeWidth={isSelected ? borderWidth + 1.5 : borderWidth}
-                        strokeDasharray={strokeDash}
+                        strokeDasharray={polyStrokeProps.strokeDasharray}
+                        strokeDashoffset={polyStrokeProps.strokeDashoffset}
+                        strokeLinecap={polyStrokeProps.strokeLinecap}
+                        strokeLinejoin={polyStrokeProps.strokeLinejoin}
                         onMouseDown={(e) => handleElementMouseDown(e, el)}
                         onClick={(e) => handleElementClick(el, e)}
                         onDoubleClick={(e) => {
@@ -5068,8 +5172,11 @@ export default function WorldMap({
                   const baseOpacity = (selectedElementId === el.id && isDetailOpen) ? (elementEditOpacity / 100) : (el.opacity !== undefined ? el.opacity : 0.4);
                   const opacity = isSelected ? Math.min(1, baseOpacity + 0.2) : baseOpacity;
                   const borderStyle = (selectedElementId === el.id && isDetailOpen) ? elementEditBorderStyle : (el.borderStyle || 'solid');
-                  const strokeDash = borderStyle === 'dashed' ? '8,6' : borderStyle === 'dotted' ? '3,3' : undefined;
                   const brushWidthVal = (selectedElementId === el.id && isDetailOpen) ? elementEditBorderWidth : (el.brushWidth || 20);
+                  const brushStrokeProps = getResponsiveStrokeProps(borderStyle, brushWidthVal, {
+                    kind: 'open',
+                    hasRoundOrSquareCap: true,
+                  });
                   const pathData = buildStrokesPathData(el.brushStrokes || []);
 
                   return (
@@ -5083,6 +5190,10 @@ export default function WorldMap({
                           const sPathData = buildStrokesPathData([sObj.points]);
                           const sWidth = (selectedElementId === el.id && isDetailOpen) ? elementEditBorderWidth : (sObj.width || el.brushWidth || 20);
                           const sShape = sObj.shape || el.brushShape || 'circle';
+                          const sStrokeProps = getResponsiveStrokeProps(borderStyle, sWidth, {
+                            kind: 'open',
+                            hasRoundOrSquareCap: true,
+                          });
                           return (
                             <path
                               key={sIdx}
@@ -5090,9 +5201,9 @@ export default function WorldMap({
                               fill="none"
                               stroke={isSelected ? '#E74C3C' : color}
                               strokeWidth={sWidth}
-                              strokeDasharray={strokeDash}
-                              strokeLinecap={sShape === 'square' ? 'square' : 'round'}
-                              strokeLinejoin={sShape === 'square' ? 'miter' : 'round'}
+                              strokeDasharray={sStrokeProps.strokeDasharray}
+                              strokeLinecap={sStrokeProps.strokeLinecap ?? (sShape === 'square' ? 'square' : 'round')}
+                              strokeLinejoin={sStrokeProps.strokeLinejoin ?? (sShape === 'square' ? 'miter' : 'round')}
                               opacity={opacity}
                               onMouseDown={(e) => handleElementMouseDown(e, el)}
                               onClick={(e) => handleElementClick(el, e)}
@@ -5112,9 +5223,9 @@ export default function WorldMap({
                           fill="none"
                           stroke={isSelected ? '#E74C3C' : color}
                           strokeWidth={brushWidthVal}
-                          strokeDasharray={strokeDash}
-                          strokeLinecap={el.brushShape === 'square' ? 'square' : 'round'}
-                          strokeLinejoin={el.brushShape === 'square' ? 'miter' : 'round'}
+                          strokeDasharray={brushStrokeProps.strokeDasharray}
+                          strokeLinecap={brushStrokeProps.strokeLinecap ?? (el.brushShape === 'square' ? 'square' : 'round')}
+                          strokeLinejoin={brushStrokeProps.strokeLinejoin ?? (el.brushShape === 'square' ? 'miter' : 'round')}
                           opacity={opacity}
                           onMouseDown={(e) => handleElementMouseDown(e, el)}
                           onClick={(e) => handleElementClick(el, e)}
@@ -5155,7 +5266,12 @@ export default function WorldMap({
                   const strokeWidth = (selectedElementId === el.id && isDetailOpen) ? elementEditBorderWidth : (el.borderWidth || 3);
                   const borderStyle = (selectedElementId === el.id && isDetailOpen) ? elementEditBorderStyle : (el.borderStyle || 'solid');
                   const isSelected = isElementSelected(el.id);
-                  const strokeDash = borderStyle === 'dashed' ? '8,6' : borderStyle === 'dotted' ? '3,3' : undefined;
+                  const isLocked = isElementLocked(el.type);
+                  const cursorClass = isLocked
+                    ? 'cursor-not-allowed'
+                    : editMode === 'select'
+                      ? 'cursor-move'
+                      : 'cursor-pointer';
 
                   const tex = (selectedElementId === el.id && isDetailOpen) ? elementEditTexture : el.texture;
                   const customImg = (selectedElementId === el.id && isDetailOpen) ? elementEditCustomTextureImage : el.customTextureImage;
@@ -5168,6 +5284,10 @@ export default function WorldMap({
                     const by = el.by ?? 0;
                     const bw = el.bw || 100;
                     const bh = el.bh || 100;
+                    const rectStrokeProps = getResponsiveStrokeProps(borderStyle, strokeWidth, {
+                      kind: 'closed',
+                      perimeter: 2 * (bw + bh),
+                    });
 
                     return (
                       <g 
@@ -5194,17 +5314,14 @@ export default function WorldMap({
                           height={bh}
                           fill={color}
                           fillOpacity={opacity}
-                          stroke={isSelected ? '#E74C3C' : color}
-                          strokeWidth={isSelected ? strokeWidth + 1.5 : strokeWidth}
-                          strokeOpacity={1}
-                          strokeDasharray={strokeDash}
+                          stroke="none"
                           onMouseDown={(e) => handleElementMouseDown(e, el)}
                           onClick={(e) => handleElementClick(el, e)}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             handleElementDoubleClick(el);
                           }}
-                          className={`transition-colors duration-200 ${isSelected ? 'stroke-[4px]' : 'hover:stroke-white'} ${editMode === 'select' ? 'cursor-move' : 'cursor-pointer'}`}
+                          className={cursorClass}
                         />
                         {hasTex && (
                           <rect
@@ -5218,6 +5335,40 @@ export default function WorldMap({
                             style={{ pointerEvents: 'none' }}
                           />
                         )}
+                        <rect
+                          x={bx}
+                          y={by}
+                          width={bw}
+                          height={bh}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={strokeWidth}
+                          strokeOpacity={1}
+                          strokeDasharray={rectStrokeProps.strokeDasharray}
+                          strokeDashoffset={rectStrokeProps.strokeDashoffset}
+                          strokeLinecap={rectStrokeProps.strokeLinecap}
+                          strokeLinejoin={rectStrokeProps.strokeLinejoin}
+                          onMouseDown={(e) => handleElementMouseDown(e, el)}
+                          onClick={(e) => handleElementClick(el, e)}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            handleElementDoubleClick(el);
+                          }}
+                          className={cursorClass}
+                        />
+                        {isSelected && el.id !== selectedElementId && (
+                          <rect
+                            x={bx}
+                            y={by}
+                            width={bw}
+                            height={bh}
+                            fill="none"
+                            stroke="#E74C3C"
+                            strokeWidth="1.5"
+                            strokeDasharray="4,4"
+                            style={{ pointerEvents: 'none' }}
+                          />
+                        )}
                         {editMode === 'select' && (
                           <rect
                             x={bx}
@@ -5226,8 +5377,8 @@ export default function WorldMap({
                             height={bh}
                             fill="none"
                             stroke="transparent"
-                            strokeWidth="24"
-                            className="cursor-move pointer-events-auto"
+                            strokeWidth={Math.max(24, strokeWidth)}
+                            className={`${isLocked ? 'cursor-not-allowed' : 'cursor-move'} pointer-events-auto`}
                             onMouseDown={(e) => handleElementMouseDown(e, el)}
                             onClick={(e) => handleElementClick(el, e)}
                             onDoubleClick={(e) => {
@@ -5243,6 +5394,10 @@ export default function WorldMap({
                     const cy = el.by ?? 0;
                     const rx = el.bw || 50;
                     const ry = el.bh || 50;
+                    const circleStrokeProps = getResponsiveStrokeProps(borderStyle, strokeWidth, {
+                      kind: 'closed',
+                      perimeter: getEllipsePerimeter(rx, ry),
+                    });
 
                     return (
                       <g 
@@ -5269,17 +5424,14 @@ export default function WorldMap({
                           ry={ry}
                           fill={color}
                           fillOpacity={opacity}
-                          stroke={isSelected ? '#E74C3C' : color}
-                          strokeWidth={isSelected ? strokeWidth + 1.5 : strokeWidth}
-                          strokeOpacity={1}
-                          strokeDasharray={strokeDash}
+                          stroke="none"
                           onMouseDown={(e) => handleElementMouseDown(e, el)}
                           onClick={(e) => handleElementClick(el, e)}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             handleElementDoubleClick(el);
                           }}
-                          className={`transition-colors duration-200 ${isSelected ? 'stroke-[4px]' : 'hover:stroke-white'} ${editMode === 'select' ? 'cursor-move' : 'cursor-pointer'}`}
+                          className={cursorClass}
                         />
                         {hasTex && (
                           <rect
@@ -5293,6 +5445,40 @@ export default function WorldMap({
                             style={{ pointerEvents: 'none' }}
                           />
                         )}
+                        <ellipse
+                          cx={cx}
+                          cy={cy}
+                          rx={rx}
+                          ry={ry}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={strokeWidth}
+                          strokeOpacity={1}
+                          strokeDasharray={circleStrokeProps.strokeDasharray}
+                          strokeDashoffset={circleStrokeProps.strokeDashoffset}
+                          strokeLinecap={circleStrokeProps.strokeLinecap}
+                          strokeLinejoin={circleStrokeProps.strokeLinejoin}
+                          onMouseDown={(e) => handleElementMouseDown(e, el)}
+                          onClick={(e) => handleElementClick(el, e)}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            handleElementDoubleClick(el);
+                          }}
+                          className={cursorClass}
+                        />
+                        {isSelected && el.id !== selectedElementId && (
+                          <ellipse
+                            cx={cx}
+                            cy={cy}
+                            rx={rx}
+                            ry={ry}
+                            fill="none"
+                            stroke="#E74C3C"
+                            strokeWidth="1.5"
+                            strokeDasharray="4,4"
+                            style={{ pointerEvents: 'none' }}
+                          />
+                        )}
                         {editMode === 'select' && (
                           <ellipse
                             cx={cx}
@@ -5301,8 +5487,8 @@ export default function WorldMap({
                             ry={ry}
                             fill="none"
                             stroke="transparent"
-                            strokeWidth="24"
-                            className="cursor-move pointer-events-auto"
+                            strokeWidth={Math.max(24, strokeWidth)}
+                            className={`${isLocked ? 'cursor-not-allowed' : 'cursor-move'} pointer-events-auto`}
                             onMouseDown={(e) => handleElementMouseDown(e, el)}
                             onClick={(e) => handleElementClick(el, e)}
                             onDoubleClick={(e) => {
@@ -6883,13 +7069,13 @@ export default function WorldMap({
                       );
                     }
                     if (el.type === 'border_circle' && el.bx !== undefined && el.by !== undefined) {
-                      const rx = (el.bw || 100) / 2;
-                      const ry = (el.bh || 100) / 2;
+                      const rx = el.bw || 50;
+                      const ry = el.bh || 50;
                       return (
                         <ellipse
                           key={el.id}
-                          cx={el.bx + rx}
-                          cy={el.by + ry}
+                          cx={el.bx}
+                          cy={el.by}
                           rx={rx}
                           ry={ry}
                           fill={el.color || '#5E6AD2'}
