@@ -214,6 +214,9 @@
 | 2026-07-23 | 붓 그리기 영역 이동 시 테두리만 움직이고 붓 본체 불일치 | `handleElementMouseDown` 및 `handleCanvasMouseMove`에서 붓 stroke 객체 좌표들(`brushStrokeObjects`)에 이동 변위 offset이 누락됨 | `initialCoords`에 `brushStrokeObjects` 백업을 추가하고, 드래그 이동 시 `brushStrokes`와 `brushStrokeObjects` 좌표 전체에 `finalDx, finalDy` 변위 연산을 통합 반영 |
 | 2026-07-23 | 붓 그리기 영역이 점간 자석 스냅 후보로 탐색되거나 스냅되는 현상 | 자유 드로잉 궤적인 붓 영역(`brush`)이 핀/다각형 점간 자석 스냅 후보에 포함되어 의도치 않은 착붙 착시 발생 | `applySnapping` 자석 후보에서 붓 궤적 지점들을 제외하고, 붓 요소를 드래그 이동할 때 점간 자석 스냅 적용 대상에서 제외 처리 |
 | 2026-07-23 | 코드 수정 시 타 기능 연쇄 버그/부작용 발생 위험 | 공통 모듈/핸들러 수정 시 영향 범위 미조사 및 타입 분기 격리 부족 | 코드 수정 시 부작용/회귀 예방 5단계 절차 및 회귀 방지 체크리스트 문서화 및 신규 규정 수립 |
+| 2026-11-27 | 구역 사각형·원형 테두리 선택 시 설정 두께(예: 71px)가 사라지고 4px 선으로 축소됨 | `className`의 Tailwind `stroke-[4px]`(CSS `stroke-width: 4px`)가 SVG `strokeWidth` 속성보다 우선순위가 높고 본체 `stroke`를 `#E74C3C`로 덮어씀 | `stroke-[4px]` 제거 후 본체 테두리는 고유 색상·두께를 100% 유지하고 선택 표시는 외곽 리사이즈 가이드·핸들로 역할 분리 |
+| 2026-11-27 | 두꺼운 점선/파선 구역 테두리가 빗살무늬로 왜곡되고 좌측 하단 코너가 뚫려 보임 | 고정 `strokeDasharray`('3,3'/'8,6') + `strokeWidth=71px` 조합에서 좌측 하단 꼭짓점이 Gap 구간에 걸려 `miter` 코너 블록이 생략됨 | 둘레·두께 비례형 `getResponsiveStrokeProps`(`dotted` 시 `round` 캡/조인 원형 도트 및 짝수 주기 대칭 분할) 도입 및 채우기→텍스처→테두리 레이어 분리 |
+| 2026-11-27 | 세계관 지도 비정수 줌 배율(예: 56%)에서 배경 격자선의 선명도·밝기가 주기적으로 흐릿하거나 어둡게 불균일 출력됨 | `willChange: 'transform'` + `scale(zoom)` GPU 컴포지팅 비트맵 보간, `<pattern>` 타일 경계 `(0,0)` 스트로크 반폭 클리핑(`0.6px`), 비정수 타일 주기(`40*0.56=22.4px` → `.0/.4/.8/.2/.6` 5칸 주기 위상차) 및 `crispEdges` 서브픽셀 양자화의 복합 충돌 | `scale(zoom)` 컨테이너 외부(최하단 배경 위, 지도 요소 아래)에 1:1 스크린 좌표계 SVG 레이어를 분리하고 물리 픽셀(DPR) 중심 정렬(`(floor(coord*dpr)+0.5)/dpr`, `strokeWidth=1/dpr`, 그룹 `opacity`) 기반 `buildScreenAlignedGridRenderData` 도입 |
 
 ---
 

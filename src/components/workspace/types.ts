@@ -17,6 +17,9 @@ export interface Episode {
   parentId?: string | null;
   deletedAt?: string;
   orderIndex?: number;
+  storyYear?: number | null;
+  storyTimeLabel?: string;
+  aiAnalyzedHash?: string;
 }
 
 export interface Node {
@@ -88,6 +91,21 @@ export interface ArchiveAttribute {
   value: string;
 }
 
+export interface ProjectChronologyConfig {
+  calendarEraName?: string;
+  baseStartYear?: number | null;
+  ageCountMode?: 'standard' | 'korean_traditional';
+}
+
+export interface CharacterMeta {
+  aliases?: string[];
+  birthYear?: number | null;
+  initialAge?: number | null;
+  currentStatus?: string;
+  currentTitle?: string;
+  currentLocation?: string;
+}
+
 export interface ArchiveItem {
   id: string;
   projectId: string;
@@ -97,8 +115,46 @@ export interface ArchiveItem {
   description: string;
   tags: string[];
   attributes?: ArchiveAttribute[];
+  characterMeta?: CharacterMeta;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CharacterHistoryLog {
+  id: string;
+  projectId: string;
+  characterId: string;
+  episodeId?: string | null;
+  chapterOrder: number;
+  episodeTitleSnapshot?: string;
+  storyYear?: number | null;
+  eventTitle: string;
+  description?: string;
+  statusAfter?: string;
+  titleAfter?: string;
+  locationAfter?: string;
+  quoteSnippet?: string;
+  source: 'manual' | 'ai_approved';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResolvedCharacterSnapshot {
+  characterId: string;
+  displayName: string;
+  rawArchiveName: string;
+  calculatedAgeText: string | null;
+  effectiveStatus: string;
+  effectiveTitle: string;
+  effectiveLocation: string;
+  latestStatusDiffers: boolean;
+  latestStatusSummary?: string;
+  lastAppearance: {
+    episodeId: string;
+    episodeTitle: string;
+    chapterOrder: number;
+    chaptersAgo: number;
+  } | null;
 }
 
 // ============================================================================

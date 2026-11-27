@@ -1,7 +1,16 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { FileText } from 'lucide-react';
-import type { Project, Episode, Node, Snapshot, Foreshadowing } from './types';
+import type {
+  Project,
+  Episode,
+  Node,
+  Snapshot,
+  Foreshadowing,
+  ArchiveItem,
+  CharacterHistoryLog,
+  ProjectChronologyConfig,
+} from './types';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
@@ -9,6 +18,11 @@ import { useAlertConfirm } from '../../context/AlertConfirmContext';
 // Import custom hooks
 import { useEpisodes } from '../../hooks/useEpisodes';
 import { useEditorFormat } from '../../hooks/useEditorFormat';
+import {
+  useCharacterEntityHighlights,
+  extractMatchTokens,
+  isValidKoreanTokenBoundary,
+} from '../../hooks/useCharacterEntityHighlights';
 
 // Import modular subcomponents
 import EpisodeSidebar from './writingspace/EpisodeSidebar';
@@ -16,10 +30,19 @@ import EditorToolbar from './writingspace/EditorToolbar';
 import FindReplaceBar from './writingspace/FindReplaceBar';
 import DiffViewPane from './writingspace/DiffViewPane';
 import MainEditorCanvas from './writingspace/MainEditorCanvas';
+import CharacterInlineHoverCard from './writingspace/CharacterInlineHoverCard';
+import CharacterStatusExtractModal from './writingspace/Modals/CharacterStatusExtractModal';
+import type { ApprovedCharacterChangeDraft } from './writingspace/Modals/CharacterStatusExtractModal';
 import TrashModal from './writingspace/Modals/TrashModal';
 import SnapshotHistoryModal from './writingspace/Modals/SnapshotHistoryModal';
 import SnapshotInputModal from './writingspace/Modals/SnapshotInputModal';
 import AutoSaveModal from './writingspace/Modals/AutoSaveModal';
+import {
+  extractCharacterStatusChanges,
+  validateExtractionPreconditions,
+  getRemainingExtractCooldownSec,
+} from '../../services/characterHistoryAiService';
+import type { CharacterExtractionResult } from '../../services/characterHistoryAiService';
 
 // Import shared editor utilities
 import { formatSnapshotTimestamp } from './writingspace/editorUtils';
@@ -39,6 +62,12 @@ interface WritingSpaceProps {
   targetWordCount?: number;
   foreshadowings?: Foreshadowing[];
   setForeshadowings?: Dispatch<SetStateAction<Foreshadowing[]>>;
+  archiveItems?: ArchiveItem[];
+  setArchiveItems?: Dispatch<SetStateAction<ArchiveItem[]>>;
+  characterHistoryLogs?: CharacterHistoryLog[];
+  setCharacterHistoryLogs?: Dispatch<SetStateAction<CharacterHistoryLog[]>>;
+  chronologyConfig?: ProjectChronologyConfig;
+  onOpenCharacterTimeline?: (characterId: string) => void;
 }
 
 export default function WritingSpace(props: WritingSpaceProps) {
@@ -53,6 +82,12 @@ export default function WritingSpace(props: WritingSpaceProps) {
     targetWordCount = 3000,
     foreshadowings,
     setForeshadowings,
+    archiveItems = [],
+    setArchiveItems,
+    characterHistoryLogs = [],
+    setCharacterHistoryLogs,
+    chronologyConfig,
+    onOpenCharacterTimeline,
   } = props;
 
   const { user } = useAuth();
@@ -127,6 +162,40 @@ export default function WritingSpace(props: WritingSpaceProps) {
   // Local editor configurations & layout states
   const [isFocusMode, setIsFocusMode] = useState(false);
   const [innerSidebarCollapsed, setInnerSidebarCollapsed] = useState(false);
+  const [characterTooltipEnabled, setCharacterTooltipEnabled] = useState<boolean>(() => {
+    if (!selectedProject.id) return true;
+    const saved = localStorage.getItem(`novelflow_char_tooltip_enabled_${selectedProject.id}`);
+    return saved === null ? true : saved === 'true';
+  });
+
+  const handleToggleCharacterTooltip = useCallback(
+    (nextVal: boolean) => {
+      setCharacterTooltipEnabled(nextVal);
+      if (selectedProject.id) {
+        localStorage.setItem(`novelflow_char_tooltip_enabled_${selectedProject.id}`, String(nextVal));
+      }
+    },
+    [selectedProject.id]
+  );
+
+  const handleUpdateEpisodeChronology = useCallback(
+    (storyYear: number | null, storyTimeLabel: string) => {
+      if (!selectedEpisodeId) return;
+      setEpisodes(prev =>
+        prev.map(ep =>
+          ep.id === selectedEpisodeId
+            ? {
+                ...ep,
+                storyYear,
+                storyTimeLabel,
+                updatedAt: new Date().toISOString(),
+              }
+            : ep
+        )
+      );
+    },
+    [selectedEpisodeId, setEpisodes]
+  );
 
   const [showFindReplace, setShowFindReplace] = useState(false);
   const [isReplaceMode, setIsReplaceMode] = useState(false);
@@ -174,6 +243,265 @@ export default function WritingSpace(props: WritingSpaceProps) {
   // Snapshot visual comparison states
   const [isDiffMode, setIsDiffMode] = useState(false);
   const [diffTargetSnapshot, setDiffTargetSnapshot] = useState<Snapshot | null>(null);
+
+  // AI 캐릭터 상태 변화 감지 모달 상태
+  const [showCharacterExtractModal, setShowCharacterExtractModal] = useState(false);
+  const [isExtractingCharacters, setIsExtractingCharacters] = useState(false);
+  const [extractErrorMessage, setExtractErrorMessage] = useState<string | null>(null);
+  const [extractionResult, setExtractionResult] = useState<CharacterExtractionResult | null>(null);
+  const [extractCooldownSec, setExtractCooldownSec] = useState(0);
+
+  const {
+    hoveredState: hoveredCharacterState,
+    effectiveStoryYear,
+    isInheritedStoryYear,
+    dismissTooltipImmediately,
+    handleCardMouseEnter,
+    handleCardMouseLeave,
+  } = useCharacterEntityHighlights({
+    editorRef,
+    enabled: characterTooltipEnabled && !isDiffMode && Boolean(activeEpisode),
+    activeEpisodeId: selectedEpisodeId,
+    activeEpisodeContent: activeEpisode?.content || '',
+    activeEpisodeIndex,
+    orderedEpisodes: orderedDocs,
+    archiveItems,
+    characterHistoryLogs,
+    chronologyConfig,
+  });
+
+  // AI 재분석 쿨다운 타이머 동기화
+  useEffect(() => {
+    if (!showCharacterExtractModal || !selectedEpisodeId) return;
+    setExtractCooldownSec(getRemainingExtractCooldownSec(selectedEpisodeId));
+
+    const interval = window.setInterval(() => {
+      const rem = getRemainingExtractCooldownSec(selectedEpisodeId);
+      setExtractCooldownSec(rem);
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [showCharacterExtractModal, selectedEpisodeId, extractionResult, extractErrorMessage]);
+
+  const handleTriggerCharacterExtract = useCallback(
+    async (forceRefresh = false) => {
+      if (!activeEpisode || !selectedEpisodeId) return;
+
+      const liveHtml = editorRef.current?.innerHTML || activeEpisode.content || '';
+      const precheck = validateExtractionPreconditions(liveHtml, archiveItems);
+      if (!precheck.ok) {
+        showAlert(precheck.message);
+        return;
+      }
+
+      dismissTooltipImmediately();
+      setShowCharacterExtractModal(true);
+      setIsExtractingCharacters(true);
+      setExtractErrorMessage(null);
+
+      try {
+        const res = await extractCharacterStatusChanges({
+          episodeId: selectedEpisodeId,
+          episodeTitle: activeEpisode.title,
+          chapterOrder: activeEpisodeIndex,
+          rawHtmlContent: liveHtml,
+          archiveItems,
+          characterHistoryLogs,
+          forceRefresh,
+        });
+        setExtractionResult(res);
+        setExtractCooldownSec(getRemainingExtractCooldownSec(selectedEpisodeId));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '캐릭터 상태 분석 중 알 수 없는 오류가 발생했습니다.';
+        setExtractErrorMessage(msg);
+        setExtractCooldownSec(getRemainingExtractCooldownSec(selectedEpisodeId));
+      } finally {
+        setIsExtractingCharacters(false);
+      }
+    },
+    [
+      activeEpisode,
+      selectedEpisodeId,
+      editorRef,
+      archiveItems,
+      characterHistoryLogs,
+      showAlert,
+      dismissTooltipImmediately,
+      activeEpisodeIndex,
+    ]
+  );
+
+  const handleApproveCharacterChanges = useCallback(
+    (approvedDrafts: ApprovedCharacterChangeDraft[]) => {
+      if (!activeEpisode || !selectedEpisodeId || approvedDrafts.length === 0) return;
+
+      const nowIso = new Date().toISOString();
+
+      // 동일 캐릭터 다중 항목 안전 병합
+      const mergedDraftByChar: { [charId: string]: ApprovedCharacterChangeDraft } = {};
+      const mergedDraftList: ApprovedCharacterChangeDraft[] = [];
+
+      approvedDrafts.forEach(draft => {
+        const existing = mergedDraftByChar[draft.characterId];
+        if (existing) {
+          if (!existing.eventTitle.includes(draft.eventTitle)) {
+            existing.eventTitle = `${existing.eventTitle} / ${draft.eventTitle}`;
+          }
+          if (draft.statusAfter) existing.statusAfter = draft.statusAfter;
+          if (draft.titleAfter) existing.titleAfter = draft.titleAfter;
+          if (draft.locationAfter) existing.locationAfter = draft.locationAfter;
+          if (!existing.quoteSnippet && draft.quoteSnippet) existing.quoteSnippet = draft.quoteSnippet;
+        } else {
+          const clone = { ...draft };
+          mergedDraftByChar[draft.characterId] = clone;
+          mergedDraftList.push(clone);
+        }
+      });
+
+      // 1. 캐릭터 활동 연대기 로그 원자적 Upsert
+      if (setCharacterHistoryLogs) {
+        setCharacterHistoryLogs(prev => {
+          const updated = [...prev];
+
+          mergedDraftList.forEach(draft => {
+            const existingIdx = updated.findIndex(
+              l =>
+                l.episodeId === selectedEpisodeId &&
+                l.characterId === draft.characterId &&
+                l.source === 'ai_approved'
+            );
+
+            if (existingIdx >= 0) {
+              const prevEntry = updated[existingIdx];
+              updated[existingIdx] = {
+                ...prevEntry,
+                chapterOrder: activeEpisodeIndex,
+                episodeTitleSnapshot: activeEpisode.title,
+                storyYear: effectiveStoryYear,
+                eventTitle: draft.eventTitle,
+                statusAfter: draft.statusAfter ?? prevEntry.statusAfter,
+                titleAfter: draft.titleAfter ?? prevEntry.titleAfter,
+                locationAfter: draft.locationAfter ?? prevEntry.locationAfter,
+                quoteSnippet: draft.quoteSnippet ?? prevEntry.quoteSnippet,
+                updatedAt: nowIso,
+              };
+            } else {
+              updated.push({
+                id: crypto.randomUUID(),
+                projectId: selectedProject.id,
+                characterId: draft.characterId,
+                episodeId: selectedEpisodeId,
+                chapterOrder: activeEpisodeIndex,
+                episodeTitleSnapshot: activeEpisode.title,
+                storyYear: effectiveStoryYear,
+                eventTitle: draft.eventTitle,
+                statusAfter: draft.statusAfter,
+                titleAfter: draft.titleAfter,
+                locationAfter: draft.locationAfter,
+                quoteSnippet: draft.quoteSnippet,
+                source: 'ai_approved',
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+          });
+
+          return updated;
+        });
+      }
+
+      // 2. 최신 회차 이상일 경우에만 ArchiveItem.characterMeta 최신 상태 동기화 (과거 회차 덮어쓰기 방지)
+      if (setArchiveItems) {
+        const maxOrderByChar: { [charId: string]: number } = {};
+        characterHistoryLogs.forEach(l => {
+          if (maxOrderByChar[l.characterId] === undefined || l.chapterOrder > maxOrderByChar[l.characterId]) {
+            maxOrderByChar[l.characterId] = l.chapterOrder;
+          }
+        });
+
+        setArchiveItems(prev =>
+          prev.map(item => {
+            if (item.category !== 'character') return item;
+            const draft = mergedDraftByChar[item.id];
+            if (!draft) return item;
+
+            const existingMaxOrder = maxOrderByChar[item.id] ?? 0;
+            if (activeEpisodeIndex < existingMaxOrder) {
+              return item;
+            }
+
+            // 기존 연대기 로그가 0건이더라도 이미 수동 입력된 최신 상태가 있고 이후 회차 본문에 캐릭터가 등장한다면 과거 회차로 판별
+            const hasManualCurrentMeta = Boolean(
+              item.characterMeta?.currentStatus ||
+                item.characterMeta?.currentTitle ||
+                item.characterMeta?.currentLocation
+            );
+            if (existingMaxOrder === 0 && hasManualCurrentMeta && activeEpisodeIndex < orderedDocs.length) {
+              const tokens = extractMatchTokens(item);
+              const appearsInLaterEpisode = orderedDocs
+                .slice(activeEpisodeIndex)
+                .some(laterEp => {
+                  const plain = laterEp.content.replace(/<[^>]*>/g, ' ');
+                  return tokens.some(token => {
+                    let from = 0;
+                    while (from < plain.length) {
+                      const idx = plain.indexOf(token, from);
+                      if (idx === -1) return false;
+                      if (isValidKoreanTokenBoundary(plain, idx, idx + token.length)) return true;
+                      from = idx + 1;
+                    }
+                    return false;
+                  });
+                });
+
+              if (appearsInLaterEpisode) {
+                return item;
+              }
+            }
+
+            return {
+              ...item,
+              characterMeta: {
+                ...item.characterMeta,
+                ...(draft.statusAfter ? { currentStatus: draft.statusAfter } : {}),
+                ...(draft.titleAfter ? { currentTitle: draft.titleAfter } : {}),
+                ...(draft.locationAfter ? { currentLocation: draft.locationAfter } : {}),
+              },
+              updatedAt: nowIso,
+            };
+          })
+        );
+      }
+
+      // 3. 에피소드 분석 완료 해시 기록
+      if (extractionResult?.contentHash) {
+        setEpisodes(prev =>
+          prev.map(ep =>
+            ep.id === selectedEpisodeId
+              ? { ...ep, aiAnalyzedHash: extractionResult.contentHash }
+              : ep
+          )
+        );
+      }
+
+      setShowCharacterExtractModal(false);
+      showAlert(`${mergedDraftList.length}건의 캐릭터 상태 변화가 아카이브 및 활동 연대기에 반영되었습니다.`);
+    },
+    [
+      activeEpisode,
+      selectedEpisodeId,
+      setCharacterHistoryLogs,
+      activeEpisodeIndex,
+      effectiveStoryYear,
+      selectedProject.id,
+      setArchiveItems,
+      characterHistoryLogs,
+      orderedDocs,
+      extractionResult,
+      setEpisodes,
+      showAlert,
+    ]
+  );
 
   const [currentFontFamily, setCurrentFontFamily] = useState<string | 'mixed'>(editorFontFamily);
   const [currentFontSize, setCurrentFontSize] = useState<number | 'mixed'>(editorFontSize);
@@ -950,6 +1278,10 @@ export default function WritingSpace(props: WritingSpaceProps) {
               activeEpisodeIndex={activeEpisodeIndex}
               episodes={episodes}
               selectedEpisodeId={selectedEpisodeId}
+              characterTooltipEnabled={characterTooltipEnabled}
+              setCharacterTooltipEnabled={handleToggleCharacterTooltip}
+              onTriggerCharacterExtract={() => handleTriggerCharacterExtract(false)}
+              isExtractingCharacters={isExtractingCharacters}
             />
 
             {/* 찾기 및 바꾸기 바 */}
@@ -998,10 +1330,29 @@ export default function WritingSpace(props: WritingSpaceProps) {
                   saveSelection={handleSelectionChange}
                   handleTitleChange={handleTitleChange}
                   editorTheme={editorTheme}
+                  effectiveStoryYear={effectiveStoryYear}
+                  isInheritedStoryYear={isInheritedStoryYear}
+                  calendarEraName={chronologyConfig?.calendarEraName}
+                  onUpdateEpisodeChronology={handleUpdateEpisodeChronology}
                 />
               )}
 
             </div>
+
+            <CharacterInlineHoverCard
+              isDark={isDark}
+              hoveredState={hoveredCharacterState}
+              onMouseEnter={handleCardMouseEnter}
+              onMouseLeave={handleCardMouseLeave}
+              onOpenTimeline={
+                onOpenCharacterTimeline
+                  ? charId => {
+                      dismissTooltipImmediately();
+                      onOpenCharacterTimeline(charId);
+                    }
+                  : undefined
+              }
+            />
           </>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center gap-3">
@@ -1073,6 +1424,23 @@ export default function WritingSpace(props: WritingSpaceProps) {
         tempTimeInterval={tempTimeInterval}
         setTempTimeInterval={setTempTimeInterval}
         saveAutoSaveConfig={saveAutoSaveConfig}
+      />
+
+      {/* 7. AI 캐릭터 상태 변화 감지 및 Diff 승인 모달 */}
+      <CharacterStatusExtractModal
+        isDark={isDark}
+        isOpen={showCharacterExtractModal}
+        onClose={() => setShowCharacterExtractModal(false)}
+        episodeTitle={activeEpisode?.title || ''}
+        chapterOrder={activeEpisodeIndex}
+        isLoading={isExtractingCharacters}
+        errorMessage={extractErrorMessage}
+        extractionResult={extractionResult}
+        characters={archiveItems.filter(i => i.category === 'character')}
+        characterHistoryLogs={characterHistoryLogs}
+        cooldownSeconds={extractCooldownSec}
+        onForceReanalyze={() => handleTriggerCharacterExtract(true)}
+        onApproveSelected={handleApproveCharacterChanges}
       />
     </div>
   );

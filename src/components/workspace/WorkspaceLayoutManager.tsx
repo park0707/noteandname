@@ -2,13 +2,20 @@ import { useState, useRef, useEffect } from 'react';
 import { Columns, Rows, X, Plus, ChevronDown } from 'lucide-react';
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import type { LayoutNode, PanelNode } from './layoutUtils';
-import type { Project, Episode, Node, Foreshadowing, ArchiveItem } from './types';
+import type {
+  Project,
+  Episode,
+  Node,
+  Foreshadowing,
+  ArchiveItem,
+  CharacterHistoryLog,
+  ProjectChronologyConfig,
+} from './types';
 
 // Import modular components
 import ProjectDashboard from './ProjectDashboard';
 import NamingEngineHub from './naming/NamingEngineHub';
 import RelationsMap from './RelationsMap';
-import CharacterHistory from './CharacterHistory';
 import WorldMap from './WorldMap';
 import WritingSpace from './WritingSpace';
 import ArchiveManager from './ArchiveManager';
@@ -35,6 +42,10 @@ interface WorkspaceLayoutManagerProps {
   setForeshadowings: React.Dispatch<React.SetStateAction<Foreshadowing[]>>;
   archiveItems: ArchiveItem[];
   setArchiveItems: React.Dispatch<React.SetStateAction<ArchiveItem[]>>;
+  characterHistoryLogs?: CharacterHistoryLog[];
+  setCharacterHistoryLogs?: React.Dispatch<React.SetStateAction<CharacterHistoryLog[]>>;
+  chronologyConfig?: ProjectChronologyConfig;
+  onChronologyConfigChange?: (config: ProjectChronologyConfig) => void;
   notes: string;
   setNotes: (n: string) => void;
   saveStatus: string;
@@ -146,6 +157,10 @@ function PanelRenderer(props: PanelRendererProps) {
     setForeshadowings,
     archiveItems,
     setArchiveItems,
+    characterHistoryLogs,
+    setCharacterHistoryLogs,
+    chronologyConfig,
+    onChronologyConfigChange,
     notes,
     setNotes,
     saveStatus,
@@ -160,6 +175,10 @@ function PanelRenderer(props: PanelRendererProps) {
 
   const isFocused = focusedPanelId === panel.id;
   const [showSplitDropdown, setShowSplitDropdown] = useState(false);
+  const [characterJumpTarget, setCharacterJumpTarget] = useState<{
+    characterId: string;
+    tab?: 'profile' | 'timeline';
+  } | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // 드롭다운 외부 클릭 시 닫기
@@ -186,13 +205,12 @@ function PanelRenderer(props: PanelRendererProps) {
       case 'dashboard':
         return '프로젝트 홈';
       case 'archive':
+      case 'history':
         return '아카이브';
       case 'naming':
         return 'AI 작명 엔진';
       case 'relations':
         return '캐릭터 관계 캔버스';
-      case 'history':
-        return '캐릭터 히스토리';
 
       case 'worldmap':
         return '세계관 지도';
@@ -394,6 +412,8 @@ function PanelRenderer(props: PanelRendererProps) {
             setSelectedEpisodeId={handleSetSelectedEpisodeId}
             targetWordCount={targetWordCount}
             onTargetWordCountChange={setTargetWordCount}
+            chronologyConfig={chronologyConfig}
+            onChronologyConfigChange={onChronologyConfigChange}
           />
         )}
         {panel.activeFeature === 'editor' && (
@@ -411,9 +431,18 @@ function PanelRenderer(props: PanelRendererProps) {
             targetWordCount={targetWordCount}
             foreshadowings={foreshadowings}
             setForeshadowings={setForeshadowings}
+            archiveItems={archiveItems}
+            setArchiveItems={setArchiveItems}
+            characterHistoryLogs={characterHistoryLogs}
+            setCharacterHistoryLogs={setCharacterHistoryLogs}
+            chronologyConfig={chronologyConfig}
+            onOpenCharacterTimeline={charId => {
+              setCharacterJumpTarget({ characterId: charId, tab: 'timeline' });
+              handleSetActiveFeature('archive');
+            }}
           />
         )}
-        {panel.activeFeature === 'archive' && (
+        {(panel.activeFeature === 'archive' || panel.activeFeature === 'history') && (
           <ArchiveManager
             isDark={isDark}
             archiveItems={archiveItems}
@@ -421,6 +450,13 @@ function PanelRenderer(props: PanelRendererProps) {
             projectId={selectedProject.id}
             relationNodes={relationNodes}
             setRelationNodes={setRelationNodes}
+            characterHistoryLogs={characterHistoryLogs}
+            setCharacterHistoryLogs={setCharacterHistoryLogs}
+            episodes={episodes}
+            chronologyConfig={chronologyConfig}
+            onOpenEpisode={handleSetSelectedEpisodeId}
+            initialCharacterJumpTarget={characterJumpTarget}
+            onConsumeCharacterJumpTarget={() => setCharacterJumpTarget(null)}
           />
         )}
         {panel.activeFeature === 'naming' && (
@@ -447,11 +483,6 @@ function PanelRenderer(props: PanelRendererProps) {
             setRelationNodes={setRelationNodes}
             archiveItems={archiveItems}
             setArchiveItems={setArchiveItems}
-          />
-        )}
-        {panel.activeFeature === 'history' && (
-          <CharacterHistory
-            isDark={isDark}
           />
         )}
         {panel.activeFeature === 'worldmap' && (

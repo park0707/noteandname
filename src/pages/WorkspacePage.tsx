@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
@@ -18,7 +18,15 @@ import {
   closePanel,
   updateSplitRatio,
 } from '../components/workspace/layoutUtils';
-import type { Project, Episode, Node, Foreshadowing, ArchiveItem } from '../components/workspace/types';
+import type {
+  Project,
+  Episode,
+  Node,
+  Foreshadowing,
+  ArchiveItem,
+  CharacterHistoryLog,
+  ProjectChronologyConfig,
+} from '../components/workspace/types';
 
 interface WorkspacePageProps {
   themeMode: 'dark' | 'light';
@@ -70,6 +78,15 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   // 6. 아카이브 (캐릭터/장비/장소 등) 공유 상태
   const [archiveItems, setArchiveItems] = useState<ArchiveItem[]>([]);
 
+  // 7. 캐릭터 활동 연대기(히스토리) 및 프로젝트 작중 연대표 설정 공유 상태
+  const [characterHistoryLogs, setCharacterHistoryLogs] = useState<CharacterHistoryLog[]>([]);
+  const [chronologyConfig, setChronologyConfig] = useState<ProjectChronologyConfig>({
+    calendarEraName: '',
+    baseStartYear: null,
+    ageCountMode: 'standard',
+  });
+  const loadedHistoryProjectIdRef = useRef<string | null>(null);
+
 
   // 프로젝트 목록 불러오기
   const fetchProjects = useCallback(async () => {
@@ -117,16 +134,61 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       const noteKey = `novelflow_notes_${selectedProject.id}`;
       setNotes(localStorage.getItem(noteKey) || '');
       setSaveStatus('saved');
-      // 프로젝트 설정에서 목표 글자수 로드
+      // 프로젝트 설정에서 목표 글자수 및 작중 연대표 설정 로드
       const settingsKey = `novelflow_project_settings_${selectedProject.id}`;
       try {
         const parsed = JSON.parse(localStorage.getItem(settingsKey) || '{}');
         setTargetWordCount(parsed.targetWordCount || 5000);
+        if (parsed.chronologyConfig) {
+          setChronologyConfig({
+            calendarEraName: parsed.chronologyConfig.calendarEraName ?? '',
+            baseStartYear: parsed.chronologyConfig.baseStartYear ?? null,
+            ageCountMode: parsed.chronologyConfig.ageCountMode ?? 'standard',
+          });
+        } else if (selectedProject.id === 'mock-p1') {
+          setChronologyConfig({
+            calendarEraName: '성광력',
+            baseStartYear: 932,
+            ageCountMode: 'standard',
+          });
+        } else {
+          setChronologyConfig({
+            calendarEraName: '',
+            baseStartYear: null,
+            ageCountMode: 'standard',
+          });
+        }
       } catch {
         setTargetWordCount(5000);
+        setChronologyConfig({
+          calendarEraName: '',
+          baseStartYear: null,
+          ageCountMode: 'standard',
+        });
       }
     }
   }, [selectedProject]);
+
+  const handleChronologyConfigChange = useCallback(
+    (nextConfig: ProjectChronologyConfig) => {
+      setChronologyConfig(nextConfig);
+      if (!selectedProject) return;
+      const settingsKey = `novelflow_project_settings_${selectedProject.id}`;
+      try {
+        const existing = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+        localStorage.setItem(
+          settingsKey,
+          JSON.stringify({
+            ...existing,
+            chronologyConfig: nextConfig,
+          })
+        );
+      } catch (e) {
+        console.error('Failed to save chronology config:', e);
+      }
+    },
+    [selectedProject]
+  );
 
   // 메모 변경 시 자동 저장 디바운스
   useEffect(() => {
@@ -240,17 +302,36 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
         if (error) throw error;
 
         if (data && data.length > 0) {
-          const dbEpisodes: Episode[] = data.map((d, idx) => ({
-            id: d.id,
-            projectId: d.project_id,
-            title: d.title,
-            content: d.content,
-            charCount: d.char_count,
-            isFolder: d.is_folder,
-            parentId: d.parent_id,
-            updatedAt: d.updated_at,
-            orderIndex: d.order_index ?? idx,
-          }));
+          let localEpMap: { [key: string]: Episode } = {};
+          try {
+            const localSaved = localStorage.getItem(epKey);
+            if (localSaved) {
+              const parsedLocal = JSON.parse(localSaved) as Episode[];
+              parsedLocal.forEach(ep => {
+                localEpMap[ep.id] = ep;
+              });
+            }
+          } catch {
+            localEpMap = {};
+          }
+
+          const dbEpisodes: Episode[] = data.map((d, idx) => {
+            const localBackup = localEpMap[d.id];
+            return {
+              id: d.id,
+              projectId: d.project_id,
+              title: d.title,
+              content: d.content,
+              charCount: d.char_count,
+              isFolder: d.is_folder,
+              parentId: d.parent_id,
+              updatedAt: d.updated_at,
+              orderIndex: d.order_index ?? idx,
+              storyYear: d.story_year ?? localBackup?.storyYear ?? null,
+              storyTimeLabel: d.story_time_label ?? localBackup?.storyTimeLabel,
+              aiAnalyzedHash: d.ai_analyzed_hash ?? localBackup?.aiAnalyzedHash,
+            };
+          });
           setEpisodes(dbEpisodes);
           setLayoutTree(prev => {
             const firstPanelId = findFirstPanelId(prev);
@@ -345,7 +426,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       
       if (user && user.id !== 'guest-user-id' && !selectedProject.id.startsWith('mock-')) {
         try {
-          const upsertData = episodes.map((ep, idx) => ({
+          const baseUpsertData = episodes.map((ep, idx) => ({
             id: ep.id,
             project_id: selectedProject.id,
             title: ep.title,
@@ -356,12 +437,26 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             order_index: ep.orderIndex !== undefined ? ep.orderIndex : idx,
             updated_at: ep.updatedAt || new Date().toISOString()
           }));
-          
-          if (upsertData.length > 0) {
+
+          if (baseUpsertData.length > 0) {
+            const extendedUpsertData = episodes.map((ep, idx) => ({
+              ...baseUpsertData[idx],
+              story_year: ep.storyYear ?? null,
+              story_time_label: ep.storyTimeLabel || null,
+              ai_analyzed_hash: ep.aiAnalyzedHash || null,
+            }));
+
             const { error } = await supabase
               .from('episodes')
-              .upsert(upsertData);
-            if (error) throw error;
+              .upsert(extendedUpsertData);
+
+            if (error) {
+              // 확장 컬럼 마이그레이션 전 환경에서는 기본 컬럼으로 폴백 재시도
+              const { error: fallbackErr } = await supabase
+                .from('episodes')
+                .upsert(baseUpsertData);
+              if (fallbackErr) throw fallbackErr;
+            }
           } else {
             const { error } = await supabase
               .from('episodes')
@@ -718,6 +813,13 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               { key: '나이', value: '18세' },
               { key: '신분', value: '기사 지망생' }
             ],
+            characterMeta: {
+              aliases: ['유진'],
+              birthYear: 914,
+              currentStatus: '성광 마력 각성',
+              currentTitle: '기사 지망생',
+              currentLocation: '그림자 숲 입구',
+            },
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           },
@@ -796,18 +898,39 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
         if (error) throw error;
 
         if (data && data.length > 0) {
-          const dbArchives: ArchiveItem[] = data.map(d => ({
-            id: d.id,
-            projectId: d.project_id,
-            name: d.name,
-            category: d.category,
-            summary: d.summary || '',
-            description: d.description || '',
-            tags: d.tags || [],
-            attributes: d.attributes || [],
-            createdAt: d.created_at,
-            updatedAt: d.updated_at,
-          }));
+          let localArchMap: { [key: string]: ArchiveItem } = {};
+          try {
+            const localSaved = localStorage.getItem(archiveKey);
+            if (localSaved) {
+              const parsedLocal = JSON.parse(localSaved) as ArchiveItem[];
+              parsedLocal.forEach(item => {
+                localArchMap[item.id] = item;
+              });
+            }
+          } catch {
+            localArchMap = {};
+          }
+
+          const dbArchives: ArchiveItem[] = data.map(d => {
+            const localBackup = localArchMap[d.id];
+            const hasDbMeta =
+              d.character_meta &&
+              typeof d.character_meta === 'object' &&
+              Object.keys(d.character_meta).length > 0;
+            return {
+              id: d.id,
+              projectId: d.project_id,
+              name: d.name,
+              category: d.category,
+              summary: d.summary || '',
+              description: d.description || '',
+              tags: d.tags || [],
+              attributes: d.attributes || [],
+              characterMeta: hasDbMeta ? d.character_meta : localBackup?.characterMeta,
+              createdAt: d.created_at,
+              updatedAt: d.updated_at,
+            };
+          });
           setArchiveItems(dbArchives);
           localStorage.setItem(archiveKey, JSON.stringify(dbArchives));
         } else {
@@ -843,7 +966,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
       if (!isGuest && archiveItems.length > 0) {
         try {
-          const upsertData = archiveItems.map(a => ({
+          const baseUpsertData = archiveItems.map(a => ({
             id: a.id.startsWith('arch-mock-') ? crypto.randomUUID() : a.id,
             project_id: selectedProject.id,
             name: a.name,
@@ -855,10 +978,22 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             created_at: a.createdAt,
             updated_at: a.updatedAt
           }));
+
+          const extendedUpsertData = archiveItems.map((a, idx) => ({
+            ...baseUpsertData[idx],
+            character_meta: a.characterMeta || {},
+          }));
+
           const { error } = await supabase
             .from('archives')
-            .upsert(upsertData);
-          if (error) throw error;
+            .upsert(extendedUpsertData);
+
+          if (error) {
+            const { error: fallbackErr } = await supabase
+              .from('archives')
+              .upsert(baseUpsertData);
+            if (fallbackErr) throw fallbackErr;
+          }
         } catch (err) {
           console.error('Failed to sync archives to Supabase:', err);
         }
@@ -867,6 +1002,212 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
     return () => clearTimeout(timer);
   }, [archiveItems, selectedProject, user]);
+
+  // 캐릭터 활동 연대기(히스토리) 데이터 로드 (Supabase DB + LocalStorage 폴백)
+  useEffect(() => {
+    if (!selectedProject) {
+      loadedHistoryProjectIdRef.current = null;
+      setCharacterHistoryLogs([]);
+      return;
+    }
+
+    loadedHistoryProjectIdRef.current = null;
+    const historyKey = `novelflow_char_history_${selectedProject.id}`;
+    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+
+    const buildMockHistoryLogs = (projId: string): CharacterHistoryLog[] => {
+      if (projId !== 'mock-p1') return [];
+      const nowIso = new Date().toISOString();
+      return [
+        {
+          id: 'hist-mock-1',
+          projectId: projId,
+          characterId: 'arch-mock-1',
+          episodeId: '11111111-1111-1111-1111-111111111111',
+          chapterOrder: 1,
+          episodeTitleSnapshot: '제 1화: 깨어난 별빛',
+          storyYear: 932,
+          eventTitle: '고대 성광 마력 각성',
+          description: '숲속에서 깨어나며 손끝에 맴도는 검푸른 별빛의 성광 마력을 처음으로 자각함.',
+          statusAfter: '성광 마력 1각성',
+          titleAfter: '기사 지망생',
+          locationAfter: '숲속 공터',
+          quoteSnippet: '소년은 자신의 손을 바라보았다. 검푸른 별빛의 마력이 은은하게 맴돌고 있었다.',
+          source: 'manual',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'hist-mock-2',
+          projectId: projId,
+          characterId: 'arch-mock-1',
+          episodeId: '22222222-2222-2222-2222-222222222222',
+          chapterOrder: 2,
+          episodeTitleSnapshot: '제 2화: 위험한 의뢰',
+          storyYear: 932,
+          eventTitle: '그림자 숲 중심부 안내 의뢰 수락',
+          description: '주점에서 검은 망토의 사내로부터 양가죽 지도를 건네받고 그림자 숲 원정을 시작함.',
+          statusAfter: '성광 마력 각성',
+          titleAfter: '기사 지망생',
+          locationAfter: '그림자 숲 입구',
+          quoteSnippet: '주점 구석에서 조용히 술을 마시던 유진에게 검은 망토의 사내가 다가왔다.',
+          source: 'manual',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ];
+    };
+
+    let isCancelled = false;
+
+    const loadCharacterHistory = async () => {
+      if (isGuest) {
+        const saved = localStorage.getItem(historyKey);
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved);
+            if (!isCancelled) {
+              setCharacterHistoryLogs(parsed);
+              loadedHistoryProjectIdRef.current = selectedProject.id;
+            }
+            return;
+          } catch (e) {
+            console.error('Failed to parse character history logs:', e);
+          }
+        }
+        const initialLogs = buildMockHistoryLogs(selectedProject.id);
+        if (!isCancelled) {
+          setCharacterHistoryLogs(initialLogs);
+          localStorage.setItem(historyKey, JSON.stringify(initialLogs));
+          loadedHistoryProjectIdRef.current = selectedProject.id;
+        }
+        return;
+      }
+
+      try {
+        const { data, error } = await supabase
+          .from('character_history_logs')
+          .select('*')
+          .eq('project_id', selectedProject.id)
+          .order('chapter_order', { ascending: true });
+
+        if (isCancelled) return;
+        if (error) throw error;
+
+        if (data && data.length > 0) {
+          const dbLogs: CharacterHistoryLog[] = data.map(d => ({
+            id: d.id,
+            projectId: d.project_id,
+            characterId: d.character_id,
+            episodeId: d.episode_id || null,
+            chapterOrder: d.chapter_order ?? 1,
+            episodeTitleSnapshot: d.episode_title_snapshot || undefined,
+            storyYear: d.story_year ?? null,
+            eventTitle: d.event_title,
+            description: d.description || '',
+            statusAfter: d.status_after || undefined,
+            titleAfter: d.title_after || undefined,
+            locationAfter: d.location_after || undefined,
+            quoteSnippet: d.quote_snippet || undefined,
+            source: d.source === 'ai_approved' ? 'ai_approved' : 'manual',
+            createdAt: d.created_at,
+            updatedAt: d.updated_at,
+          }));
+          setCharacterHistoryLogs(dbLogs);
+          localStorage.setItem(historyKey, JSON.stringify(dbLogs));
+        } else {
+          const saved = localStorage.getItem(historyKey);
+          if (saved) {
+            setCharacterHistoryLogs(JSON.parse(saved));
+          } else {
+            setCharacterHistoryLogs([]);
+          }
+        }
+      } catch {
+        if (isCancelled) return;
+        // character_history_logs 테이블 미생성 환경에서도 로컬스토리지로 무중단 폴백
+        const saved = localStorage.getItem(historyKey);
+        if (saved) {
+          try {
+            setCharacterHistoryLogs(JSON.parse(saved));
+          } catch {
+            setCharacterHistoryLogs([]);
+          }
+        } else {
+          setCharacterHistoryLogs([]);
+        }
+      } finally {
+        if (!isCancelled) {
+          loadedHistoryProjectIdRef.current = selectedProject.id;
+        }
+      }
+    };
+
+    loadCharacterHistory();
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedProject, user]);
+
+  // 캐릭터 활동 연대기 변경 시 로컬스토리지 즉시 저장 + Supabase 디바운스 동기화
+  useEffect(() => {
+    if (!selectedProject || loadedHistoryProjectIdRef.current !== selectedProject.id) return;
+
+    const historyKey = `novelflow_char_history_${selectedProject.id}`;
+    localStorage.setItem(historyKey, JSON.stringify(characterHistoryLogs));
+
+    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+    if (isGuest) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        if (characterHistoryLogs.length > 0) {
+          const upsertData = characterHistoryLogs.map(log => ({
+            id: ensureUUID(log.id),
+            project_id: selectedProject.id,
+            character_id: log.characterId,
+            episode_id: log.episodeId && /^[0-9a-f-]{36}$/i.test(log.episodeId) ? log.episodeId : null,
+            chapter_order: log.chapterOrder,
+            episode_title_snapshot: log.episodeTitleSnapshot || null,
+            story_year: log.storyYear ?? null,
+            event_title: log.eventTitle,
+            description: log.description || '',
+            status_after: log.statusAfter || null,
+            title_after: log.titleAfter || null,
+            location_after: log.locationAfter || null,
+            quote_snippet: log.quoteSnippet || null,
+            source: log.source,
+            created_at: log.createdAt || new Date().toISOString(),
+            updated_at: log.updatedAt || new Date().toISOString(),
+          }));
+
+          const { error: upsertErr } = await supabase
+            .from('character_history_logs')
+            .upsert(upsertData);
+          if (upsertErr) throw upsertErr;
+
+          const validIds = upsertData.map(u => u.id);
+          const { data: dbRows } = await supabase
+            .from('character_history_logs')
+            .select('id')
+            .eq('project_id', selectedProject.id);
+
+          if (dbRows) {
+            const idsToDelete = dbRows.filter(r => !validIds.includes(r.id)).map(r => r.id);
+            if (idsToDelete.length > 0) {
+              await supabase.from('character_history_logs').delete().in('id', idsToDelete);
+            }
+          }
+        } else {
+          await supabase.from('character_history_logs').delete().eq('project_id', selectedProject.id);
+        }
+      } catch {
+        // 테이블 미적용 시에도 로컬스토리지 보존으로 에러 전파 차단
+      }
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [characterHistoryLogs, selectedProject, user]);
 
 
   // 프로젝트 생성
@@ -1023,6 +1364,10 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                   setTargetWordCount={setTargetWordCount}
                   archiveItems={archiveItems}
                   setArchiveItems={setArchiveItems}
+                  characterHistoryLogs={characterHistoryLogs}
+                  setCharacterHistoryLogs={setCharacterHistoryLogs}
+                  chronologyConfig={chronologyConfig}
+                  onChronologyConfigChange={handleChronologyConfigChange}
                 />
               </div>
             </div>

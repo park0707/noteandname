@@ -11,9 +11,10 @@ import {
   CheckSquare,
   Plus,
   Trash2,
-  Sparkles
+  Sparkles,
+  Calendar,
 } from 'lucide-react';
-import type { Project, Episode, Node } from './types';
+import type { Project, Episode, Node, ProjectChronologyConfig } from './types';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 
 interface ProjectDashboardProps {
@@ -30,6 +31,8 @@ interface ProjectDashboardProps {
   setSelectedEpisodeId: (id: string | null) => void;
   targetWordCount?: number;
   onTargetWordCountChange?: (v: number) => void;
+  chronologyConfig?: ProjectChronologyConfig;
+  onChronologyConfigChange?: (config: ProjectChronologyConfig) => void;
 }
 
 interface ToDoItem {
@@ -58,6 +61,8 @@ export default function ProjectDashboard({
   setSelectedEpisodeId,
   targetWordCount: targetWordCountProp,
   onTargetWordCountChange,
+  chronologyConfig,
+  onChronologyConfigChange,
 }: ProjectDashboardProps) {
   const { showAlert } = useAlertConfirm();
   const [editingName, setEditingName] = useState(false);
@@ -74,6 +79,13 @@ export default function ProjectDashboard({
   const [inputDescription, setInputDescription] = useState(selectedProject.description || '');
   const [inputSchedule, setInputSchedule] = useState(publishSchedule);
   const [inputTargetWordCount, setInputTargetWordCount] = useState(targetWordCount);
+  const [inputEraName, setInputEraName] = useState(chronologyConfig?.calendarEraName || '');
+  const [inputBaseStartYear, setInputBaseStartYear] = useState(
+    chronologyConfig?.baseStartYear != null ? String(chronologyConfig.baseStartYear) : ''
+  );
+  const [inputAgeCountMode, setInputAgeCountMode] = useState<'standard' | 'korean_traditional'>(
+    chronologyConfig?.ageCountMode || 'standard'
+  );
 
   // Local To-Do lists
   const [todoList, setTodoList] = useState<ToDoItem[]>([]);
@@ -152,6 +164,14 @@ export default function ProjectDashboard({
     setEditingNameValue(selectedProject.name);
   }, [selectedProject.name]);
 
+  useEffect(() => {
+    setInputEraName(chronologyConfig?.calendarEraName || '');
+    setInputBaseStartYear(
+      chronologyConfig?.baseStartYear != null ? String(chronologyConfig.baseStartYear) : ''
+    );
+    setInputAgeCountMode(chronologyConfig?.ageCountMode || 'standard');
+  }, [chronologyConfig]);
+
   // Sync To-Do changes to localStorage
   const saveTodo = (list: ToDoItem[]) => {
     setTodoList(list);
@@ -200,10 +220,29 @@ export default function ProjectDashboard({
 
     onUpdateProjectDetails?.(trimmedName, inputDescription.trim());
 
+    const parsedStartYear =
+      inputBaseStartYear.trim() !== '' && !Number.isNaN(Number(inputBaseStartYear))
+        ? Number(inputBaseStartYear)
+        : null;
+
+    const nextChronologyConfig: ProjectChronologyConfig = {
+      calendarEraName: inputEraName.trim(),
+      baseStartYear: parsedStartYear,
+      ageCountMode: inputAgeCountMode,
+    };
+
     const settingsKey = `novelflow_project_settings_${selectedProject.id}`;
+    let existingSettings: Record<string, unknown> = {};
+    try {
+      existingSettings = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+    } catch {
+      existingSettings = {};
+    }
     const settingsData = {
+      ...existingSettings,
       publishSchedule: inputSchedule,
       targetWordCount: parsedWordCount,
+      chronologyConfig: nextChronologyConfig,
     };
     localStorage.setItem(settingsKey, JSON.stringify(settingsData));
 
@@ -211,6 +250,7 @@ export default function ProjectDashboard({
     setTargetWordCount(parsedWordCount);
     // WorkspacePage의 공유 상태도 업데이트
     onTargetWordCountChange?.(parsedWordCount);
+    onChronologyConfigChange?.(nextChronologyConfig);
     setShowSettingsModal(false);
   };
 
@@ -742,6 +782,61 @@ export default function ProjectDashboard({
                       : 'bg-[#F9FAFB] border-black/[0.06] text-black focus:border-[#5E6AD2]'
                     }`}
                 />
+              </div>
+
+              {/* 작중 연대표 기준 설정 (캐릭터 나이 자동 역산 연동) */}
+              <div className={`p-3.5 rounded-xl border flex flex-col gap-3 ${
+                isDark ? 'bg-[#1E1F22]/50 border-white/[0.06]' : 'bg-gray-50 border-black/[0.06]'
+              }`}>
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#5E6AD2]">
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>작중 연대표 기준 (캐릭터 나이 자동 계산)</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-semibold text-gray-400">기원 / 연호 명칭 (선택)</label>
+                    <input
+                      type="text"
+                      value={inputEraName}
+                      onChange={e => setInputEraName(e.target.value)}
+                      placeholder="예: 제국력, 성광력, 천마력"
+                      className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none transition-all ${isDark
+                        ? 'bg-[#15161A] border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-white border-black/[0.08] text-black focus:border-[#5E6AD2]'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-semibold text-gray-400">1화 시작 기준 연도 (숫자)</label>
+                    <input
+                      type="number"
+                      value={inputBaseStartYear}
+                      onChange={e => setInputBaseStartYear(e.target.value)}
+                      placeholder="예: 932"
+                      className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none transition-all ${isDark
+                        ? 'bg-[#15161A] border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-white border-black/[0.08] text-black focus:border-[#5E6AD2]'
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-semibold text-gray-400">나이 계산 방식</label>
+                  <select
+                    value={inputAgeCountMode}
+                    onChange={e => setInputAgeCountMode(e.target.value === 'korean_traditional' ? 'korean_traditional' : 'standard')}
+                    className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none transition-all ${isDark
+                      ? 'bg-[#15161A] border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                      : 'bg-white border-black/[0.08] text-black focus:border-[#5E6AD2]'
+                    }`}
+                  >
+                    <option value="standard">연도 차 기준 (작중 연도 - 출생 연도)</option>
+                    <option value="korean_traditional">세는나이 기준 (작중 연도 - 출생 연도 + 1)</option>
+                  </select>
+                </div>
               </div>
 
               <div className={`p-4 rounded-xl border flex flex-col gap-2 mt-2 text-xs ${isDark ? 'bg-white/[0.01] border-white/[0.04]' : 'bg-black/[0.01] border-black/[0.04]'

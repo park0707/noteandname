@@ -3,7 +3,7 @@ import {
   ChevronRight, ChevronDown, Layers, Plus, Move, Trash2, Unlock, ChevronsLeft, ChevronsRight, ChevronLeft, 
   ChevronsUp, ChevronsDown, ChevronUp, GripVertical,
   MapPin, Swords, Castle, Mountain, Sparkles, 
-  ZoomIn, ZoomOut, Check, X, Download, RotateCcw, RotateCw, Search, Bookmark,
+  ZoomIn, ZoomOut, Check, X, RotateCcw, RotateCw, Search, Bookmark,
   PenTool, Settings2, History, Eye, EyeOff, Grid3X3, Magnet, Lock, Map, Circle, Square,
   Upload, AlertTriangle, Image, Tag, Paintbrush, Route, Folder, FolderOpen, Loader2, FileText, User, ExternalLink, Archive, Shield, Zap, Package, Filter
 } from 'lucide-react';
@@ -210,6 +210,122 @@ const getResponsiveStrokeProps = (
   return {
     strokeDasharray: `${dashLen},${gapLen}`,
     strokeDashoffset: context.kind === 'closed' ? Number((dashLen / 2).toFixed(2)) : undefined,
+  };
+};
+
+interface ScreenGridRenderInput {
+  gridSize: number;
+  zoom: number;
+  panX: number;
+  panY: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  dpr: number;
+}
+
+interface ScreenGridRenderOutput {
+  pathData: string;
+  strokeWidth: number;
+  effectiveGridSize: number;
+  stepPx: number;
+  verticalLineCount: number;
+  horizontalLineCount: number;
+}
+
+/**
+ * 1:1 스크린 좌표계 + 물리 디바이스 픽셀(DPR) 중심 정렬 기반 배경 격자 계산기
+ * - 상위 CSS scale(zoom) GPU 비트맵 보간 및 SVG <pattern> 타일 경계(0,0) 반폭 클리핑을 원천 배제
+ * - 비정수 줌 배율(예: 56% → 22.4px 간격)에서도 모든 격자선을 물리 픽셀 중심((N + 0.5) / dpr)과
+ *   1 물리 픽셀 두께(1 / dpr)로 균일 정렬하여 주기적 흐림·밝기 편차를 0으로 억제
+ */
+const buildScreenAlignedGridRenderData = ({
+  gridSize,
+  zoom,
+  panX,
+  panY,
+  viewportWidth,
+  viewportHeight,
+  dpr,
+}: ScreenGridRenderInput): ScreenGridRenderOutput => {
+  const safeGridSize = !Number.isFinite(gridSize) || gridSize <= 0
+    ? 40
+    : Math.max(5, Math.min(1000, gridSize));
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const safePanX = Number.isFinite(panX) ? panX : 0;
+  const safePanY = Number.isFinite(panY) ? panY : 0;
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const strokeWidth = 1 / safeDpr;
+
+  // 줌아웃 시 격자 과밀(모아레 현상) 방지 LOD 계산 (기존 배수 전환 규칙 100% 보존)
+  let effectiveGridSize = safeGridSize;
+  while (effectiveGridSize * safeZoom < 14 && effectiveGridSize < safeGridSize * 32) {
+    effectiveGridSize *= 2;
+  }
+
+  const stepPx = effectiveGridSize * safeZoom;
+  if (
+    !Number.isFinite(viewportWidth) ||
+    !Number.isFinite(viewportHeight) ||
+    viewportWidth <= 0 ||
+    viewportHeight <= 0 ||
+    !Number.isFinite(stepPx) ||
+    stepPx <= 0
+  ) {
+    return {
+      pathData: '',
+      strokeWidth,
+      effectiveGridSize,
+      stepPx: stepPx > 0 && Number.isFinite(stepPx) ? stepPx : safeGridSize,
+      verticalLineCount: 0,
+      horizontalLineCount: 0,
+    };
+  }
+
+  const snapToDevicePixelCenter = (cssCoord: number): number => {
+    const devPixelIndex = Math.floor(cssCoord * safeDpr + 1e-7);
+    return Math.round(((devPixelIndex + 0.5) / safeDpr) * 1e6) / 1e6;
+  };
+
+  const MAX_LINES_PER_AXIS = 2000;
+  const startCol = Math.floor(-safePanX / stepPx);
+  const rawEndCol = Math.ceil((viewportWidth - safePanX) / stepPx);
+  const endCol = Math.min(rawEndCol, startCol + MAX_LINES_PER_AXIS);
+
+  const startRow = Math.floor(-safePanY / stepPx);
+  const rawEndRow = Math.ceil((viewportHeight - safePanY) / stepPx);
+  const endRow = Math.min(rawEndRow, startRow + MAX_LINES_PER_AXIS);
+
+  const hSpan = Math.ceil(viewportHeight) + 1;
+  const wSpan = Math.ceil(viewportWidth) + 1;
+  const segments: string[] = [];
+  let verticalLineCount = 0;
+  let horizontalLineCount = 0;
+
+  for (let col = startCol; col <= endCol; col++) {
+    const worldX = col * effectiveGridSize;
+    const rawScreenX = worldX * safeZoom + safePanX;
+    if (rawScreenX < -2 || rawScreenX > viewportWidth + 2) continue;
+    const x = snapToDevicePixelCenter(rawScreenX);
+    segments.push(`M${x} 0V${hSpan}`);
+    verticalLineCount++;
+  }
+
+  for (let row = startRow; row <= endRow; row++) {
+    const worldY = row * effectiveGridSize;
+    const rawScreenY = worldY * safeZoom + safePanY;
+    if (rawScreenY < -2 || rawScreenY > viewportHeight + 2) continue;
+    const y = snapToDevicePixelCenter(rawScreenY);
+    segments.push(`M0 ${y}H${wSpan}`);
+    horizontalLineCount++;
+  }
+
+  return {
+    pathData: segments.join(' '),
+    strokeWidth,
+    effectiveGridSize,
+    stepPx,
+    verticalLineCount,
+    horizontalLineCount,
   };
 };
 
@@ -1372,6 +1488,75 @@ export default function WorldMap({
       canvas.removeEventListener('mousedown', handleNativeMouseDown);
     };
   }, []);
+
+  // --- 스크린 좌표계 격자 렌더링을 위한 뷰포트 규격 및 물리 DPR 실시간 동기화 ---
+  const [gridViewport, setGridViewport] = useState<{ width: number; height: number; dpr: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1200,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+    dpr: typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
+  }));
+
+  useEffect(() => {
+    const container = canvasContainerRef.current;
+    if (!container || typeof window === 'undefined') return;
+
+    const syncGridViewport = () => {
+      const nextWidth = container.clientWidth;
+      const nextHeight = container.clientHeight;
+      const nextDpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+      setGridViewport(prev => {
+        if (prev.width === nextWidth && prev.height === nextHeight && prev.dpr === nextDpr) {
+          return prev;
+        }
+        return { width: nextWidth, height: nextHeight, dpr: nextDpr };
+      });
+    };
+
+    syncGridViewport();
+
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => syncGridViewport())
+      : null;
+    resizeObserver?.observe(container);
+
+    window.addEventListener('resize', syncGridViewport);
+
+    let mediaQueryList: MediaQueryList | null = null;
+    const updateDprWatcher = () => {
+      if (typeof window.matchMedia !== 'function') return;
+      if (mediaQueryList) {
+        mediaQueryList.removeEventListener('change', onDprChange);
+      }
+      mediaQueryList = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      mediaQueryList.addEventListener('change', onDprChange);
+    };
+    function onDprChange() {
+      syncGridViewport();
+      updateDprWatcher();
+    }
+    updateDprWatcher();
+
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', syncGridViewport);
+      if (mediaQueryList) {
+        mediaQueryList.removeEventListener('change', onDprChange);
+      }
+    };
+  }, []);
+
+  const screenGridData = useMemo(() => {
+    if (!gridVisible) return null;
+    return buildScreenAlignedGridRenderData({
+      gridSize,
+      zoom,
+      panX: pan.x,
+      panY: pan.y,
+      viewportWidth: gridViewport.width,
+      viewportHeight: gridViewport.height,
+      dpr: gridViewport.dpr,
+    });
+  }, [gridVisible, gridSize, zoom, pan.x, pan.y, gridViewport.width, gridViewport.height, gridViewport.dpr]);
 
   // --- LocalStorage key helpers ---
   const getStorageKeys = useCallback(() => ({
@@ -3484,11 +3669,6 @@ export default function WorldMap({
 
 
 
-  // --- 지도 이미지 내보내기 ---
-  const handleExportMap = () => {
-    showAlert('고해상도 세계관 지도 PNG 캡처 기능이 작동되었습니다. (임시 동작: 브라우저 기본 화면 캡처 및 지리 데이터 백업 완료)');
-  };
-
   return (
     <div className="flex-1 flex overflow-hidden h-full select-none relative font-sans">
       
@@ -3715,7 +3895,7 @@ export default function WorldMap({
               })}
             </div>
 
-            {/* 우측 고정: 현재 도구 표시 + Zoom + Undo/Redo + 내보내기 */}
+            {/* 우측 고정: 현재 도구 표시 + Zoom + Undo/Redo */}
             <div className="flex items-center gap-2 shrink-0">
               <span className={`text-[11px] font-semibold hidden md:flex items-center gap-1 shrink-0 ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>
                 {editMode === 'select' && <><Sparkles className="w-3 h-3 text-[#7480E2] shrink-0" /> 선택/꼭짓점 수정</>}
@@ -3785,7 +3965,6 @@ export default function WorldMap({
               </div>
               <button onClick={handleUndo} disabled={undoStack.length === 0} title="실행 취소 (Ctrl+Z)" className={`p-1.5 rounded-lg border transition-colors shrink-0 ${undoStack.length === 0 ? 'opacity-30 cursor-not-allowed border-gray-500/20 text-gray-500' : isDark ? 'border-white/[0.08] hover:bg-white/[0.06] text-gray-300' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-600'}`}><RotateCcw className="w-3.5 h-3.5 shrink-0" /></button>
               <button onClick={handleRedo} disabled={redoStack.length === 0} title="다시 실행 (Ctrl+Y)" className={`p-1.5 rounded-lg border transition-colors shrink-0 ${redoStack.length === 0 ? 'opacity-30 cursor-not-allowed border-gray-500/20 text-gray-500' : isDark ? 'border-white/[0.08] hover:bg-white/[0.06] text-gray-300' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-600'}`}><RotateCw className="w-3.5 h-3.5 shrink-0" /></button>
-              <button onClick={handleExportMap} className="p-1.5 px-3 rounded-xl bg-[#5E6AD2] hover:bg-[#7480E2] text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors shadow-lg shadow-[#5E6AD2]/20"><Download className="w-3.5 h-3.5 shrink-0" />내보내기</button>
             </div>
           </div>
 
@@ -4831,6 +5010,22 @@ export default function WorldMap({
           }`}
         >
           <>
+          {/* 1. 배경 격자 Grid 렌더링 (1:1 스크린 좌표계 + 물리 디바이스 픽셀 중심 정렬: GPU scale 보간·패턴 경계 클리핑·서브픽셀 흐림 원천 제거) */}
+          {gridVisible && screenGridData && screenGridData.pathData && (
+            <svg
+              className="absolute inset-0 w-full h-full pointer-events-none"
+              style={{ opacity: isDark ? 0.42 : 0.32 }}
+              aria-hidden="true"
+            >
+              <path
+                d={screenGridData.pathData}
+                fill="none"
+                stroke={isDark ? '#FFFFFF' : '#000000'}
+                strokeWidth={screenGridData.strokeWidth}
+                shapeRendering="crispEdges"
+              />
+            </svg>
+          )}
           
           {/* SVG 드로잉 및 패닝 컨테이너 (GPU 가속 & 지연 무무 1:1 추종) */}
           <div 
@@ -4842,29 +5037,12 @@ export default function WorldMap({
               height: '10000px'
             }}
           >
-            {/* 메인 SVG 드로잉/배경/격자 레이어 (LOD 모아레 방지 연산 포함) */}
-            {(() => {
-              // 줌아웃 시 격자 과밀(모아레 현상) 방지 LOD 계산
-              let effectiveGridSize = gridSize;
-              while (effectiveGridSize * zoom < 14 && effectiveGridSize < gridSize * 32) {
-                effectiveGridSize *= 2;
-              }
-
-              return (
+            {/* 메인 SVG 드로잉/배경 레이어 */}
                 <svg 
                   className="absolute inset-0 w-full h-full overflow-visible"
                   style={{ pointerEvents: 'auto' }}
                 >
                   <defs>
-                    <pattern id="grid-pattern" width={effectiveGridSize} height={effectiveGridSize} patternUnits="userSpaceOnUse">
-                      <path 
-                        d={`M 0 0 H ${effectiveGridSize} M 0 0 V ${effectiveGridSize}`} 
-                        fill="none" 
-                        stroke={isDark ? "rgba(255,255,255,0.42)" : "rgba(0,0,0,0.32)"} 
-                        strokeWidth={Math.max(1, 1.2 / zoom)} 
-                        shapeRendering="crispEdges"
-                      />
-                    </pattern>
                     {/* 지형 텍스처 패턴 - 캔버스 SVG 내부에 정의해야 url(#...) 참조 가능 */}
                     <pattern id="pattern-mountain-slash" width="10" height="10" patternUnits="userSpaceOnUse">
                       <line x1="0" y1="10" x2="10" y2="0" stroke="#8B7D6B" strokeWidth="1.5" opacity="0.6" />
@@ -4930,29 +5108,6 @@ export default function WorldMap({
                       <path d="M 0 0 H 20 V 12 H 0 Z M 0 6 H 20 M 10 0 V 6 M 0 6 V 12 M 20 6 V 12" fill="none" stroke="#78350F" strokeWidth="1.2" opacity="0.5" />
                     </pattern>
                   </defs>
-
-              {/* 1. 배경 격자 Grid 렌더링 (Dynamic Viewport Grid Rendering으로 최하단 배경에 배치) */}
-              {gridVisible && (() => {
-                const containerW = canvasContainerRef.current ? canvasContainerRef.current.clientWidth : (typeof window !== 'undefined' ? window.innerWidth : 1200);
-                const containerH = canvasContainerRef.current ? canvasContainerRef.current.clientHeight : (typeof window !== 'undefined' ? window.innerHeight : 800);
-                
-                const pad = 200;
-                const x = -pan.x / zoom - pad;
-                const y = -pan.y / zoom - pad;
-                const w = containerW / zoom + pad * 2;
-                const h = containerH / zoom + pad * 2;
-                
-                return (
-                  <rect 
-                    x={x} 
-                    y={y} 
-                    width={w} 
-                    height={h} 
-                    fill="url(#grid-pattern)" 
-                    style={{ pointerEvents: 'none' }} 
-                  />
-                );
-              })()}
 
               {/* 2. SVG 맵 요소 통합 렌더링 (currentActiveElements 배열 순서 그대로 렌더링하여 레이어 겹침 순서 100% 반영) */}
               {currentActiveElements.map(rawEl => {
@@ -5829,8 +5984,6 @@ export default function WorldMap({
                 );
               })()}
             </svg>
-              );
-            })()}
 
             {/* 4. 절대 배치형 거점 핀(Pin Marker) 리스트 */}
             {layerVisibility.political && selectedSidebarTypes.includes('pin') && currentActiveElements

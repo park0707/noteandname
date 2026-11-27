@@ -23,7 +23,10 @@ import {
   Outdent,
   GitCommit,
   CheckCircle2,
-  ListOrdered
+  ListOrdered,
+  UserCheck,
+  Sparkles,
+  Loader2,
 } from 'lucide-react';
 import type { Foreshadowing, Episode } from '../types';
 import { getOrderedDocumentList } from '../utils';
@@ -90,6 +93,10 @@ interface EditorToolbarProps {
   activeEpisodeIndex?: number;
   episodes?: Episode[];
   selectedEpisodeId?: string | null;
+  characterTooltipEnabled?: boolean;
+  setCharacterTooltipEnabled?: (enabled: boolean) => void;
+  onTriggerCharacterExtract?: () => void;
+  isExtractingCharacters?: boolean;
 }
 
 export default function EditorToolbar(props: EditorToolbarProps) {
@@ -106,6 +113,10 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     activeEpisodeIndex = 1,
     episodes = [],
     selectedEpisodeId = null,
+    characterTooltipEnabled = true,
+    setCharacterTooltipEnabled,
+    onTriggerCharacterExtract,
+    isExtractingCharacters = false,
     currentFontFamily,
     currentFontSize,
     recentFontIds,
@@ -970,6 +981,53 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                   </div>
                 )}
               </div>
+
+              {/* 에디터 본문 캐릭터 인라인 툴팁 토글 */}
+              {setCharacterTooltipEnabled && (
+                <button
+                  type="button"
+                  onClick={() => setCharacterTooltipEnabled(!characterTooltipEnabled)}
+                  title={
+                    characterTooltipEnabled
+                      ? '본문 캐릭터 인라인 호버 툴팁 켜짐 (클릭하여 끄기)'
+                      : '본문 캐릭터 인라인 호버 툴팁 꺼짐 (클릭하여 켜기)'
+                  }
+                  className={`px-2 py-1 rounded shrink-0 flex items-center gap-1.5 transition-colors border ${
+                    characterTooltipEnabled
+                      ? isDark
+                        ? 'bg-[#5E6AD2]/15 border-[#5E6AD2]/35 text-[#7480E2]'
+                        : 'bg-[#5E6AD2]/10 border-[#5E6AD2]/30 text-[#5E6AD2]'
+                      : isDark
+                      ? 'border-transparent text-gray-400 hover:bg-white/[0.04] hover:text-white'
+                      : 'border-transparent text-gray-600 hover:bg-black/[0.04] hover:text-black'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span className="text-[10px] font-semibold">인물 툴팁</span>
+                </button>
+              )}
+
+              {/* 회차 탈고 시 수동 1회 트리거 AI 인물 상태 변화 감지 */}
+              {onTriggerCharacterExtract && (
+                <button
+                  type="button"
+                  disabled={isExtractingCharacters}
+                  onClick={onTriggerCharacterExtract}
+                  title="현재 회차 원고에서 캐릭터의 영구적 상태·신분·위치 변화를 감지합니다 (동일 원고 캐시 지원)"
+                  className={`px-2 py-1 rounded shrink-0 flex items-center gap-1.5 transition-colors border disabled:opacity-50 ${
+                    isDark
+                      ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20'
+                      : 'border-indigo-500/25 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                  }`}
+                >
+                  {isExtractingCharacters ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span className="text-[10px] font-semibold">인물 상태 감지</span>
+                </button>
+              )}
             </div>
 
             {/* 줄간격, 타이프라이터, 스냅샷, 이력 */}

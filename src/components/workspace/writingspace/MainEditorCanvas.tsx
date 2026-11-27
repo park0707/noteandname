@@ -1,4 +1,5 @@
 import type { RefObject } from 'react';
+import { Calendar } from 'lucide-react';
 import type { Episode } from '../types';
 
 interface MainEditorCanvasProps {
@@ -13,6 +14,10 @@ interface MainEditorCanvasProps {
   saveSelection: () => void;
   handleTitleChange: (title: string) => void;
   editorTheme: string;
+  effectiveStoryYear?: number | null;
+  isInheritedStoryYear?: boolean;
+  calendarEraName?: string;
+  onUpdateEpisodeChronology?: (storyYear: number | null, storyTimeLabel: string) => void;
 }
 
 export default function MainEditorCanvas(props: MainEditorCanvasProps) {
@@ -27,6 +32,10 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
     saveSelection,
     handleTitleChange,
     editorTheme,
+    effectiveStoryYear,
+    isInheritedStoryYear,
+    calendarEraName,
+    onUpdateEpisodeChronology,
   } = props;
 
   return (
@@ -61,6 +70,65 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               editorTheme === 'light' ? 'text-black placeholder-gray-300' : editorTheme === 'sepia' ? 'text-[#5B4636] placeholder-[#B5A58A]' : 'text-white placeholder-gray-700'
             }`}
           />
+
+          {/* 회차별 작중 연도 · 시점 미니 입력 바 */}
+          {onUpdateEpisodeChronology && (
+            <div
+              style={{ fontFamily: 'var(--font-body)' }}
+              className={`mt-2 flex items-center gap-2 flex-wrap text-[11px] ${
+                editorTheme === 'light'
+                  ? 'text-gray-500'
+                  : editorTheme === 'sepia'
+                  ? 'text-[#7C6652]'
+                  : 'text-gray-400'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1 font-semibold opacity-80">
+                <Calendar className="w-3 h-3 text-[#5E6AD2]" />
+                <span>{calendarEraName ? `${calendarEraName} 연도:` : '작중 연도:'}</span>
+              </span>
+              <input
+                type="number"
+                value={activeEpisode.storyYear != null ? String(activeEpisode.storyYear) : ''}
+                onChange={e => {
+                  const val = e.target.value.trim();
+                  const parsed = val !== '' && !Number.isNaN(Number(val)) ? Number(val) : null;
+                  onUpdateEpisodeChronology(parsed, activeEpisode.storyTimeLabel || '');
+                }}
+                placeholder={
+                  isInheritedStoryYear && effectiveStoryYear != null
+                    ? `${effectiveStoryYear} (자동)`
+                    : '연도 입력'
+                }
+                title="비워두면 직전 회차 또는 작품 기준 연도를 자동 상속합니다"
+                className={`w-24 px-2 py-0.5 rounded-md border text-[11px] font-medium outline-none transition-colors ${
+                  editorTheme === 'light'
+                    ? 'bg-black/[0.03] border-black/[0.08] text-gray-800 focus:border-[#5E6AD2]'
+                    : editorTheme === 'sepia'
+                    ? 'bg-[#EBDCB9]/60 border-[#D3C2A0] text-[#5B4636] focus:border-[#5E6AD2]'
+                    : 'bg-white/[0.03] border-white/[0.08] text-gray-200 focus:border-[#5E6AD2]'
+                }`}
+              />
+              <input
+                type="text"
+                value={activeEpisode.storyTimeLabel || ''}
+                onChange={e => {
+                  onUpdateEpisodeChronology(
+                    activeEpisode.storyYear !== undefined ? activeEpisode.storyYear : null,
+                    e.target.value
+                  );
+                }}
+                placeholder="보조 시점 메모 (예: 봄, 3년 후)"
+                className={`w-44 px-2 py-0.5 rounded-md border text-[11px] font-medium outline-none transition-colors ${
+                  editorTheme === 'light'
+                    ? 'bg-black/[0.03] border-black/[0.08] text-gray-800 focus:border-[#5E6AD2]'
+                    : editorTheme === 'sepia'
+                    ? 'bg-[#EBDCB9]/60 border-[#D3C2A0] text-[#5B4636] focus:border-[#5E6AD2]'
+                    : 'bg-white/[0.03] border-white/[0.08] text-gray-200 focus:border-[#5E6AD2]'
+                }`}
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex-1 px-4 pb-12 h-auto">
@@ -107,6 +175,12 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               color: #5E6AD2;
               text-decoration: underline;
               font-weight: 600;
+            }
+            ::highlight(novelflow-char-entity) {
+              text-decoration-line: underline;
+              text-decoration-style: dotted;
+              text-decoration-color: rgba(94, 106, 210, 0.65);
+              text-underline-offset: 3px;
             }
           `}</style>
           <div

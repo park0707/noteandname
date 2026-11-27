@@ -211,10 +211,20 @@
 - **어떤 파일을 사용**: `src/components/workspace/types.ts`
 - **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
 
-#### `src/components/workspace/CharacterHistory.tsx`
-- **역할**: 에피소드 진행 단계별 인물 등장 및 이력 로그 추적 컴포넌트.
-- **어떤 파일을 사용**: `src/components/workspace/types.ts`
-- **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
+#### `src/components/workspace/ArchiveManager.tsx` & `src/components/workspace/archive/CharacterTimelineView.tsx`
+- **역할**: 캐릭터·장비·장소·스킬 통합 아카이브 관리 및 캐릭터 상세 내부 `[기본 프로필 설정 | 활동 연대기]` 세그먼트 뷰(회차·작중 연도 기반 상태·칭호·위치 변천사 추적, 자모 유사도 리포트 연동) 제공. (기존 독립 `CharacterHistory.tsx` 메뉴 흡수 일원화)
+- **어떤 파일을 사용**: `src/components/workspace/types.ts`, `src/components/workspace/utils.ts`, `src/components/workspace/archive/JamoSimilarityReportModal.tsx`
+- **어떤 파일에서 사용됨**: `src/components/workspace/WorkspaceLayoutManager.tsx`
+
+#### `src/hooks/useCharacterEntityHighlights.ts` & `src/components/workspace/writingspace/CharacterInlineHoverCard.tsx`
+- **역할**: `contentEditable` 원고 DOM을 오염시키지 않는 웹 표준 `CSS.highlights` 기반 캐릭터 고유명사·별칭 감지(한국어 조사 경계 검증 및 한글 IME 조합 보호 포함) 및 회차 시점(`chapterOrder <= N`) 인지형 나이·상태·위치·직전 등장 회차 인라인 포털 툴팁 제공.
+- **어떤 파일을 사용**: `src/components/workspace/types.ts`, `lucide-react`
+- **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
+
+#### `src/services/characterHistoryAiService.tsx` (`characterHistoryAiService.ts`)
+- **역할**: 회차 탈고 시 수동 1회 트리거 기반 캐릭터 영구 상태·칭호·위치 변화 반자동 추출 서비스. 4중 비용 방어막(최소 100자 검증, DJB2 본문 해시 로컬 캐시, 15초 쿨다운, `multiAiService.ts` 3중 폴백 체인) 내장.
+- **어떤 파일을 사용**: `src/services/multiAiService.ts`, `src/components/workspace/types.ts`
+- **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`, `src/components/workspace/writingspace/Modals/CharacterStatusExtractModal.tsx`
 
 ---
 
@@ -265,6 +275,7 @@
 - `SnapshotInputModal.tsx`: 수동 스냅샷 메모 입력 모달
 - `TableInsertModal.tsx`: 에디터 본문 내 표(Table) 구획 삽입 모달
 - `TrashModal.tsx`: 삭제된 에피소드 휴지통 복구 팝업 모달
+- `CharacterStatusExtractModal.tsx`: 회차 원고 기반 AI 감지 캐릭터 상태·칭호·위치 변화 Before/After Diff 검토 및 승인 모달
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 ---

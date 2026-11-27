@@ -18,12 +18,26 @@ import {
   Check,
   ChevronDown,
   Scale,
-  AlertTriangle
+  AlertTriangle,
+  History,
+  Calendar,
+  Activity,
+  Award,
 } from 'lucide-react';
-import type { ArchiveItem, ArchiveCategory, ArchiveAttribute, Node } from './types';
+import type {
+  ArchiveItem,
+  ArchiveCategory,
+  ArchiveAttribute,
+  Node,
+  CharacterHistoryLog,
+  CharacterMeta,
+  Episode,
+  ProjectChronologyConfig,
+} from './types';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 import { calculateSimilarity } from './utils';
 import JamoSimilarityReportModal from './archive/JamoSimilarityReportModal';
+import CharacterTimelineView from './archive/CharacterTimelineView';
 
 interface ArchiveManagerProps {
   isDark: boolean;
@@ -32,6 +46,13 @@ interface ArchiveManagerProps {
   projectId: string;
   relationNodes?: Node[];
   setRelationNodes?: React.Dispatch<React.SetStateAction<Node[]>>;
+  characterHistoryLogs?: CharacterHistoryLog[];
+  setCharacterHistoryLogs?: React.Dispatch<React.SetStateAction<CharacterHistoryLog[]>>;
+  episodes?: Episode[];
+  chronologyConfig?: ProjectChronologyConfig;
+  onOpenEpisode?: (episodeId: string) => void;
+  initialCharacterJumpTarget?: { characterId: string; tab?: 'profile' | 'timeline' } | null;
+  onConsumeCharacterJumpTarget?: () => void;
 }
 
 const CATEGORY_MAP: Record<ArchiveCategory, { label: string; icon: typeof User; color: string; bgColor: string }> = {
@@ -48,6 +69,13 @@ export default function ArchiveManager({
   setArchiveItems,
   projectId,
   setRelationNodes,
+  characterHistoryLogs = [],
+  setCharacterHistoryLogs,
+  episodes = [],
+  chronologyConfig,
+  onOpenEpisode,
+  initialCharacterJumpTarget,
+  onConsumeCharacterJumpTarget,
 }: ArchiveManagerProps) {
   const { showConfirm, showAlert } = useAlertConfirm();
 
@@ -154,6 +182,7 @@ export default function ArchiveManager({
   // 상세 뷰 및 수정/생성 상태
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const [activeDetailTab, setActiveDetailTab] = useState<'profile' | 'timeline'>('profile');
 
   // 편집 폼 상태
   const [editName, setEditName] = useState('');
@@ -164,6 +193,24 @@ export default function ArchiveManager({
   const [editTags, setEditTags] = useState<string[]>([]);
   const [editAttributes, setEditAttributes] = useState<ArchiveAttribute[]>([]);
   const [tagInputInDetail, setTagInputInDetail] = useState('');
+
+  // 캐릭터 동적 메타데이터 편집 상태
+  const [editAliases, setEditAliases] = useState<string[]>([]);
+  const [aliasInput, setAliasInput] = useState('');
+  const [editBirthYear, setEditBirthYear] = useState<string>('');
+  const [editInitialAge, setEditInitialAge] = useState<string>('');
+  const [editCurrentStatus, setEditCurrentStatus] = useState<string>('');
+  const [editCurrentTitle, setEditCurrentTitle] = useState<string>('');
+  const [editCurrentLocation, setEditCurrentLocation] = useState<string>('');
+
+  // 캐릭터별 연대기 로그 개수 룩업
+  const characterLogCountLookup = useMemo(() => {
+    const counts: { [charId: string]: number } = {};
+    characterHistoryLogs.forEach(log => {
+      counts[log.characterId] = (counts[log.characterId] || 0) + 1;
+    });
+    return counts;
+  }, [characterHistoryLogs]);
 
   // 속성 입력 폼 임시 상태
   const [attrKeyInput, setAttrKeyInput] = useState('');
@@ -240,33 +287,114 @@ export default function ArchiveManager({
   };
 
   // 카드 클릭 -> 상세 보기 이동
-  const handleOpenDetail = (item: ArchiveItem) => {
+  const handleOpenDetail = (item: ArchiveItem, targetTab: 'profile' | 'timeline' = 'profile') => {
     setSelectedItemId(item.id);
     setIsCreating(false);
+    setActiveDetailTab(item.category === 'character' ? targetTab : 'profile');
     setEditName(item.name);
     setEditCategory(item.category);
     setEditSummary(item.summary);
     setEditDescription(item.description || '');
     setEditTags(item.tags || []);
     setEditAttributes(item.attributes ? [...item.attributes] : []);
+
+    const meta = item.characterMeta;
+    setEditAliases(meta?.aliases ? [...meta.aliases] : []);
+    setAliasInput('');
+    setEditBirthYear(meta?.birthYear != null ? String(meta.birthYear) : '');
+    setEditInitialAge(meta?.initialAge != null ? String(meta.initialAge) : '');
+    setEditCurrentStatus(meta?.currentStatus || '');
+    setEditCurrentTitle(meta?.currentTitle || '');
+    setEditCurrentLocation(meta?.currentLocation || '');
   };
+
+  // 외부(에디터 호버 툴팁 등)에서 특정 캐릭터 연대기로 바로 점프 요청 시 처리
+  useEffect(() => {
+    if (!initialCharacterJumpTarget) return;
+    const targetItem = archiveItems.find(i => i.id === initialCharacterJumpTarget.characterId);
+    if (targetItem) {
+      handleOpenDetail(targetItem, initialCharacterJumpTarget.tab || 'timeline');
+    }
+    onConsumeCharacterJumpTarget?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCharacterJumpTarget, archiveItems]);
 
   // 신규 항목 생성 폼 열기
   const handleOpenCreateForm = () => {
     setSelectedItemId(null);
     setIsCreating(true);
+    setActiveDetailTab('profile');
     setEditName('');
     setEditCategory('character');
     setEditSummary('');
     setEditDescription('');
     setEditTags([]);
     setEditAttributes([]);
+    setEditAliases([]);
+    setAliasInput('');
+    setEditBirthYear('');
+    setEditInitialAge('');
+    setEditCurrentStatus('');
+    setEditCurrentTitle('');
+    setEditCurrentLocation('');
   };
 
   // 상세 뷰 닫기 (뒤로가기 화살표 버튼)
   const handleBackToList = () => {
     setSelectedItemId(null);
     setIsCreating(false);
+    setActiveDetailTab('profile');
+  };
+
+  const buildCharacterMetaPayload = (): CharacterMeta | undefined => {
+    if (editCategory !== 'character') return undefined;
+    const parsedBirth = editBirthYear.trim() !== '' && !Number.isNaN(Number(editBirthYear))
+      ? Number(editBirthYear)
+      : null;
+    const parsedInitAge = editInitialAge.trim() !== '' && !Number.isNaN(Number(editInitialAge))
+      ? Number(editInitialAge)
+      : null;
+    return {
+      aliases: editAliases,
+      birthYear: parsedBirth,
+      initialAge: parsedInitAge,
+      currentStatus: editCurrentStatus.trim() || undefined,
+      currentTitle: editCurrentTitle.trim() || undefined,
+      currentLocation: editCurrentLocation.trim() || undefined,
+    };
+  };
+
+  const handleAddAlias = () => {
+    const trimmed = aliasInput.trim();
+    if (!trimmed) return;
+    if (!editAliases.includes(trimmed)) {
+      setEditAliases(prev => [...prev, trimmed]);
+    }
+    setAliasInput('');
+  };
+
+  const handleSyncLatestMetaFromTimeline = (updates: Partial<CharacterMeta>) => {
+    if (updates.currentStatus !== undefined) setEditCurrentStatus(updates.currentStatus);
+    if (updates.currentTitle !== undefined) setEditCurrentTitle(updates.currentTitle);
+    if (updates.currentLocation !== undefined) setEditCurrentLocation(updates.currentLocation);
+
+    if (selectedItem) {
+      const now = new Date().toISOString();
+      setArchiveItems(prev =>
+        prev.map(item =>
+          item.id === selectedItem.id
+            ? {
+                ...item,
+                characterMeta: {
+                  ...item.characterMeta,
+                  ...updates,
+                },
+                updatedAt: now,
+              }
+            : item
+        )
+      );
+    }
   };
 
   // 항목 저장 (생성 or 수정)
@@ -294,6 +422,7 @@ export default function ArchiveManager({
         description: editDescription.trim(),
         tags: editTags,
         attributes: editAttributes,
+        characterMeta: buildCharacterMetaPayload(),
         createdAt: now,
         updatedAt: now,
       };
@@ -314,6 +443,7 @@ export default function ArchiveManager({
                 description: editDescription.trim(),
                 tags: editTags,
                 attributes: editAttributes,
+                characterMeta: buildCharacterMetaPayload(),
                 updatedAt: now,
               }
             : item
@@ -349,6 +479,11 @@ export default function ArchiveManager({
     if (!(await showConfirm(`'${selectedItem.name}' 항목을 삭제하시겠습니까?`))) return;
 
     setArchiveItems(prev => prev.filter(item => item.id !== selectedItem.id));
+
+    // 캐릭터 활동 연대기 로그 캐스케이드 정리
+    if (setCharacterHistoryLogs) {
+      setCharacterHistoryLogs(prev => prev.filter(log => log.characterId !== selectedItem.id));
+    }
 
     // 인물 관계도 노드 자동 동기화
     if (setRelationNodes && selectedItem) {
@@ -465,6 +600,80 @@ export default function ArchiveManager({
             </div>
           </div>
 
+          {/* 캐릭터 전용 서브 뷰 세그먼트 탭: [기본 프로필 설정 | 활동 연대기] */}
+          {editCategory === 'character' && (
+            <div
+              className={`inline-flex items-center p-1 rounded-xl border self-start gap-1 ${
+                isDark ? 'bg-[#111216] border-white/[0.08]' : 'bg-white border-black/[0.08] shadow-xs'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setActiveDetailTab('profile')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+                  activeDetailTab === 'profile'
+                    ? 'bg-[#5E6AD2] text-white shadow-sm'
+                    : isDark
+                    ? 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.04]'
+                    : 'text-[#55555A] hover:text-black hover:bg-black/[0.04]'
+                }`}
+              >
+                <User className="w-3.5 h-3.5" />
+                <span>기본 프로필 설정</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (isCreating || !selectedItem) {
+                    showAlert('신규 캐릭터를 먼저 저장한 후 활동 연대기를 기록할 수 있습니다.');
+                    return;
+                  }
+                  setActiveDetailTab('timeline');
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+                  activeDetailTab === 'timeline'
+                    ? 'bg-[#5E6AD2] text-white shadow-sm'
+                    : isDark
+                    ? 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.04]'
+                    : 'text-[#55555A] hover:text-black hover:bg-black/[0.04]'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>활동 연대기</span>
+                {selectedItem && (characterLogCountLookup[selectedItem.id] || 0) > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                      activeDetailTab === 'timeline'
+                        ? 'bg-white/20 text-white'
+                        : isDark
+                        ? 'bg-[#5E6AD2]/20 text-[#7480E2]'
+                        : 'bg-[#5E6AD2]/15 text-[#5E6AD2]'
+                    }`}
+                  >
+                    {characterLogCountLookup[selectedItem.id]}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
+          {editCategory === 'character' && activeDetailTab === 'timeline' && selectedItem ? (
+            <CharacterTimelineView
+              isDark={isDark}
+              projectId={projectId}
+              character={selectedItem}
+              characterMetaDraft={buildCharacterMetaPayload() || {}}
+              onSyncLatestMetaToDraft={handleSyncLatestMetaFromTimeline}
+              logs={characterHistoryLogs}
+              setCharacterHistoryLogs={setCharacterHistoryLogs}
+              episodes={episodes}
+              chronologyConfig={chronologyConfig}
+              onOpenEpisode={onOpenEpisode}
+            />
+          ) : (
+            <>
+
           {/* 기본 정보 구역 */}
           <div className={`p-5 rounded-2xl border flex flex-col gap-4 ${
             isDark ? 'bg-[#111216] border-white/[0.06]' : 'bg-white border-black/[0.06] shadow-sm'
@@ -527,6 +736,7 @@ export default function ArchiveManager({
                           type="button"
                           onClick={() => {
                             setEditCategory(catKey);
+                            if (catKey !== 'character') setActiveDetailTab('profile');
                             setIsCategoryDropdownOpen(false);
                           }}
                           className={`w-full flex items-center justify-between px-3 py-2 text-xs font-semibold rounded-lg text-left transition-colors duration-150 ${
@@ -566,6 +776,174 @@ export default function ArchiveManager({
               />
             </div>
           </div>
+
+          {/* 캐릭터 전용 동적 상태 · 출생 연도 · 본문 감지 별칭 설정 구역 */}
+          {editCategory === 'character' && (
+            <div
+              className={`p-5 rounded-2xl border flex flex-col gap-4 ${
+                isDark ? 'bg-[#111216] border-white/[0.06]' : 'bg-white border-black/[0.06] shadow-sm'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className={`text-xs font-bold flex items-center gap-1.5 ${isDark ? 'text-white' : 'text-[#121316]'}`}>
+                  <Activity className="w-3.5 h-3.5 text-[#5E6AD2]" />
+                  <span>캐릭터 동적 상태 및 집필실 툴팁 연동 정보</span>
+                </label>
+                <span className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
+                  집필실 본문에서 캐릭터 이름에 마우스를 올렸을 때 나이·상태·위치를 자동 역산하여 표시합니다.
+                </span>
+              </div>
+
+              {/* 본문 감지 별칭 (Aliases) */}
+              <div className="flex flex-col gap-1.5">
+                <span className={`text-[11px] font-semibold ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                  본문 감지 이름 및 별칭 (이명/약칭)
+                  {editName.trim() && editName.replace(/\s*\([^)]*\)\s*/g, '').trim() !== editName.trim() && (
+                    <span className="ml-2 text-[#5E6AD2] font-bold">
+                      · 기본 감지어 '{editName.replace(/\s*\([^)]*\)\s*/g, '').trim()}' 자동 포함됨
+                    </span>
+                  )}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {editAliases.map(alias => (
+                    <span
+                      key={alias}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${
+                        isDark
+                          ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
+                          : 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                      }`}
+                    >
+                      <span>{alias}</span>
+                      <button
+                        type="button"
+                        onClick={() => setEditAliases(prev => prev.filter(a => a !== alias))}
+                        className="hover:opacity-75"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={aliasInput}
+                      onChange={e => setAliasInput(e.target.value)}
+                      onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), handleAddAlias())}
+                      placeholder="별칭 입력 후 엔터 (예: 검은 성기사)"
+                      className={`px-3 py-1 rounded-lg text-xs border outline-none transition-all w-52 ${
+                        isDark
+                          ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                          : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddAlias}
+                      className="p-1.5 rounded-lg bg-[#5E6AD2] text-white hover:bg-[#4E5AC2]"
+                      title="별칭 추가"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 출생 연도 / 초기 나이 / 현재 칭호 / 현재 상태 / 현재 위치 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 pt-1">
+                <div>
+                  <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                    <Calendar className="w-3 h-3 text-[#5E6AD2]" />
+                    <span>출생 연도 (숫자)</span>
+                  </label>
+                  <input
+                    type="number"
+                    value={editBirthYear}
+                    onChange={e => setEditBirthYear(e.target.value)}
+                    placeholder="예: 914"
+                    className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                    <User className="w-3 h-3 text-[#5E6AD2]" />
+                    <span>기준 시작 나이</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editInitialAge}
+                    onChange={e => setEditInitialAge(e.target.value)}
+                    placeholder="연도 미사용 시 (예: 18)"
+                    className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                    <Award className="w-3 h-3 text-amber-400" />
+                    <span>현재 신분 / 칭호</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={editCurrentTitle}
+                    onChange={e => setEditCurrentTitle(e.target.value)}
+                    placeholder="예: 제3기사단 부단장"
+                    className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                    <Activity className="w-3 h-3 text-sky-400" />
+                    <span>현재 상태 요약</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={editCurrentStatus}
+                    onChange={e => setEditCurrentStatus(e.target.value)}
+                    placeholder="예: 성광 2각성 / 왼팔 화상"
+                    className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                    <MapPin className="w-3 h-3 text-emerald-400" />
+                    <span>현재 체류 위치</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={editCurrentLocation}
+                    onChange={e => setEditCurrentLocation(e.target.value)}
+                    placeholder="예: 북부 전선 요새"
+                    className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
+                    }`}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* 태그 설정 구역 (선택된 태그 + 직접 입력 + 기존 태그 빠른 선택) */}
           <div className={`p-5 rounded-2xl border flex flex-col gap-4 ${
@@ -739,6 +1117,8 @@ export default function ArchiveManager({
               }`}
             />
           </div>
+          </>
+          )}
         </div>
       </div>
     );
@@ -1014,6 +1394,24 @@ export default function ArchiveManager({
                               </div>
                             </div>
                           </div>
+                        )}
+                        {item.category === 'character' && (characterLogCountLookup[item.id] || 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              handleOpenDetail(item, 'timeline');
+                            }}
+                            title="활동 연대기 바로 열기"
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex items-center gap-1 transition-colors ${
+                              isDark
+                                ? 'bg-[#5E6AD2]/15 border-[#5E6AD2]/30 text-[#7480E2] hover:bg-[#5E6AD2]/25'
+                                : 'bg-[#5E6AD2]/10 border-[#5E6AD2]/25 text-[#5E6AD2] hover:bg-[#5E6AD2]/20'
+                            }`}
+                          >
+                            <History className="w-2.5 h-2.5" />
+                            <span>연대기 {characterLogCountLookup[item.id]}</span>
+                          </button>
                         )}
                         <Edit3 className="w-3.5 h-3.5 opacity-0 group-hover:opacity-60 transition-opacity text-[#5E6AD2]" />
                       </div>
