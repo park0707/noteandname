@@ -1500,10 +1500,25 @@ export default function WorldMap({
     const container = canvasContainerRef.current;
     if (!container || typeof window === 'undefined') return;
 
+    let mediaQueryList: MediaQueryList | null = null;
+    let watchedDpr = 0;
+
+    const ensureDprMediaWatcher = (targetDpr: number) => {
+      if (typeof window.matchMedia !== 'function' || watchedDpr === targetDpr) return;
+      if (mediaQueryList) {
+        mediaQueryList.removeEventListener('change', handleDprMediaChange);
+      }
+      watchedDpr = targetDpr;
+      mediaQueryList = window.matchMedia(`(resolution: ${targetDpr}dppx)`);
+      mediaQueryList.addEventListener('change', handleDprMediaChange);
+    };
+
     const syncGridViewport = () => {
-      const nextWidth = container.clientWidth;
-      const nextHeight = container.clientHeight;
+      const rect = container.getBoundingClientRect();
+      const nextWidth = rect.width > 0 ? Math.round(rect.width * 100) / 100 : container.clientWidth;
+      const nextHeight = rect.height > 0 ? Math.round(rect.height * 100) / 100 : container.clientHeight;
       const nextDpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+      ensureDprMediaWatcher(nextDpr);
       setGridViewport(prev => {
         if (prev.width === nextWidth && prev.height === nextHeight && prev.dpr === nextDpr) {
           return prev;
@@ -1512,38 +1527,41 @@ export default function WorldMap({
       });
     };
 
+    function handleDprMediaChange() {
+      watchedDpr = 0;
+      syncGridViewport();
+    }
+
     syncGridViewport();
 
     const resizeObserver = typeof ResizeObserver !== 'undefined'
       ? new ResizeObserver(() => syncGridViewport())
       : null;
-    resizeObserver?.observe(container);
+    if (resizeObserver) {
+      try {
+        resizeObserver.observe(container, { box: 'device-pixel-content-box' });
+      } catch {
+        resizeObserver.observe(container);
+      }
+    }
 
     window.addEventListener('resize', syncGridViewport);
-
-    let mediaQueryList: MediaQueryList | null = null;
-    const updateDprWatcher = () => {
-      if (typeof window.matchMedia !== 'function') return;
-      if (mediaQueryList) {
-        mediaQueryList.removeEventListener('change', onDprChange);
-      }
-      mediaQueryList = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-      mediaQueryList.addEventListener('change', onDprChange);
-    };
-    function onDprChange() {
-      syncGridViewport();
-      updateDprWatcher();
-    }
-    updateDprWatcher();
+    const visualVp = window.visualViewport;
+    visualVp?.addEventListener('resize', syncGridViewport);
 
     return () => {
       resizeObserver?.disconnect();
       window.removeEventListener('resize', syncGridViewport);
+      visualVp?.removeEventListener('resize', syncGridViewport);
       if (mediaQueryList) {
-        mediaQueryList.removeEventListener('change', onDprChange);
+        mediaQueryList.removeEventListener('change', handleDprMediaChange);
       }
     };
   }, []);
+
+  const liveDpr = typeof window !== 'undefined' && window.devicePixelRatio > 0
+    ? window.devicePixelRatio
+    : gridViewport.dpr;
 
   const screenGridData = useMemo(() => {
     if (!gridVisible) return null;
@@ -1554,9 +1572,9 @@ export default function WorldMap({
       panY: pan.y,
       viewportWidth: gridViewport.width,
       viewportHeight: gridViewport.height,
-      dpr: gridViewport.dpr,
+      dpr: liveDpr,
     });
-  }, [gridVisible, gridSize, zoom, pan.x, pan.y, gridViewport.width, gridViewport.height, gridViewport.dpr]);
+  }, [gridVisible, gridSize, zoom, pan.x, pan.y, gridViewport.width, gridViewport.height, liveDpr]);
 
   // --- LocalStorage key helpers ---
   const getStorageKeys = useCallback(() => ({
@@ -5014,13 +5032,13 @@ export default function WorldMap({
           {gridVisible && screenGridData && screenGridData.pathData && (
             <svg
               className="absolute inset-0 w-full h-full pointer-events-none"
-              style={{ opacity: isDark ? 0.42 : 0.32 }}
+              style={{ opacity: isDark || presetBg === 'cosmic' ? 0.42 : 0.32 }}
               aria-hidden="true"
             >
               <path
                 d={screenGridData.pathData}
                 fill="none"
-                stroke={isDark ? '#FFFFFF' : '#000000'}
+                stroke={isDark || presetBg === 'cosmic' ? '#FFFFFF' : '#000000'}
                 strokeWidth={screenGridData.strokeWidth}
                 shapeRendering="crispEdges"
               />
