@@ -5,17 +5,14 @@ import {
   Edit3,
   Trash2,
   Calendar,
-  Activity,
-  Award,
-  MapPin,
   Sparkles,
   ExternalLink,
   Check,
   X,
   BookOpen,
-  Quote,
 } from 'lucide-react';
 import type {
+  ArchiveCategory,
   ArchiveItem,
   CharacterHistoryLog,
   CharacterMeta,
@@ -23,6 +20,7 @@ import type {
   ProjectChronologyConfig,
 } from '../types';
 import { getOrderedDocumentList } from '../utils';
+import { formatHistoryLogNarrative } from '../../../hooks/useCharacterEntityHighlights';
 import { useAlertConfirm } from '../../../context/AlertConfirmContext';
 
 interface CharacterTimelineViewProps {
@@ -36,6 +34,66 @@ interface CharacterTimelineViewProps {
   episodes?: Episode[];
   chronologyConfig?: ProjectChronologyConfig;
   onOpenEpisode?: (episodeId: string) => void;
+}
+
+const TIMELINE_HEADER_COPY: Record<
+  ArchiveCategory,
+  {
+    title: string;
+    subtitle: string;
+    summaryPlaceholder: string;
+    titlePlaceholder: string;
+    emptyText: string;
+  }
+> = {
+  character: {
+    title: '인물 활동 연대기 및 서사 변천사',
+    subtitle: '회차 진행에 따른 인물의 핵심 행적, 각성·부상, 거점 이동과 관계 변화를 자연스러운 핵심 문장으로 누적 기록합니다.',
+    summaryPlaceholder:
+      '예: 숲속 공터에서 깨어나 손끝에 맴도는 검푸른 별빛의 성광 마력을 처음으로 자각했으며, 추적자들을 피해 동부 그림자 숲 입구로 거점을 옮김.',
+    titlePlaceholder: '예: 고대 성광 마력 각성 (선택 — 비워두면 요약 문장에서 자동 생성)',
+    emptyText: '아직 기록된 인물 활동 연대기가 없습니다.',
+  },
+  location: {
+    title: '장소·세계 변천 연대기',
+    subtitle: '회차 진행에 따라 장소에서 일어난 주요 사건, 지형·결계 변화, 점령 상태를 핵심 서사 문장으로 추적합니다.',
+    summaryPlaceholder:
+      '예: 검은 망토 사내의 의뢰로 중심부 탐사가 시작되며 고대 안개 결계가 다시 활성화되고 외부인의 출입이 봉쇄됨.',
+    titlePlaceholder: '예: 그림자 숲 중심부 탐사 개시 (선택)',
+    emptyText: '아직 기록된 장소 변천 연대기가 없습니다.',
+  },
+  equipment: {
+    title: '장비·아이템 변천 연대기',
+    subtitle: '아이템의 획득, 소유자 변경, 봉인 해제, 파손 및 강화 이력을 회차별 자연어 문장으로 추적합니다.',
+    summaryPlaceholder:
+      '예: 고대 제단에서 유진의 성광 마력에 공명하며 검신의 첫 번째 봉인이 해제되어 어둠 정화 권능이 깨어남.',
+    titlePlaceholder: '예: 제1봉인 해제 및 소유권 각인 (선택)',
+    emptyText: '아직 기록된 아이템 변천 연대기가 없습니다.',
+  },
+  skill: {
+    title: '기술·마법 성장 및 변천 연대기',
+    subtitle: '기술이나 마법의 최초 습득, 경지 상승, 응용기 발현 및 제약 조건 발견 이력을 핵심 문장으로 기록합니다.',
+    summaryPlaceholder:
+      '예: 위기 상황에서 마력 회로를 역류시켜 반경 50m의 어둠을 정화하는 결계 형태로 최초 발현했으나 극심한 마력 소모 반동이 확인됨.',
+    titlePlaceholder: '예: 정화 결계 형태 최초 발현 (선택)',
+    emptyText: '아직 기록된 기술·마법 변천 연대기가 없습니다.',
+  },
+  etc: {
+    title: '설정 변천 연대기',
+    subtitle: '세력 판도, 고대 유물 해독, 세계관 법칙 등 회차별로 드러난 핵심 설정 변화를 자연어 문장으로 추적합니다.',
+    summaryPlaceholder:
+      '예: 고대 서판의 첫 문장이 해독되며 대재앙의 발생 주기와 검은 마법사의 봉인 위치에 관한 결정적 단서가 밝혀짐.',
+    titlePlaceholder: '예: 고대 문자 1차 해독 완료 (선택)',
+    emptyText: '아직 기록된 설정 변천 연대기가 없습니다.',
+  },
+};
+
+function deriveShortTitleFromSummary(summary: string): string {
+  const cleaned = summary.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= 32) return cleaned;
+  const firstClause = cleaned.split(/[.!?。]/)[0]?.trim() || cleaned;
+  if (firstClause.length <= 34) return firstClause;
+  return `${firstClause.slice(0, 32).trim()}…`;
 }
 
 export default function CharacterTimelineView({
@@ -52,6 +110,7 @@ export default function CharacterTimelineView({
 }: CharacterTimelineViewProps) {
   const { showAlert, showConfirm } = useAlertConfirm();
 
+  const copy = TIMELINE_HEADER_COPY[character.category] || TIMELINE_HEADER_COPY.etc;
   const orderedDocs = useMemo(() => getOrderedDocumentList(episodes), [episodes]);
 
   const characterLogs = useMemo(() => {
@@ -77,9 +136,6 @@ export default function CharacterTimelineView({
   const [formStoryYear, setFormStoryYear] = useState<string>('');
   const [formEventTitle, setFormEventTitle] = useState<string>('');
   const [formDescription, setFormDescription] = useState<string>('');
-  const [formStatusAfter, setFormStatusAfter] = useState<string>('');
-  const [formTitleAfter, setFormTitleAfter] = useState<string>('');
-  const [formLocationAfter, setFormLocationAfter] = useState<string>('');
   const [syncToCurrentProfile, setSyncToCurrentProfile] = useState<boolean>(true);
 
   const resetForm = () => {
@@ -98,9 +154,6 @@ export default function CharacterTimelineView({
     setFormStoryYear(defaultYear);
     setFormEventTitle('');
     setFormDescription('');
-    setFormStatusAfter('');
-    setFormTitleAfter('');
-    setFormLocationAfter('');
     setSyncToCurrentProfile(defaultOrder >= maxExistingChapterOrder);
   };
 
@@ -115,11 +168,8 @@ export default function CharacterTimelineView({
     setFormChapterOrder(log.chapterOrder);
     setFormStoryYear(log.storyYear != null ? String(log.storyYear) : '');
     setFormEventTitle(log.eventTitle);
-    setFormDescription(log.description || '');
-    setFormStatusAfter(log.statusAfter || '');
-    setFormTitleAfter(log.titleAfter || '');
-    setFormLocationAfter(log.locationAfter || '');
-    setSyncToCurrentProfile(false);
+    setFormDescription(formatHistoryLogNarrative(log));
+    setSyncToCurrentProfile(log.chapterOrder >= maxExistingChapterOrder);
     setIsFormOpen(true);
   };
 
@@ -142,15 +192,22 @@ export default function CharacterTimelineView({
 
   const handleSubmitLog = () => {
     if (!setCharacterHistoryLogs) return;
-    if (!formEventTitle.trim()) {
-      showAlert('핵심 사건 제목을 입력해주세요.');
+    const trimmedDesc = formDescription.trim();
+    const trimmedTitle = formEventTitle.trim();
+
+    if (!trimmedDesc && !trimmedTitle) {
+      showAlert('회차 내 핵심 변화·사건 요약 문장을 입력해주세요.');
       return;
     }
 
+    const finalDescription = trimmedDesc || trimmedTitle;
+    const finalEventTitle = trimmedTitle || deriveShortTitleFromSummary(finalDescription);
+
     const parsedOrder = Math.max(1, Number(formChapterOrder) || 1);
-    const parsedYear = formStoryYear.trim() !== '' && !Number.isNaN(Number(formStoryYear))
-      ? Number(formStoryYear)
-      : null;
+    const parsedYear =
+      formStoryYear.trim() !== '' && !Number.isNaN(Number(formStoryYear))
+        ? Number(formStoryYear)
+        : null;
 
     const matchedEp = formEpisodeId ? orderedDocs.find(e => e.id === formEpisodeId) : undefined;
     const nowIso = new Date().toISOString();
@@ -165,11 +222,11 @@ export default function CharacterTimelineView({
                 chapterOrder: parsedOrder,
                 episodeTitleSnapshot: matchedEp ? matchedEp.title : item.episodeTitleSnapshot,
                 storyYear: parsedYear,
-                eventTitle: formEventTitle.trim(),
-                description: formDescription.trim(),
-                statusAfter: formStatusAfter.trim() || undefined,
-                titleAfter: formTitleAfter.trim() || undefined,
-                locationAfter: formLocationAfter.trim() || undefined,
+                eventTitle: finalEventTitle,
+                description: finalDescription,
+                statusAfter: undefined,
+                titleAfter: undefined,
+                locationAfter: undefined,
                 updatedAt: nowIso,
               }
             : item
@@ -184,11 +241,8 @@ export default function CharacterTimelineView({
         chapterOrder: parsedOrder,
         episodeTitleSnapshot: matchedEp?.title,
         storyYear: parsedYear,
-        eventTitle: formEventTitle.trim(),
-        description: formDescription.trim(),
-        statusAfter: formStatusAfter.trim() || undefined,
-        titleAfter: formTitleAfter.trim() || undefined,
-        locationAfter: formLocationAfter.trim() || undefined,
+        eventTitle: finalEventTitle,
+        description: finalDescription,
         source: 'manual',
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -197,13 +251,9 @@ export default function CharacterTimelineView({
     }
 
     if (syncToCurrentProfile) {
-      const metaUpdates: Partial<CharacterMeta> = {};
-      if (formStatusAfter.trim()) metaUpdates.currentStatus = formStatusAfter.trim();
-      if (formTitleAfter.trim()) metaUpdates.currentTitle = formTitleAfter.trim();
-      if (formLocationAfter.trim()) metaUpdates.currentLocation = formLocationAfter.trim();
-      if (Object.keys(metaUpdates).length > 0) {
-        onSyncLatestMetaToDraft(metaUpdates);
-      }
+      onSyncLatestMetaToDraft({
+        currentSummary: finalDescription,
+      });
     }
 
     setIsFormOpen(false);
@@ -212,18 +262,21 @@ export default function CharacterTimelineView({
 
   const handleDeleteLog = async (log: CharacterHistoryLog) => {
     if (!setCharacterHistoryLogs) return;
-    if (!(await showConfirm(`'${log.eventTitle}' 연대기 기록을 삭제하시겠습니까?`))) return;
+    const label = log.eventTitle || log.description?.slice(0, 24) || '해당 기록';
+    if (!(await showConfirm(`'${label}' 연대기 기록을 삭제하시겠습니까?`))) return;
     setCharacterHistoryLogs(prev => prev.filter(item => item.id !== log.id));
   };
 
   const formatYearAndAgeBadge = (storyYear?: number | null): string | null => {
     if (storyYear == null) return null;
     const eraPrefix = chronologyConfig?.calendarEraName ? `${chronologyConfig.calendarEraName} ` : '';
-    const birthYear = characterMetaDraft.birthYear ?? character.characterMeta?.birthYear;
-    if (birthYear != null) {
-      const offset = chronologyConfig?.ageCountMode === 'korean_traditional' ? 1 : 0;
-      const age = storyYear - birthYear + offset;
-      return `${eraPrefix}${storyYear}년 · ${age}세`;
+    if (character.category === 'character') {
+      const birthYear = characterMetaDraft.birthYear ?? character.characterMeta?.birthYear;
+      if (birthYear != null) {
+        const offset = chronologyConfig?.ageCountMode === 'korean_traditional' ? 1 : 0;
+        const age = storyYear - birthYear + offset;
+        return `${eraPrefix}${storyYear}년 · ${age}세`;
+      }
     }
     return `${eraPrefix}${storyYear}년`;
   };
@@ -239,7 +292,7 @@ export default function CharacterTimelineView({
         <div>
           <h3 className={`text-sm font-bold flex items-center gap-2 ${isDark ? 'text-white' : 'text-[#121316]'}`}>
             <History className="w-4 h-4 text-[#5E6AD2]" />
-            <span>인물 활동 연대기 및 상태 변천사</span>
+            <span>{copy.title}</span>
             <span
               className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
                 isDark ? 'bg-[#5E6AD2]/15 text-[#7480E2]' : 'bg-[#5E6AD2]/10 text-[#5E6AD2]'
@@ -249,7 +302,7 @@ export default function CharacterTimelineView({
             </span>
           </h3>
           <p className={`text-xs mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
-            회차 진행에 따른 핵심 사건, 각성/부상 상태, 신분 및 위치 변화를 시간순으로 추적합니다.
+            {copy.subtitle}
           </p>
         </div>
 
@@ -260,12 +313,12 @@ export default function CharacterTimelineView({
             className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#5E6AD2] hover:bg-[#4E5AC2] text-white flex items-center gap-1.5 shadow-sm transition-all"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>수동 사건 기록 추가</span>
+            <span>변천 요약 기록 추가</span>
           </button>
         )}
       </div>
 
-      {/* 사건 추가 / 수정 폼 */}
+      {/* 사건 요약 추가 / 수정 폼 */}
       {isFormOpen && (
         <div
           className={`p-4 rounded-xl border flex flex-col gap-3.5 ${
@@ -275,7 +328,7 @@ export default function CharacterTimelineView({
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-[#5E6AD2] flex items-center gap-1.5">
               {editingLogId ? <Edit3 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              <span>{editingLogId ? '연대기 사건 기록 수정' : '새 연대기 사건 추가'}</span>
+              <span>{editingLogId ? '변천 요약 기록 수정' : '새 회차 변천 요약 추가'}</span>
             </span>
             <button
               type="button"
@@ -337,7 +390,7 @@ export default function CharacterTimelineView({
 
             <div>
               <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                사건 당시 작중 연도 (선택)
+                작중 연도 ({chronologyConfig?.calendarEraName || '선택'})
               </label>
               <input
                 type="number"
@@ -353,86 +406,39 @@ export default function CharacterTimelineView({
             </div>
           </div>
 
+          {/* 핵심 서사 요약 문장 (메인 필수 입력) */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+              <label className={`text-[11px] font-bold ${isDark ? 'text-white' : 'text-[#121316]'}`}>
+                핵심 변화·행적 자연어 문장 <span className="text-red-400">*</span>
+              </label>
+              <span className={`text-[10px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
+                키워드 나열 대신 위치 이동, 상태 변화, 주요 사건이 빠짐없이 드러나는 문장으로 기록하세요.
+              </span>
+            </div>
+            <textarea
+              rows={3}
+              value={formDescription}
+              onChange={e => setFormDescription(e.target.value)}
+              placeholder={copy.summaryPlaceholder}
+              className={`w-full px-3.5 py-2.5 rounded-xl text-xs border outline-none resize-y leading-relaxed font-medium ${
+                isDark
+                  ? 'bg-[#18191E] border-white/[0.1] text-white focus:border-[#5E6AD2]'
+                  : 'bg-white border-black/[0.1] text-gray-900 focus:border-[#5E6AD2]'
+              }`}
+            />
+          </div>
+
           <div>
             <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-              핵심 사건 제목 <span className="text-red-400">*</span>
+              사건 소제목 (선택)
             </label>
             <input
               type="text"
               value={formEventTitle}
               onChange={e => setFormEventTitle(e.target.value)}
-              placeholder="예: 동부 전선 흑마법 방어막 돌파 및 부단장 서임"
+              placeholder={copy.titlePlaceholder}
               className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
-                isDark
-                  ? 'bg-[#18191E] border-white/[0.08] text-white focus:border-[#5E6AD2]'
-                  : 'bg-white border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
-              }`}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                사건 이후 상태 변화 (선택)
-              </label>
-              <input
-                type="text"
-                value={formStatusAfter}
-                onChange={e => setFormStatusAfter(e.target.value)}
-                placeholder="예: 성광 2각성 / 왼팔 화상"
-                className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
-                  isDark
-                    ? 'bg-[#18191E] border-white/[0.08] text-white focus:border-[#5E6AD2]'
-                    : 'bg-white border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
-                }`}
-              />
-            </div>
-
-            <div>
-              <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                사건 이후 신분/칭호 (선택)
-              </label>
-              <input
-                type="text"
-                value={formTitleAfter}
-                onChange={e => setFormTitleAfter(e.target.value)}
-                placeholder="예: 제3기사단 부단장"
-                className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
-                  isDark
-                    ? 'bg-[#18191E] border-white/[0.08] text-white focus:border-[#5E6AD2]'
-                    : 'bg-white border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
-                }`}
-              />
-            </div>
-
-            <div>
-              <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                사건 이후 체류 위치 (선택)
-              </label>
-              <input
-                type="text"
-                value={formLocationAfter}
-                onChange={e => setFormLocationAfter(e.target.value)}
-                placeholder="예: 북부 전선 요새"
-                className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
-                  isDark
-                    ? 'bg-[#18191E] border-white/[0.08] text-white focus:border-[#5E6AD2]'
-                    : 'bg-white border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
-                }`}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-              상세 메모 (선택)
-            </label>
-            <textarea
-              rows={2}
-              value={formDescription}
-              onChange={e => setFormDescription(e.target.value)}
-              placeholder="사건의 배경이나 향후 복선과의 연결점을 간단히 메모하세요."
-              className={`w-full px-3 py-2 rounded-xl text-xs border outline-none resize-y ${
                 isDark
                   ? 'bg-[#18191E] border-white/[0.08] text-white focus:border-[#5E6AD2]'
                   : 'bg-white border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
@@ -449,7 +455,7 @@ export default function CharacterTimelineView({
                 className="rounded accent-[#5E6AD2]"
               />
               <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>
-                입력한 상태·칭호·위치를 캐릭터 최신 프로필 입력란에도 함께 동기화
+                입력한 핵심 요약 문장을 아카이브 최신 요약에도 함께 동기화
               </span>
             </label>
 
@@ -489,9 +495,9 @@ export default function CharacterTimelineView({
           }`}
         >
           <BookOpen className="w-8 h-8 opacity-40 stroke-1.5" />
-          <p className="text-xs font-semibold">아직 기록된 활동 연대기가 없습니다.</p>
+          <p className="text-xs font-semibold">{copy.emptyText}</p>
           <p className="text-[11px] opacity-80">
-            상단의 [수동 사건 기록 추가] 버튼을 누르거나, 집필실에서 [인물 상태 감지]로 회차별 행적을 자동 수집해보세요.
+            상단의 [변천 요약 기록 추가] 버튼을 누르거나, 집필실에서 [설정 변화 감지]로 회차별 핵심 변화를 자동 추출해보세요.
           </p>
         </div>
       ) : (
@@ -499,6 +505,12 @@ export default function CharacterTimelineView({
           {characterLogs.map(log => {
             const liveEpisode = log.episodeId ? orderedDocs.find(e => e.id === log.episodeId) : undefined;
             const yearBadge = formatYearAndAgeBadge(log.storyYear);
+            const mainNarrative = formatHistoryLogNarrative(log);
+            const showDistinctHeadline =
+              Boolean(log.eventTitle?.trim()) &&
+              Boolean(log.description?.trim()) &&
+              log.eventTitle.trim() !== log.description!.trim() &&
+              !log.description!.trim().startsWith(log.eventTitle.replace(/…$/, '').trim());
 
             return (
               <div
@@ -549,7 +561,7 @@ export default function CharacterTimelineView({
                     {log.source === 'ai_approved' && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/15 text-indigo-400 border border-indigo-500/25">
                         <Sparkles className="w-2.5 h-2.5" />
-                        <span>AI 승인됨</span>
+                        <span>AI 추출됨</span>
                       </span>
                     )}
                   </div>
@@ -597,70 +609,16 @@ export default function CharacterTimelineView({
                   </div>
                 </div>
 
-                {/* 사건 본문 타이틀 */}
-                <h4 className={`text-sm font-bold ${isDark ? 'text-white' : 'text-[#121316]'}`}>
-                  {log.eventTitle}
-                </h4>
-
-                {log.description && (
-                  <p className={`text-xs mt-1 leading-relaxed ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                    {log.description}
-                  </p>
-                )}
-
-                {/* 변경 스냅샷 배지 그룹 */}
-                {(log.titleAfter || log.statusAfter || log.locationAfter) && (
-                  <div className="flex flex-wrap gap-1.5 mt-2.5">
-                    {log.titleAfter && (
-                      <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                          isDark
-                            ? 'bg-amber-500/10 border-amber-500/25 text-amber-300'
-                            : 'bg-amber-50 border-amber-200 text-amber-700'
-                        }`}
-                      >
-                        <Award className="w-3 h-3 shrink-0" />
-                        <span>칭호/신분: {log.titleAfter}</span>
-                      </span>
-                    )}
-                    {log.statusAfter && (
-                      <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                          isDark
-                            ? 'bg-sky-500/10 border-sky-500/25 text-sky-300'
-                            : 'bg-sky-50 border-sky-200 text-sky-700'
-                        }`}
-                      >
-                        <Activity className="w-3 h-3 shrink-0" />
-                        <span>상태: {log.statusAfter}</span>
-                      </span>
-                    )}
-                    {log.locationAfter && (
-                      <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                          isDark
-                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                        }`}
-                      >
-                        <MapPin className="w-3 h-3 shrink-0" />
-                        <span>위치: {log.locationAfter}</span>
-                      </span>
-                    )}
+                {/* 핵심 서사 변화 요약 (메인 컨텐츠) */}
+                {showDistinctHeadline && (
+                  <div className="text-[11px] font-bold text-[#5E6AD2] mb-1">
+                    {log.eventTitle}
                   </div>
                 )}
 
-                {/* AI 발췌 근거 문장 */}
-                {log.quoteSnippet && (
-                  <div
-                    className={`mt-2.5 px-3 py-2 rounded-lg border-l-2 border-[#5E6AD2] text-[11px] flex items-start gap-2 ${
-                      isDark ? 'bg-black/25 text-[#A1A1AA]' : 'bg-white text-[#55555A]'
-                    }`}
-                  >
-                    <Quote className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0 mt-0.5" />
-                    <span className="italic leading-relaxed">"{log.quoteSnippet}"</span>
-                  </div>
-                )}
+                <p className={`text-sm font-medium leading-relaxed whitespace-pre-line ${isDark ? 'text-white' : 'text-[#121316]'}`}>
+                  {mainNarrative}
+                </p>
               </div>
             );
           })}

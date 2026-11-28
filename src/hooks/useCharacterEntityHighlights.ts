@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import type {
   ArchiveItem,
   CharacterHistoryLog,
+  CharacterMeta,
   Episode,
   ProjectChronologyConfig,
   ResolvedCharacterSnapshot,
@@ -116,6 +117,46 @@ export function resolveEffectiveEpisodeYear(
   return { effectiveYear: null, isInherited: false };
 }
 
+export function formatHistoryLogNarrative(
+  log: Pick<
+    CharacterHistoryLog,
+    'description' | 'eventTitle' | 'statusAfter' | 'titleAfter' | 'locationAfter'
+  >
+): string {
+  const base = log.description?.trim() || log.eventTitle?.trim() || '';
+  const legacyParts: string[] = [];
+
+  const title = log.titleAfter?.trim();
+  const status = log.statusAfter?.trim();
+  const location = log.locationAfter?.trim();
+
+  if (title && !base.includes(title)) legacyParts.push(`칭호/신분: ${title}`);
+  if (status && !base.includes(status)) legacyParts.push(`상태: ${status}`);
+  if (location && !base.includes(location)) legacyParts.push(`위치: ${location}`);
+
+  if (legacyParts.length === 0) return base;
+  if (!base) return legacyParts.join(' · ');
+  return `${base} (${legacyParts.join(' · ')})`;
+}
+
+export function formatLegacyCharacterMetaSummary(meta?: CharacterMeta | null): string {
+  if (!meta) return '';
+  const base = meta.currentSummary?.trim() || '';
+  const legacyParts: string[] = [];
+
+  const title = meta.currentTitle?.trim();
+  const status = meta.currentStatus?.trim();
+  const location = meta.currentLocation?.trim();
+
+  if (title && !base.includes(title)) legacyParts.push(`칭호/신분: ${title}`);
+  if (status && !base.includes(status)) legacyParts.push(`상태: ${status}`);
+  if (location && !base.includes(location)) legacyParts.push(`위치: ${location}`);
+
+  if (legacyParts.length === 0) return base;
+  if (!base) return legacyParts.join(' · ');
+  return `${base} (${legacyParts.join(' · ')})`;
+}
+
 export function resolveCharacterSnapshot(
   character: ArchiveItem,
   logs: CharacterHistoryLog[],
@@ -133,7 +174,10 @@ export function resolveCharacterSnapshot(
 
   const logsUpToNow = charLogs.filter(l => l.chapterOrder <= currentEpisodeIndex);
   const futureLogs = charLogs.filter(l => l.chapterOrder > currentEpisodeIndex);
+  const latestLogUpToNow = logsUpToNow.length > 0 ? logsUpToNow[logsUpToNow.length - 1] : null;
   const latestLogOverall = charLogs.length > 0 ? charLogs[charLogs.length - 1] : null;
+
+  const getLogNarrativeText = (log: CharacterHistoryLog): string => formatHistoryLogNarrative(log);
 
   const findLatestField = (
     list: CharacterHistoryLog[],
@@ -146,55 +190,56 @@ export function resolveCharacterSnapshot(
     return '';
   };
 
-  const isMatchedInFutureLogs = (
-    key: 'statusAfter' | 'titleAfter' | 'locationAfter',
-    candidate?: string
-  ): boolean => {
-    const trimmed = candidate?.trim();
-    if (!trimmed) return false;
-    return futureLogs.some(l => l[key]?.trim() === trimmed);
-  };
-
   const meta = character.characterMeta;
-  const attrIdentity = character.attributes?.find(a => a.key === '신분' || a.key === '직위' || a.key === '칭호')?.value;
+  const attrIdentity = character.attributes?.find(
+    a => a.key === '신분' || a.key === '직위' || a.key === '칭호' || a.key === '등급' || a.key === '소유자'
+  )?.value;
 
-  // 과거 회차 열람 시 미래 회차 로그에서 발생한 최신 프로필 값(스포일러)이 폴백 노출되지 않도록 차단
+  // 과거 회차 열람 시 미래 회차 로그(futureLogs)가 존재하면 최신 프로필 요약·상태(스포일러) 역류를 원천 차단
+  const safeFallbackSummary =
+    futureLogs.length === 0 ? formatLegacyCharacterMetaSummary(meta) : '';
   const safeFallbackStatus =
-    meta?.currentStatus && !isMatchedInFutureLogs('statusAfter', meta.currentStatus)
-      ? meta.currentStatus
-      : '';
+    futureLogs.length === 0 && meta?.currentStatus ? meta.currentStatus.trim() : '';
   const safeFallbackTitle =
-    meta?.currentTitle && !isMatchedInFutureLogs('titleAfter', meta.currentTitle)
-      ? meta.currentTitle
-      : '';
+    futureLogs.length === 0 && meta?.currentTitle ? meta.currentTitle.trim() : '';
   const safeFallbackLocation =
-    meta?.currentLocation && !isMatchedInFutureLogs('locationAfter', meta.currentLocation)
-      ? meta.currentLocation
-      : '';
+    futureLogs.length === 0 && meta?.currentLocation ? meta.currentLocation.trim() : '';
 
-  const effectiveStatus =
-    findLatestField(logsUpToNow, 'statusAfter') || safeFallbackStatus || '특이 상태 없음';
+  const fallbackBaseSummary =
+    safeFallbackSummary ||
+    character.summary?.trim() ||
+    (character.description ? character.description.trim().slice(0, 120) : '');
+
+  const effectiveNarrativeSummary = latestLogUpToNow
+    ? getLogNarrativeText(latestLogUpToNow) || fallbackBaseSummary
+    : fallbackBaseSummary;
+
+  const effectiveEventChapterOrder = latestLogUpToNow ? latestLogUpToNow.chapterOrder : null;
+  const effectiveQuoteSnippet = latestLogUpToNow?.quoteSnippet?.trim() || undefined;
+
+  const effectiveStatus = findLatestField(logsUpToNow, 'statusAfter') || safeFallbackStatus || '';
   const effectiveTitle =
-    findLatestField(logsUpToNow, 'titleAfter') || safeFallbackTitle || attrIdentity || character.summary || '';
-  const effectiveLocation =
-    findLatestField(logsUpToNow, 'locationAfter') || safeFallbackLocation || '미상';
+    findLatestField(logsUpToNow, 'titleAfter') || safeFallbackTitle || attrIdentity || '';
+  const effectiveLocation = findLatestField(logsUpToNow, 'locationAfter') || safeFallbackLocation || '';
 
   let calculatedAgeText: string | null = null;
-  if (effectiveStoryYear != null && meta?.birthYear != null) {
-    const offset = chronologyConfig?.ageCountMode === 'korean_traditional' ? 1 : 0;
-    const age = effectiveStoryYear - meta.birthYear + offset;
-    const eraPrefix = chronologyConfig?.calendarEraName ? `${chronologyConfig.calendarEraName} ` : '';
-    calculatedAgeText = `${age}세 (${eraPrefix}${effectiveStoryYear}년)`;
-  } else if (meta?.initialAge != null) {
-    if (effectiveStoryYear != null && chronologyConfig?.baseStartYear != null) {
-      const elapsed = effectiveStoryYear - chronologyConfig.baseStartYear;
-      calculatedAgeText = `${meta.initialAge + elapsed}세`;
+  if (character.category === 'character') {
+    if (effectiveStoryYear != null && meta?.birthYear != null) {
+      const offset = chronologyConfig?.ageCountMode === 'korean_traditional' ? 1 : 0;
+      const age = effectiveStoryYear - meta.birthYear + offset;
+      const eraPrefix = chronologyConfig?.calendarEraName ? `${chronologyConfig.calendarEraName} ` : '';
+      calculatedAgeText = `${age}세 (${eraPrefix}${effectiveStoryYear}년)`;
+    } else if (meta?.initialAge != null) {
+      if (effectiveStoryYear != null && chronologyConfig?.baseStartYear != null) {
+        const elapsed = effectiveStoryYear - chronologyConfig.baseStartYear;
+        calculatedAgeText = `${meta.initialAge + elapsed}세`;
+      } else {
+        calculatedAgeText = `${meta.initialAge}세`;
+      }
     } else {
-      calculatedAgeText = `${meta.initialAge}세`;
+      const attrAge = character.attributes?.find(a => a.key === '나이')?.value;
+      calculatedAgeText = attrAge || null;
     }
-  } else {
-    const attrAge = character.attributes?.find(a => a.key === '나이')?.value;
-    calculatedAgeText = attrAge || null;
   }
 
   const tokens = extractMatchTokens(character);
@@ -228,38 +273,31 @@ export function resolveCharacterSnapshot(
     }
   }
 
-  const overallLatestStatus =
-    (latestLogOverall ? findLatestField(charLogs, 'statusAfter') : '') || meta?.currentStatus || '';
-  const overallLatestTitle =
-    (latestLogOverall ? findLatestField(charLogs, 'titleAfter') : '') || meta?.currentTitle || '';
-  const overallLatestLocation =
-    (latestLogOverall ? findLatestField(charLogs, 'locationAfter') : '') || meta?.currentLocation || '';
+  let latestStatusDiffers = false;
+  let latestStatusSummary: string | undefined = undefined;
 
-  const diffParts: string[] = [];
   if (latestLogOverall && latestLogOverall.chapterOrder > currentEpisodeIndex) {
-    if (overallLatestStatus && overallLatestStatus !== effectiveStatus) {
-      diffParts.push(overallLatestStatus);
-    }
-    if (overallLatestTitle && overallLatestTitle !== effectiveTitle) {
-      diffParts.push(overallLatestTitle);
-    }
-    if (overallLatestLocation && overallLatestLocation !== effectiveLocation) {
-      diffParts.push(`위치: ${overallLatestLocation}`);
+    const overallNarrative = getLogNarrativeText(latestLogOverall);
+    if (overallNarrative && overallNarrative !== effectiveNarrativeSummary) {
+      latestStatusDiffers = true;
+      latestStatusSummary = `제 ${latestLogOverall.chapterOrder}화: ${overallNarrative}`;
     }
   }
 
-  const latestStatusDiffers = diffParts.length > 0;
-
   return {
     characterId: character.id,
+    category: character.category,
     displayName: character.name.replace(/\s*\([^)]*\)\s*/g, '').trim() || character.name,
     rawArchiveName: character.name,
     calculatedAgeText,
+    effectiveNarrativeSummary,
+    effectiveEventChapterOrder,
+    effectiveQuoteSnippet,
     effectiveStatus,
     effectiveTitle,
     effectiveLocation,
     latestStatusDiffers,
-    latestStatusSummary: latestStatusDiffers ? diffParts.join(' · ') : undefined,
+    latestStatusSummary,
     lastAppearance,
   };
 }
@@ -314,22 +352,20 @@ export function useCharacterEntityHighlights({
 
   const [hoveredState, setHoveredState] = useState<HoveredCharacterTooltipState | null>(null);
 
-  const characters = useMemo(
-    () => archiveItems.filter(item => item.category === 'character'),
-    [archiveItems]
-  );
+  // 전 카테고리(인물·장소·장비/아이템·기술/마법·기타) 아카이브 항목 모두 본문 감지 대상에 포함
+  const trackedEntities = useMemo(() => archiveItems, [archiveItems]);
 
   // 최장 일치 우선 토큰 사전 구축
   const sortedDictionary = useMemo(() => {
     const entries: { token: string; characterId: string }[] = [];
-    characters.forEach(char => {
-      extractMatchTokens(char).forEach(token => {
-        entries.push({ token, characterId: char.id });
+    trackedEntities.forEach(entity => {
+      extractMatchTokens(entity).forEach(token => {
+        entries.push({ token, characterId: entity.id });
       });
     });
     entries.sort((a, b) => b.token.length - a.token.length);
     return entries;
-  }, [characters]);
+  }, [trackedEntities]);
 
   const { effectiveYear, isInherited: isInheritedStoryYear } = useMemo(
     () => resolveEffectiveEpisodeYear(orderedEpisodes, activeEpisodeIndex, chronologyConfig),
@@ -538,11 +574,11 @@ export function useCharacterEntityHighlights({
 
           hoverIntentTimerRef.current = window.setTimeout(() => {
             hoverIntentTimerRef.current = null;
-            const charItem = characters.find(c => c.id === capturedHit.characterId);
-            if (!charItem) return;
+            const targetItem = trackedEntities.find(c => c.id === capturedHit.characterId);
+            if (!targetItem) return;
 
             const snapshot = resolveCharacterSnapshot(
-              charItem,
+              targetItem,
               characterHistoryLogs,
               orderedEpisodes,
               activeEpisodeIndex,
@@ -625,7 +661,7 @@ export function useCharacterEntityHighlights({
   }, [
     editorRef,
     enabled,
-    characters,
+    trackedEntities,
     characterHistoryLogs,
     orderedEpisodes,
     activeEpisodeIndex,

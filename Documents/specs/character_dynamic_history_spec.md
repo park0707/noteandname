@@ -1,10 +1,10 @@
 # 캐릭터 동적 히스토리 & 에디터 인라인 툴팁 시스템 세부 구현 명세서
 *(Character Dynamic History & Editor Inline Tooltip System — End-to-End PRD & Technical Specification)*
 
-- **문서 버전**: v1.0.0
+- **문서 버전**: v1.2.0 (3단 보조 키워드 전면 폐지 · 무손실 자연어 서사 요약 단일 체제 개편)
 - **작성일**: 2026-11-27
-- **적용 대상**: 노벨플로우(Novelflow) 웹/데스크톱 워크스페이스 (`ArchiveManager`, `WritingSpace`, `MainEditorCanvas`, `EditorToolbar`, `multiAiService`)
-- **핵심 목표**: 웹소설 장기 연재 시 빈번히 발생하는 **캐릭터 설정 붕괴(나이 계산 착오, 신체/신분/위치 변화 누락, 장기 미등장 조연 망각)** 를 입력 피로도와 AI 비용 부담 없이 원천 차단하는 실전형 창작 보조 파이프라인 구축.
+- **적용 대상**: 노벨플로우(Novelflow) 웹/데스크톱 워크스페이스 (`ArchiveManager`, `CharacterTimelineView`, `WritingSpace`, `MainEditorCanvas`, `EditorToolbar`, `multiAiService`)
+- **핵심 목표**: 웹소설 장기 연재 시 빈번히 발생하는 **아카이브 설정 붕괴(인물 나이 계산 착오, 인물·장소·스킬·아이템의 회차별 핵심 서사 변화 누락, 장기 미등장 고유명사 망각)** 를 입력 피로도와 AI 비용 부담 없이 원천 차단하는 실전형 창작 보조 파이프라인 구축.
 
 ---
 
@@ -566,4 +566,31 @@ export interface CharacterStatusExtractionResponse {
   - 기존 스냅샷 비교(`DiffViewPane`), 찾기/바꾸기(`FindReplaceBar`), 서식 변경(`useEditorFormat`), `Ctrl+Z / Ctrl+Y` 기능이 100% 기존과 동일하게 작동하는가?
 - [ ] **화면 분할(Split View) 격리**: 좌측에 집필실, 우측에 아카이브 또는 관계도를 분할 배치했을 때 포털 툴팁 좌표나 스크롤 이벤트가 타 패널과 간섭하지 않는가?
 - [ ] **UI 아이콘 표준 준수**: 신규 추가된 모든 탭, 버튼, 툴팁, 모달 내에 윈도우/OS 텍스트 이모지가 0건이며 모두 `lucide-react` 아이콘으로 렌더링되는가?
-- [ ] **비용 안전장치 동작 확인**: 원고 수정 없이 `[인물 상태 감지]` 버튼을 연속 클릭했을 때 네트워크 탭에서 추가 LLM API 요청이 발생하지 않고 로컬 캐시가 즉시 반환되는가?
+- [x] **비용 안전장치 동작 확인**: 원고 수정 없이 `[설정 변화 감지]` 버튼을 연속 클릭했을 때 네트워크 탭에서 추가 LLM API 요청이 발생하지 않고 로컬 캐시가 즉시 반환되는가?
+
+---
+
+## 7. v1.1.0 아키텍처 고도화 반영 내역 (2026-11-27)
+
+1. **추적 대상의 아카이브 전 카테고리 확장 (`character`, `equipment`, `location`, `skill`, `etc`)**
+   - `ArchiveManager.tsx`의 모든 카테고리 상세 화면에 `[기본 프로필/상세 설정 | 활동/변천 연대기]` 세그먼트 탭 및 본문 감지 별칭(`aliases`) 설정 개방.
+   - `useCharacterEntityHighlights.ts` 및 `CharacterInlineHoverCard.tsx`에서 전 카테고리 고유명사 `CSS.highlights` 감지 및 카테고리별 `lucide-react` 아이콘 배지(`User`, `Shield`, `MapPin`, `Zap`, `Package`) 표시 지원 (나이 자동 역산은 `character` 카테고리에만 선택 적용).
+2. **태그 나열식에서 '핵심 문장·서사 요약 중심(`description` / `narrativeSummary`)' 구조로 개편**
+   - `CharacterTimelineView.tsx`, `CharacterStatusExtractModal.tsx`, `CharacterInlineHoverCard.tsx` 모두 회차 내 발생한 **자연스러운 1~2문장 핵심 서사 요약**을 메인 컨텐츠로 표시하며, 기존의 `상태`·`칭호/소유자`·`위치` 키워드는 값이 있을 때만 노출되는 접이식 선택 보조 배지로 경량화.
+   - 단일 회차 내 동일 엔티티에 성격이 다른 복수 사건이 발생한 경우 병합 손실 없이 개별 연대기 레코드로 시간순 저장되도록 확장.
+3. **집필실(`MainEditorCanvas.tsx`) 연도 이름(`calendarEraName`) 클릭 시 즉시 인라인 편집**
+   - 대시보드로 이동하지 않고도 에디터 제목 하단 시점 바의 연호 배지를 클릭하여 즉시 기원 연호(예: `성광력`, `제국력`, `건원`)를 수정하고 `ProjectChronologyConfig`에 실시간 동기화 (`Enter` 저장, `Escape` 취소, 한글 IME 조합 및 SVG 클릭 포커스 간섭 방어 적용).
+
+---
+
+## 8. v1.2.0 무손실 자연어 서사 요약 단일 체제 개편 내역 (2026-11-27)
+
+1. **정형 3단 보조 키워드(`statusAfter`, `titleAfter`, `locationAfter` / `currentStatus`, `currentTitle`, `currentLocation`) 추출 및 UI 전면 폐지**
+   - 정형화된 키워드 슬롯을 억지로 채우는 과정에서 발생하던 AI 서사 맥락 탈락 및 단편 어구 축약 문제를 근본 해결하기 위해, AI 프롬프트 스키마와 UI(승인 모달, 연대기 수동 폼·타임라인 카드, 인라인 호버 툴팁, 아카이브 상세 연동 폼)에서 3단 키워드 입력란과 배지를 모두 제거함.
+   - 기존 DB 및 로컬스토리지 하위 호환을 위해 `types.ts`의 선택적 프로퍼티(`?`)는 비파괴적으로 보존하며, 설붕 감시(Tier 1 로컬 검증기)용 `lifecycleState`(`생존·보존 구분`) 드롭다운은 아카이브 상세 연동 정보 구역 내에 그대로 유지함.
+2. **내용 누락 없는 풍부한 자연어 핵심 문장(50~200자, 1~2문장) 파이프라인 확립**
+   - `characterHistoryAiService.ts` 프롬프트에 키워드 나열 및 지나친 단문 축약 금지 수칙을 명문화하고, 회차 내 상태 변화·거점 이동·핵심 사건과 맥락이 하나도 빠지지 않도록 50~200자 내외의 완결된 자연어 문장(`narrativeSummary`)으로 통합 서술하도록 개편 (`v3_natural_narrative_` 캐시 키 분리).
+   - `settingConsistencyService.ts`의 최근 연대기 컨텍스트(`recentHistory`) 슬라이스 한도를 85자에서 200자로 확장하여 긴 자연어 서사 문장의 후반부 맥락(이동·치유 경과 등) 잘림으로 인한 오탐을 방지함 (`v2_natural_cons` 캐시 키 동기화).
+3. **승인 모달·연대기·호버 카드 가독성 최적화**
+   - `CharacterStatusExtractModal.tsx`: 모달 폭(`max-w-3xl`) 및 요약 편집창(`rows={4}`) 확대, 잘림 없는 전체 `직전 기록` 비교 블록 및 소제목 선택 편집 제공.
+   - `CharacterTimelineView.tsx` & `CharacterInlineHoverCard.tsx`: 보조 키워드 배지를 걷어내고 회차·연도 헤더와 자연어 서사 문장(`whitespace-pre-line leading-relaxed`) 단일 레이아웃으로 시인성 극대화.

@@ -1,14 +1,17 @@
 import { createPortal } from 'react-dom';
 import {
   User,
-  Calendar,
-  Activity,
+  Shield,
   MapPin,
+  Zap,
+  Package,
+  Calendar,
   BookOpen,
   AlertCircle,
   History,
-  Award,
+  Sparkles,
 } from 'lucide-react';
+import type { ArchiveCategory } from '../types';
 import type { HoveredCharacterTooltipState } from '../../../hooks/useCharacterEntityHighlights';
 
 interface CharacterInlineHoverCardProps {
@@ -18,6 +21,53 @@ interface CharacterInlineHoverCardProps {
   onMouseLeave: () => void;
   onOpenTimeline?: (characterId: string) => void;
 }
+
+const HOVER_CATEGORY_STYLE: Record<
+  ArchiveCategory,
+  {
+    label: string;
+    icon: typeof User;
+    iconBoxClass: string;
+    badgeClassDark: string;
+    badgeClassLight: string;
+  }
+> = {
+  character: {
+    label: '인물',
+    icon: User,
+    iconBoxClass: 'bg-indigo-500/15 text-indigo-400',
+    badgeClassDark: 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300',
+    badgeClassLight: 'bg-indigo-50 border-indigo-200 text-indigo-700',
+  },
+  equipment: {
+    label: '장비/아이템',
+    icon: Shield,
+    iconBoxClass: 'bg-amber-500/15 text-amber-400',
+    badgeClassDark: 'bg-amber-500/15 border-amber-500/30 text-amber-300',
+    badgeClassLight: 'bg-amber-50 border-amber-200 text-amber-700',
+  },
+  location: {
+    label: '장소/세계',
+    icon: MapPin,
+    iconBoxClass: 'bg-emerald-500/15 text-emerald-400',
+    badgeClassDark: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300',
+    badgeClassLight: 'bg-emerald-50 border-emerald-200 text-emerald-700',
+  },
+  skill: {
+    label: '기술/마법',
+    icon: Zap,
+    iconBoxClass: 'bg-sky-500/15 text-sky-400',
+    badgeClassDark: 'bg-sky-500/15 border-sky-500/30 text-sky-300',
+    badgeClassLight: 'bg-sky-50 border-sky-200 text-sky-700',
+  },
+  etc: {
+    label: '기타 설정',
+    icon: Package,
+    iconBoxClass: 'bg-purple-500/15 text-purple-400',
+    badgeClassDark: 'bg-purple-500/15 border-purple-500/30 text-purple-300',
+    badgeClassLight: 'bg-purple-50 border-purple-200 text-purple-700',
+  },
+};
 
 export default function CharacterInlineHoverCard({
   isDark,
@@ -29,12 +79,12 @@ export default function CharacterInlineHoverCard({
   if (!hoveredState || typeof document === 'undefined') return null;
 
   const { snapshot, anchorRect } = hoveredState;
-  const CARD_WIDTH = 308;
+  const CARD_WIDTH = 352;
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
 
   const centerX = anchorRect.left + anchorRect.width / 2;
   const clampedLeft = Math.max(12, Math.min(viewportWidth - CARD_WIDTH - 12, centerX - CARD_WIDTH / 2));
-  const placeBelow = anchorRect.top < 195;
+  const placeBelow = anchorRect.top < 210;
 
   const positionStyle: React.CSSProperties = placeBelow
     ? {
@@ -52,6 +102,10 @@ export default function CharacterInlineHoverCard({
         zIndex: 9990,
       };
 
+  const categoryKey: ArchiveCategory = snapshot.category || 'character';
+  const catStyle = HOVER_CATEGORY_STYLE[categoryKey] || HOVER_CATEGORY_STYLE.etc;
+  const CategoryIcon = catStyle.icon;
+
   const isLongAbsence = (snapshot.lastAppearance?.chaptersAgo ?? 0) >= 10;
 
   return createPortal(
@@ -65,21 +119,22 @@ export default function CharacterInlineHoverCard({
           : 'bg-white/95 border-black/[0.1] text-[#121316] shadow-black/15'
       }`}
     >
-      {/* 상단 이름 · 나이 배지 */}
+      {/* 상단 이름 · 카테고리 배지 · 나이 배지 */}
       <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-inherit">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="w-5 h-5 rounded-lg bg-[#5E6AD2]/15 text-[#5E6AD2] flex items-center justify-center shrink-0">
-              <User className="w-3 h-3" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className={`w-5 h-5 rounded-lg flex items-center justify-center shrink-0 ${catStyle.iconBoxClass}`}>
+              <CategoryIcon className="w-3 h-3" />
             </span>
-            <h4 className="text-xs font-extrabold truncate">{snapshot.displayName}</h4>
+            <h4 className="text-xs font-extrabold truncate max-w-[150px]">{snapshot.displayName}</h4>
+            <span
+              className={`px-1.5 py-0.2 rounded-md text-[10px] font-bold border shrink-0 ${
+                isDark ? catStyle.badgeClassDark : catStyle.badgeClassLight
+              }`}
+            >
+              {catStyle.label}
+            </span>
           </div>
-          {snapshot.effectiveTitle && (
-            <p className={`text-[11px] mt-1 flex items-center gap-1 truncate ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-              <Award className="w-3 h-3 text-amber-400 shrink-0" />
-              <span className="truncate">{snapshot.effectiveTitle}</span>
-            </p>
-          )}
         </div>
 
         {snapshot.calculatedAgeText && (
@@ -96,38 +151,41 @@ export default function CharacterInlineHoverCard({
         )}
       </div>
 
-      {/* 중단 상태 · 위치 · 최근 등장 회차 */}
-      <div className="flex flex-col gap-1.5 py-2.5 text-[11px]">
-        <div className="flex items-start gap-2">
-          <Activity className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
-          <div className="min-w-0 flex-1">
-            <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}>상태: </span>
-            <span className="font-semibold break-words">{snapshot.effectiveStatus}</span>
+      {/* 핵심 서사 · 변천 요약 블록 (메인 컨텐츠) */}
+      <div className="py-2.5 flex flex-col gap-2">
+        <div
+          className={`p-2.5 rounded-xl border text-[11px] leading-relaxed ${
+            isDark
+              ? 'bg-white/[0.03] border-white/[0.07] text-gray-200'
+              : 'bg-gray-50/90 border-black/[0.06] text-gray-800'
+          }`}
+        >
+          <div className="flex items-center gap-1 mb-1 text-[10px] font-bold text-[#5E6AD2]">
+            <Sparkles className="w-2.5 h-2.5 shrink-0" />
+            <span>
+              {snapshot.effectiveEventChapterOrder != null
+                ? `제 ${snapshot.effectiveEventChapterOrder}화 기준 핵심 변천 요약`
+                : '기본 설정 요약'}
+            </span>
           </div>
+          <p className="font-medium break-words whitespace-pre-line leading-relaxed">
+            {snapshot.effectiveNarrativeSummary || '등록된 요약 설명이 없습니다.'}
+          </p>
         </div>
 
-        <div className="flex items-start gap-2">
-          <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-          <div className="min-w-0 flex-1">
-            <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}>위치: </span>
-            <span className="font-semibold break-words">{snapshot.effectiveLocation}</span>
-          </div>
-        </div>
-
-        <div className="flex items-start gap-2">
-          <BookOpen className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${isLongAbsence ? 'text-amber-400' : 'text-[#5E6AD2]'}`} />
-          <div className="min-w-0 flex-1">
-            <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}>직전 등장: </span>
-            {snapshot.lastAppearance ? (
-              <span className={`font-semibold ${isLongAbsence ? 'text-amber-400' : ''}`}>
-                제 {snapshot.lastAppearance.chapterOrder}화 ({snapshot.lastAppearance.chaptersAgo}화 전)
-              </span>
-            ) : (
-              <span className={`font-medium ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
-                이전 회차 등장 기록 없음
-              </span>
-            )}
-          </div>
+        {/* 직전 등장 회차 */}
+        <div className="flex items-center gap-1.5 text-[11px] px-0.5">
+          <BookOpen className={`w-3.5 h-3.5 shrink-0 ${isLongAbsence ? 'text-amber-400' : 'text-[#5E6AD2]'}`} />
+          <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}>직전 등장:</span>
+          {snapshot.lastAppearance ? (
+            <span className={`font-semibold ${isLongAbsence ? 'text-amber-400' : ''}`}>
+              제 {snapshot.lastAppearance.chapterOrder}화 ({snapshot.lastAppearance.chaptersAgo}화 전)
+            </span>
+          ) : (
+            <span className={`font-medium ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
+              이전 회차 등장 기록 없음
+            </span>
+          )}
         </div>
       </div>
 
@@ -135,12 +193,12 @@ export default function CharacterInlineHoverCard({
       <div className="pt-2 border-t border-inherit flex flex-col gap-1.5">
         {snapshot.latestStatusDiffers && snapshot.latestStatusSummary && (
           <div
-            className={`px-2 py-1 rounded-lg text-[10px] flex items-center gap-1.5 ${
+            className={`px-2.5 py-1.5 rounded-lg text-[10px] flex items-start gap-1.5 ${
               isDark ? 'bg-amber-500/10 text-amber-300' : 'bg-amber-50 text-amber-700'
             }`}
           >
-            <AlertCircle className="w-3 h-3 shrink-0" />
-            <span className="truncate">최신 회차 상태: {snapshot.latestStatusSummary}</span>
+            <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+            <span className="line-clamp-2 leading-snug">최신 변천: {snapshot.latestStatusSummary}</span>
           </div>
         )}
 
@@ -151,7 +209,9 @@ export default function CharacterInlineHoverCard({
             className="w-full py-1.5 rounded-lg text-[11px] font-bold bg-[#5E6AD2]/15 hover:bg-[#5E6AD2] text-[#7480E2] hover:text-white flex items-center justify-center gap-1.5 transition-colors"
           >
             <History className="w-3 h-3" />
-            <span>활동 연대기 상세 보기</span>
+            <span>
+              {categoryKey === 'character' ? '활동 연대기 상세 보기' : '변천 연대기 상세 보기'}
+            </span>
           </button>
         )}
       </div>

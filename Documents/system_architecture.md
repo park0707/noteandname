@@ -212,19 +212,27 @@
 - **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
 
 #### `src/components/workspace/ArchiveManager.tsx` & `src/components/workspace/archive/CharacterTimelineView.tsx`
-- **역할**: 캐릭터·장비·장소·스킬 통합 아카이브 관리 및 캐릭터 상세 내부 `[기본 프로필 설정 | 활동 연대기]` 세그먼트 뷰(회차·작중 연도 기반 상태·칭호·위치 변천사 추적, 자모 유사도 리포트 연동) 제공. (기존 독립 `CharacterHistory.tsx` 메뉴 흡수 일원화)
+- **역할**: 전 카테고리(`character`, `equipment`, `location`, `skill`, `etc`) 통합 아카이브 관리 및 상세 뷰 내부 `[기본 설정 | 활동/변천 연대기]` 세그먼트 뷰(회차별 핵심 서사 요약 문장 중심 변천사 추적, 본문 감지 별칭 설정, 자모 유사도 리포트 연동) 제공. (기존 독립 `CharacterHistory.tsx` 메뉴 흡수 일원화)
 - **어떤 파일을 사용**: `src/components/workspace/types.ts`, `src/components/workspace/utils.ts`, `src/components/workspace/archive/JamoSimilarityReportModal.tsx`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WorkspaceLayoutManager.tsx`
 
 #### `src/hooks/useCharacterEntityHighlights.ts` & `src/components/workspace/writingspace/CharacterInlineHoverCard.tsx`
-- **역할**: `contentEditable` 원고 DOM을 오염시키지 않는 웹 표준 `CSS.highlights` 기반 캐릭터 고유명사·별칭 감지(한국어 조사 경계 검증 및 한글 IME 조합 보호 포함) 및 회차 시점(`chapterOrder <= N`) 인지형 나이·상태·위치·직전 등장 회차 인라인 포털 툴팁 제공.
+- **역할**: `contentEditable` 원고 DOM을 오염시키지 않는 웹 표준 `CSS.highlights` 기반 전 카테고리 아카이브 고유명사·별칭 감지(한국어 조사 경계 검증 및 한글 IME 조합 보호 포함) 및 회차 시점(`chapterOrder <= N`) 인지형 핵심 변천 요약·나이(인물 한정)·직전 등장 회차 인라인 포털 툴팁 제공.
 - **어떤 파일을 사용**: `src/components/workspace/types.ts`, `lucide-react`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
-#### `src/services/characterHistoryAiService.tsx` (`characterHistoryAiService.ts`)
-- **역할**: 회차 탈고 시 수동 1회 트리거 기반 캐릭터 영구 상태·칭호·위치 변화 반자동 추출 서비스. 4중 비용 방어막(최소 100자 검증, DJB2 본문 해시 로컬 캐시, 15초 쿨다운, `multiAiService.ts` 3중 폴백 체인) 내장.
-- **어떤 파일을 사용**: `src/services/multiAiService.ts`, `src/components/workspace/types.ts`
+#### `src/services/characterHistoryAiService.ts`
+- **역할**: 회차 탈고 시 수동 1회 트리거 기반 전 카테고리 아카이브 항목(인물·장소·장비/아이템·기술/마법·기타)의 회차 내 핵심 서사 변화 요약(`narrativeSummary`) 반자동 추출 및 설정 오류(설붕) 원패스 동시 검증 서비스. 단일 회차 복수 사건 분리 지원 및 4중 비용 방어막(최소 100자 검증, 승인 전후 불변 DJB2 본문+과거로그 해시 로컬 캐시, 15초 쿨다운, `multiAiService.ts` 폴백 체인) 내장.
+- **어떤 파일을 사용**: `src/services/multiAiService.ts`, `src/services/settingConsistencyService.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/components/workspace/types.ts`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`, `src/components/workspace/writingspace/Modals/CharacterStatusExtractModal.tsx`
+
+#### `src/utils/localConsistencyValidator.ts` & `src/services/settingConsistencyService.ts` & `src/hooks/useConsistencyHighlights.ts`
+- **역할**: **2계층 하이브리드 설정 오류·모순(설붕) 감지 파이프라인.**
+  - `localConsistencyValidator.ts` (Tier 1, 비용 0원): 사망·소멸·완파 엔티티의 능동 대사/행동 감지(회상 문맥 자동 감쇠 및 과거 회차 역오탐 차단 포함), 작중 연도(`storyYear`) 역전 감지, 인물 출생연도 이전 등장 및 본문 나이 숫자 불일치(`±2세 이상`) 즉시 검출.
+  - `settingConsistencyService.ts` (Tier 2, 온디맨드 AI 검증): 현재 회차 본문 실제 등장 엔티티 슬라이싱 + 직전 요약(`resolvePreChapterBaseline`) + 6,000자 본문 스마트 윈도우 + 불변 DJB2 로컬 캐싱 기반 서사 모순(신체 부상, 거점 순간이동, 경지 급변, 파괴 지형·양도 아이템 충돌) 정밀 검출 (`multiAiService.ts` Gemini 3.5 Flash-Lite → 3.6 Flash → Groq GPT-OSS 120B / LLaMA 3.3 백업망 연동).
+  - `useConsistencyHighlights.ts`: 화면 분할 다중 인스턴스 안전 `::highlight(novelflow-consistency-warn)` 무변이 물결 밑줄 렌더링 및 본문 의심 문장 스크롤 포커스 제공.
+- **어떤 파일을 사용**: `src/components/workspace/types.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/services/multiAiService.ts`
+- **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 ---
 
@@ -246,8 +254,8 @@
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 #### `src/components/workspace/writingspace/MainEditorCanvas.tsx`
-- **역할**: 집필실 본문 텍스트 입력 및 수동/자동 커서 포커스 캔버스 뷰.
-- **어떤 파일을 사용**: 없음
+- **역할**: 집필실 본문 텍스트 입력 캔버스 뷰, 회차별 작중 연도·시점 메모 입력 바 및 기원 연호(`calendarEraName`) 클릭 인라인 즉시 편집 UI 제공.
+- **어떤 파일을 사용**: `lucide-react`, `src/components/workspace/types.ts`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 #### `src/components/workspace/writingspace/EditorInspector.tsx`
@@ -275,7 +283,8 @@
 - `SnapshotInputModal.tsx`: 수동 스냅샷 메모 입력 모달
 - `TableInsertModal.tsx`: 에디터 본문 내 표(Table) 구획 삽입 모달
 - `TrashModal.tsx`: 삭제된 에피소드 휴지통 복구 팝업 모달
-- `CharacterStatusExtractModal.tsx`: 회차 원고 기반 AI 감지 캐릭터 상태·칭호·위치 변화 Before/After Diff 검토 및 승인 모달
+- `CharacterStatusExtractModal.tsx`: 회차 원고 기반 AI 감지 전 카테고리 아카이브 핵심 서사 변화 요약(`narrativeSummary`) 검토·인라인 편집 및 선택 승인 모달
+- `SettingConsistencyModal.tsx`: Tier 1(로컬 규칙) + Tier 2(AI 서사 검증) 설정 오류·모순 통합 리포트, 본문 문장 포커스, 의도된 연출 무시 및 아카이브 설정 역반영 해결 모달
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 ---

@@ -125,18 +125,29 @@ export async function executeMultiAiChain<T>(
     }
   }
 
-  // 2순위 백업: Groq Cloud (LLaMA 3.3 70B)
+  // 2순위 백업: Groq Cloud (현행 오픈웨이트 openai/gpt-oss-120b 우선 -> 레거시 llama-3.3-70b-versatile 폴백)
   if (groqKey) {
     try {
       const rawText = await callGroqRaw(
         groqKey,
-        'llama-3.3-70b-versatile',
+        'openai/gpt-oss-120b',
         prompt,
         systemInstruction
       );
-      return { data: parse(rawText), providerName: 'Groq LLaMA 3.3 70B (백업망)', isFallbackUsed: true };
-    } catch (err: any) {
-      errorsLogged.push(`Groq LLaMA 3.3: ${err.message}`);
+      return { data: parse(rawText), providerName: 'Groq GPT-OSS 120B (백업망)', isFallbackUsed: true };
+    } catch (errOss: any) {
+      errorsLogged.push(`Groq GPT-OSS 120B: ${errOss.message}`);
+      try {
+        const rawText = await callGroqRaw(
+          groqKey,
+          'llama-3.3-70b-versatile',
+          prompt,
+          systemInstruction
+        );
+        return { data: parse(rawText), providerName: 'Groq LLaMA 3.3 70B (백업망)', isFallbackUsed: true };
+      } catch (errLlama: any) {
+        errorsLogged.push(`Groq LLaMA 3.3: ${errLlama.message}`);
+      }
     }
   }
 

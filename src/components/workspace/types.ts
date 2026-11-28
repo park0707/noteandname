@@ -101,9 +101,11 @@ export interface CharacterMeta {
   aliases?: string[];
   birthYear?: number | null;
   initialAge?: number | null;
+  currentSummary?: string;
   currentStatus?: string;
   currentTitle?: string;
   currentLocation?: string;
+  lifecycleState?: 'active' | 'deceased_destroyed' | 'missing_sealed';
 }
 
 export interface ArchiveItem {
@@ -141,9 +143,13 @@ export interface CharacterHistoryLog {
 
 export interface ResolvedCharacterSnapshot {
   characterId: string;
+  category?: ArchiveCategory;
   displayName: string;
   rawArchiveName: string;
   calculatedAgeText: string | null;
+  effectiveNarrativeSummary?: string;
+  effectiveEventChapterOrder?: number | null;
+  effectiveQuoteSnippet?: string;
   effectiveStatus: string;
   effectiveTitle: string;
   effectiveLocation: string;
@@ -155,6 +161,73 @@ export interface ResolvedCharacterSnapshot {
     chapterOrder: number;
     chaptersAgo: number;
   } | null;
+}
+
+// ============================================================================
+// Setting Consistency Checker (설정 오류·모순 감지) Interfaces
+// ============================================================================
+
+export type ConsistencyRuleType =
+  | 'terminal_state_active'
+  | 'chronology_year_regression'
+  | 'age_paradox'
+  | 'physical_injury_conflict'
+  | 'spatial_location_conflict'
+  | 'power_skill_conflict'
+  | 'world_lore_item_conflict'
+  | 'social_identity_conflict';
+
+export type ConsistencySeverity = 'critical' | 'warning' | 'info';
+
+export type IgnoreReasonTag =
+  | 'flashback'
+  | 'illusion_dream'
+  | 'foreshadowing'
+  | 'false_positive';
+
+export interface ConsistencyIssue {
+  id: string;
+  tier: 'tier1_local' | 'tier2_ai';
+  ruleType: ConsistencyRuleType;
+  severity: ConsistencySeverity;
+  episodeId: string;
+  chapterOrder: number;
+  entityId?: string;
+  entityName?: string;
+  entityCategory?: ArchiveCategory;
+  conflictTitle: string;
+  description: string;
+  priorBaselineText: string;
+  priorChapterOrder?: number | null;
+  evidenceQuote: string;
+  suggestedResolution?: string;
+  confidence: 'high' | 'medium';
+  fingerprint: string;
+}
+
+export interface IgnoredConsistencyRule {
+  id: string;
+  projectId: string;
+  scope: 'episode_once' | 'entity_rule_permanent';
+  episodeId?: string | null;
+  entityId?: string | null;
+  ruleType: ConsistencyRuleType;
+  fingerprint?: string;
+  reasonTag: IgnoreReasonTag;
+  memo?: string;
+  createdAt: string;
+}
+
+export interface ConsistencyReportResult {
+  episodeId: string;
+  chapterOrder: number;
+  tier1Issues: ConsistencyIssue[];
+  tier2Issues: ConsistencyIssue[];
+  hasRunTier2: boolean;
+  providerName?: string;
+  isFromCache?: boolean;
+  contentHash?: string;
+  analyzedAt?: string;
 }
 
 // ============================================================================

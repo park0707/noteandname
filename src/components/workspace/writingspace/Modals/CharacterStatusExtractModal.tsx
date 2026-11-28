@@ -4,17 +4,18 @@ import {
   X,
   Check,
   RefreshCw,
-  ArrowRight,
   Quote,
-  Activity,
-  Award,
   MapPin,
   AlertCircle,
   CheckCircle2,
   Loader2,
-  Database,
+  User,
+  Shield,
+  Zap,
+  Package,
+  ShieldAlert,
 } from 'lucide-react';
-import type { ArchiveItem, CharacterHistoryLog } from '../../types';
+import type { ArchiveCategory, ArchiveItem, CharacterHistoryLog } from '../../types';
 import {
   resolvePreChapterBaseline,
   type CharacterExtractionResult,
@@ -23,6 +24,7 @@ import {
 export interface ApprovedCharacterChangeDraft {
   characterId: string;
   eventTitle: string;
+  narrativeSummary: string;
   statusAfter?: string;
   titleAfter?: string;
   locationAfter?: string;
@@ -32,14 +34,11 @@ export interface ApprovedCharacterChangeDraft {
 interface EditableChangeDraft {
   characterId: string;
   characterName: string;
+  category: ArchiveCategory;
   selected: boolean;
   eventTitle: string;
-  beforeStatus: string;
-  statusAfter: string;
-  beforeTitle: string;
-  titleAfter: string;
-  beforeLocation: string;
-  locationAfter: string;
+  beforeSummary: string;
+  narrativeSummary: string;
   quoteSnippet: string;
   confidence: 'high' | 'medium';
 }
@@ -58,6 +57,57 @@ interface CharacterStatusExtractModalProps {
   cooldownSeconds: number;
   onForceReanalyze: () => void;
   onApproveSelected: (approvedDrafts: ApprovedCharacterChangeDraft[]) => void;
+  detectedConsistencyCount?: number;
+  onOpenConsistencyModal?: () => void;
+}
+
+const MODAL_CATEGORY_BADGE: Record<
+  ArchiveCategory,
+  {
+    label: string;
+    icon: typeof User;
+    darkClass: string;
+    lightClass: string;
+  }
+> = {
+  character: {
+    label: '인물',
+    icon: User,
+    darkClass: 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300',
+    lightClass: 'bg-indigo-50 border-indigo-200 text-indigo-700',
+  },
+  equipment: {
+    label: '장비/아이템',
+    icon: Shield,
+    darkClass: 'bg-amber-500/15 border-amber-500/30 text-amber-300',
+    lightClass: 'bg-amber-50 border-amber-200 text-amber-700',
+  },
+  location: {
+    label: '장소/세계',
+    icon: MapPin,
+    darkClass: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300',
+    lightClass: 'bg-emerald-50 border-emerald-200 text-emerald-700',
+  },
+  skill: {
+    label: '기술/마법',
+    icon: Zap,
+    darkClass: 'bg-sky-500/15 border-sky-500/30 text-sky-300',
+    lightClass: 'bg-sky-50 border-sky-200 text-sky-700',
+  },
+  etc: {
+    label: '기타 설정',
+    icon: Package,
+    darkClass: 'bg-purple-500/15 border-purple-500/30 text-purple-300',
+    lightClass: 'bg-purple-50 border-purple-200 text-purple-700',
+  },
+};
+
+function fallbackTitleFromSummary(summary: string): string {
+  const cleaned = summary.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= 28) return cleaned;
+  const firstClause = cleaned.split(/[.!?。]/)[0]?.trim() || cleaned;
+  if (firstClause.length <= 30) return firstClause;
+  return `${firstClause.slice(0, 28).trim()}…`;
 }
 
 export default function CharacterStatusExtractModal({
@@ -74,6 +124,8 @@ export default function CharacterStatusExtractModal({
   cooldownSeconds,
   onForceReanalyze,
   onApproveSelected,
+  detectedConsistencyCount = 0,
+  onOpenConsistencyModal,
 }: CharacterStatusExtractModalProps) {
   const [drafts, setDrafts] = useState<EditableChangeDraft[]>([]);
 
@@ -84,22 +136,19 @@ export default function CharacterStatusExtractModal({
     }
 
     const mapped: EditableChangeDraft[] = extractionResult.changes.map(chg => {
-      const charItem = characters.find(c => c.id === chg.characterId);
-      const baseline = charItem
-        ? resolvePreChapterBaseline(charItem, characterHistoryLogs, chapterOrder)
-        : { beforeStatus: null, beforeTitle: null, beforeLocation: null };
+      const entityItem = characters.find(c => c.id === chg.characterId);
+      const baseline = entityItem
+        ? resolvePreChapterBaseline(entityItem, characterHistoryLogs, chapterOrder)
+        : { beforeSummary: null, beforeStatus: null, beforeTitle: null, beforeLocation: null };
 
       return {
         characterId: chg.characterId,
-        characterName: charItem?.name || chg.characterName,
+        characterName: entityItem?.name || chg.characterName,
+        category: entityItem?.category || chg.category || 'character',
         selected: true,
-        eventTitle: chg.eventTitle,
-        beforeStatus: baseline.beforeStatus || '미지정',
-        statusAfter: chg.statusAfter || '',
-        beforeTitle: baseline.beforeTitle || '미지정',
-        titleAfter: chg.titleAfter || '',
-        beforeLocation: baseline.beforeLocation || '미상',
-        locationAfter: chg.locationAfter || '',
+        eventTitle: chg.eventTitle || '',
+        beforeSummary: baseline.beforeSummary || '',
+        narrativeSummary: chg.narrativeSummary || chg.eventTitle || '',
         quoteSnippet: chg.quoteSnippet || '',
         confidence: chg.confidence,
       };
@@ -110,7 +159,9 @@ export default function CharacterStatusExtractModal({
 
   if (!isOpen) return null;
 
-  const selectedCount = drafts.filter(d => d.selected && d.eventTitle.trim().length > 0).length;
+  const selectedCount = drafts.filter(
+    d => d.selected && (d.narrativeSummary.trim().length > 0 || d.eventTitle.trim().length > 0)
+  ).length;
 
   const updateDraftField = <K extends keyof EditableChangeDraft>(
     idx: number,
@@ -122,15 +173,19 @@ export default function CharacterStatusExtractModal({
 
   const handleConfirmApprove = () => {
     const payload: ApprovedCharacterChangeDraft[] = drafts
-      .filter(d => d.selected && d.eventTitle.trim().length > 0)
-      .map(d => ({
-        characterId: d.characterId,
-        eventTitle: d.eventTitle.trim(),
-        statusAfter: d.statusAfter.trim() || undefined,
-        titleAfter: d.titleAfter.trim() || undefined,
-        locationAfter: d.locationAfter.trim() || undefined,
-        quoteSnippet: d.quoteSnippet.trim() || undefined,
-      }));
+      .filter(
+        d => d.selected && (d.narrativeSummary.trim().length > 0 || d.eventTitle.trim().length > 0)
+      )
+      .map(d => {
+        const finalSummary = d.narrativeSummary.trim() || d.eventTitle.trim();
+        const finalTitle = d.eventTitle.trim() || fallbackTitleFromSummary(finalSummary);
+        return {
+          characterId: d.characterId,
+          eventTitle: finalTitle,
+          narrativeSummary: finalSummary,
+          quoteSnippet: d.quoteSnippet.trim() || undefined,
+        };
+      });
 
     if (payload.length === 0) return;
     onApproveSelected(payload);
@@ -139,7 +194,7 @@ export default function CharacterStatusExtractModal({
   return (
     <div className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-in fade-in duration-150">
       <div
-        className={`w-full max-w-2xl max-h-[85vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
+        className={`w-full max-w-3xl max-h-[86vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
           isDark
             ? 'bg-[#121318] border-white/[0.1] text-[#EDEDEF]'
             : 'bg-white border-black/[0.1] text-[#121316]'
@@ -148,23 +203,11 @@ export default function CharacterStatusExtractModal({
         {/* 상단 헤더 */}
         <div className="px-6 py-4 border-b border-inherit flex items-center justify-between gap-3 shrink-0">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Sparkles className="w-4 h-4 text-[#5E6AD2]" />
               <h3 className="text-base font-bold">
-                제 {chapterOrder}화 캐릭터 상태 변화 감지 결과
+                제 {chapterOrder}화 아카이브 설정·서사 변화 감지 결과
               </h3>
-              {extractionResult?.isFromCache && !isLoading && (
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                    isDark
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  }`}
-                >
-                  <Database className="w-2.5 h-2.5" />
-                  <span>로컬 캐시 적중 · 토큰 소모 0</span>
-                </span>
-              )}
             </div>
             <p className={`text-xs mt-0.5 truncate ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
               {episodeTitle || `제 ${chapterOrder}화`}
@@ -185,13 +228,38 @@ export default function CharacterStatusExtractModal({
 
         {/* 본문 영역 */}
         <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
+          {!isLoading && detectedConsistencyCount > 0 && onOpenConsistencyModal && (
+            <div
+              className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${
+                isDark
+                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  원패스 통합 분석 중 설정 오류·모순 의심 항목{' '}
+                  <strong className="font-extrabold">{detectedConsistencyCount}건</strong>이 함께 감지되었습니다.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenConsistencyModal}
+                className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-black transition-colors shrink-0"
+              >
+                검증 리포트 보기
+              </button>
+            </div>
+          )}
+
           {isLoading ? (
             <div className="py-16 flex flex-col items-center justify-center text-center gap-3">
               <Loader2 className="w-8 h-8 text-[#5E6AD2] animate-spin" />
               <div>
-                <p className="text-sm font-bold">원고 내 캐릭터 상태 변화를 정밀 분석 중입니다...</p>
+                <p className="text-sm font-bold">원고 내 인물·장소·스킬·아이템의 핵심 변화를 추출 중입니다...</p>
                 <p className={`text-xs mt-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
-                  일시적 감정은 제외하고 영구적 부상, 각성, 신분 상승, 거점 이동만 추출합니다.
+                  일시적 감정은 배제하고 향후 집필에 필요한 핵심 서사 요약 문장을 생성합니다.
                 </p>
               </div>
             </div>
@@ -209,198 +277,133 @@ export default function CharacterStatusExtractModal({
           ) : drafts.length === 0 ? (
             <div className="py-14 flex flex-col items-center justify-center text-center gap-2.5">
               <CheckCircle2 className="w-10 h-10 text-emerald-400 stroke-1.5" />
-              <p className="text-sm font-bold">감지된 영구적 캐릭터 상태 변화가 없습니다.</p>
+              <p className="text-sm font-bold">감지된 주요 서사·설정 변화가 없습니다.</p>
               <p className={`text-xs max-w-md leading-relaxed ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
-                이번 회차에서는 등록된 캐릭터의 신분 변동, 영구적 상태 변화, 거점 이동이 발견되지 않았습니다.
+                이번 회차에서는 등록된 아카이브 항목(인물·장소·스킬·아이템)의 뚜렷한 상태 변화나 주요 사건이 발견되지 않았습니다.
               </p>
             </div>
           ) : (
             <>
               <p className={`text-xs ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                반영할 항목을 선택하고 필요시 우측 입력칸의 문구를 다듬은 뒤 승인하세요. 승인된 항목은 캐릭터 프로필 및 활동 연대기에 즉시 기록됩니다.
+                AI가 회차 내에서 추출한 핵심 요약 문장을 검토·수정한 뒤 승인하세요. 승인된 요약은 각 아카이브 항목의 변천 연대기에 즉시 누적됩니다.
               </p>
 
-              {drafts.map((draft, idx) => (
-                <div
-                  key={`${draft.characterId}-${idx}`}
-                  className={`p-4 rounded-xl border transition-all flex flex-col gap-3 ${
-                    draft.selected
-                      ? isDark
-                        ? 'bg-[#181920] border-[#5E6AD2]/50'
-                        : 'bg-[#F8F9FE] border-[#5E6AD2]/40'
-                      : isDark
-                      ? 'bg-white/[0.02] border-white/[0.06] opacity-60'
-                      : 'bg-gray-50 border-black/[0.06] opacity-60'
-                  }`}
-                >
-                  {/* 카드 상단: 체크박스 + 캐릭터명 + 신뢰도 */}
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={draft.selected}
-                        onChange={e => updateDraftField(idx, 'selected', e.target.checked)}
-                        className="w-4 h-4 rounded accent-[#5E6AD2]"
-                      />
-                      <span className="text-sm font-extrabold">{draft.characterName}</span>
-                    </label>
+              {drafts.map((draft, idx) => {
+                const catInfo = MODAL_CATEGORY_BADGE[draft.category] || MODAL_CATEGORY_BADGE.etc;
+                const CatIcon = catInfo.icon;
 
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
-                        draft.confidence === 'high'
-                          ? isDark
-                            ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
-                            : 'bg-indigo-50 border-indigo-200 text-indigo-700'
-                          : isDark
-                          ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                          : 'bg-amber-50 border-amber-200 text-amber-700'
-                      }`}
-                    >
-                      신뢰도: {draft.confidence === 'high' ? '높음' : '보통'}
-                    </span>
-                  </div>
+                return (
+                  <div
+                    key={`${draft.characterId}-${idx}`}
+                    className={`p-4 rounded-xl border transition-all flex flex-col gap-3 ${
+                      draft.selected
+                        ? isDark
+                          ? 'bg-[#181920] border-[#5E6AD2]/50'
+                          : 'bg-[#F8F9FE] border-[#5E6AD2]/40'
+                        : isDark
+                        ? 'bg-white/[0.02] border-white/[0.06] opacity-60'
+                        : 'bg-gray-50 border-black/[0.06] opacity-60'
+                    }`}
+                  >
+                    {/* 카드 상단: 체크박스 + 카테고리 배지 + 항목명 + 신뢰도 */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={draft.selected}
+                          onChange={e => updateDraftField(idx, 'selected', e.target.checked)}
+                          className="w-4 h-4 rounded accent-[#5E6AD2]"
+                        />
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                            isDark ? catInfo.darkClass : catInfo.lightClass
+                          }`}
+                        >
+                          <CatIcon className="w-2.5 h-2.5" />
+                          <span>{catInfo.label}</span>
+                        </span>
+                        <span className="text-sm font-extrabold">{draft.characterName}</span>
+                      </label>
 
-                  {/* 사건 요약명 편집 */}
-                  <div>
-                    <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                      연대기 사건 요약명
-                    </label>
-                    <input
-                      type="text"
-                      value={draft.eventTitle}
-                      onChange={e => updateDraftField(idx, 'eventTitle', e.target.value)}
-                      className={`w-full px-3 py-1.5 rounded-lg text-xs font-semibold border outline-none ${
-                        isDark
-                          ? 'bg-black/30 border-white/[0.1] text-white focus:border-[#5E6AD2]'
-                          : 'bg-white border-black/[0.1] text-gray-900 focus:border-[#5E6AD2]'
-                      }`}
-                    />
-                  </div>
-
-                  {/* Before -> After Diff 행 */}
-                  <div className="flex flex-col gap-2 text-xs">
-                    {/* 상태 변화 */}
-                    <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2">
-                      <span className="sm:col-span-2 inline-flex items-center gap-1 text-[11px] font-bold text-sky-400">
-                        <Activity className="w-3 h-3 shrink-0" />
-                        <span>상태</span>
-                      </span>
                       <span
-                        className={`sm:col-span-4 px-2.5 py-1.5 rounded-lg text-[11px] truncate border ${
-                          isDark
-                            ? 'bg-white/[0.03] border-white/[0.06] text-[#A1A1AA]'
-                            : 'bg-gray-100 border-black/[0.06] text-gray-600'
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                          draft.confidence === 'high'
+                            ? isDark
+                              ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
+                              : 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                            : isDark
+                            ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                            : 'bg-amber-50 border-amber-200 text-amber-700'
                         }`}
-                        title={draft.beforeStatus}
                       >
-                        {draft.beforeStatus}
+                        신뢰도: {draft.confidence === 'high' ? '높음' : '보통'}
                       </span>
-                      <span className="sm:col-span-1 flex justify-center text-[#5E6AD2]">
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </span>
+                    </div>
+
+                    {/* 직전 기록 비교 블록 (전체 문맥 표시) */}
+                    {draft.beforeSummary && (
+                      <div
+                        className={`px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
+                          isDark
+                            ? 'bg-white/[0.03] border-white/[0.07] text-[#A1A1AA]'
+                            : 'bg-white/80 border-black/[0.07] text-[#55555A]'
+                        }`}
+                      >
+                        <span className="font-bold text-[#5E6AD2] mr-1.5">직전 기록:</span>
+                        <span>{draft.beforeSummary}</span>
+                      </div>
+                    )}
+
+                    {/* 사건 소제목 (선택 편집) */}
+                    <div>
+                      <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                        사건 소제목 (선택 — 비워두면 본문 요약에서 자동 생성)
+                      </label>
                       <input
                         type="text"
-                        value={draft.statusAfter}
-                        onChange={e => updateDraftField(idx, 'statusAfter', e.target.value)}
-                        placeholder="변경 없음 (비워두면 유지)"
-                        className={`sm:col-span-5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border outline-none ${
-                          draft.statusAfter.trim()
-                            ? isDark
-                              ? 'bg-sky-500/10 border-sky-500/35 text-sky-200 focus:border-sky-400'
-                              : 'bg-sky-50 border-sky-300 text-sky-900 focus:border-sky-500'
-                            : isDark
-                            ? 'bg-black/20 border-white/[0.06] text-gray-400'
-                            : 'bg-white border-black/[0.08] text-gray-500'
+                        value={draft.eventTitle}
+                        onChange={e => updateDraftField(idx, 'eventTitle', e.target.value)}
+                        placeholder="예: 눈의 부상과 성광 마력 각성"
+                        className={`w-full px-3 py-2 rounded-lg text-xs font-semibold border outline-none ${
+                          isDark
+                            ? 'bg-black/30 border-white/[0.12] text-white focus:border-[#5E6AD2]'
+                            : 'bg-white border-black/[0.12] text-gray-900 focus:border-[#5E6AD2]'
                         }`}
                       />
                     </div>
 
-                    {/* 신분/칭호 변화 */}
-                    <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2">
-                      <span className="sm:col-span-2 inline-flex items-center gap-1 text-[11px] font-bold text-amber-400">
-                        <Award className="w-3 h-3 shrink-0" />
-                        <span>칭호/신분</span>
-                      </span>
-                      <span
-                        className={`sm:col-span-4 px-2.5 py-1.5 rounded-lg text-[11px] truncate border ${
+                    {/* 핵심 서사 변화 요약 문장 (메인 편집 영역) */}
+                    <div>
+                      <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-white' : 'text-[#121316]'}`}>
+                        회차 내 핵심 변화·행적 자연어 문장
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={draft.narrativeSummary}
+                        onChange={e => updateDraftField(idx, 'narrativeSummary', e.target.value)}
+                        placeholder="예: 숲속 공터에서 깨어나 손끝에 맴도는 검푸른 별빛의 성광 마력을 처음으로 자각했으며, 추적자들을 피해 동부 그림자 숲 입구로 거점을 옮김."
+                        className={`w-full px-3.5 py-2.5 rounded-lg text-[13px] font-medium leading-relaxed border outline-none resize-y ${
                           isDark
-                            ? 'bg-white/[0.03] border-white/[0.06] text-[#A1A1AA]'
-                            : 'bg-gray-100 border-black/[0.06] text-gray-600'
-                        }`}
-                        title={draft.beforeTitle}
-                      >
-                        {draft.beforeTitle}
-                      </span>
-                      <span className="sm:col-span-1 flex justify-center text-[#5E6AD2]">
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </span>
-                      <input
-                        type="text"
-                        value={draft.titleAfter}
-                        onChange={e => updateDraftField(idx, 'titleAfter', e.target.value)}
-                        placeholder="변경 없음 (비워두면 유지)"
-                        className={`sm:col-span-5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border outline-none ${
-                          draft.titleAfter.trim()
-                            ? isDark
-                              ? 'bg-amber-500/10 border-amber-500/35 text-amber-200 focus:border-amber-400'
-                              : 'bg-amber-50 border-amber-300 text-amber-900 focus:border-amber-500'
-                            : isDark
-                            ? 'bg-black/20 border-white/[0.06] text-gray-400'
-                            : 'bg-white border-black/[0.08] text-gray-500'
+                            ? 'bg-black/30 border-white/[0.12] text-white focus:border-[#5E6AD2]'
+                            : 'bg-white border-black/[0.12] text-gray-900 focus:border-[#5E6AD2]'
                         }`}
                       />
                     </div>
 
-                    {/* 체류 위치 변화 */}
-                    <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2">
-                      <span className="sm:col-span-2 inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
-                        <MapPin className="w-3 h-3 shrink-0" />
-                        <span>현재 위치</span>
-                      </span>
-                      <span
-                        className={`sm:col-span-4 px-2.5 py-1.5 rounded-lg text-[11px] truncate border ${
-                          isDark
-                            ? 'bg-white/[0.03] border-white/[0.06] text-[#A1A1AA]'
-                            : 'bg-gray-100 border-black/[0.06] text-gray-600'
+                    {/* 원문 발췌 근거 */}
+                    {draft.quoteSnippet && (
+                      <div
+                        className={`px-3 py-2 rounded-lg border-l-2 border-[#5E6AD2] text-[11px] flex items-start gap-2 ${
+                          isDark ? 'bg-black/30 text-[#A1A1AA]' : 'bg-white text-[#55555A]'
                         }`}
-                        title={draft.beforeLocation}
                       >
-                        {draft.beforeLocation}
-                      </span>
-                      <span className="sm:col-span-1 flex justify-center text-[#5E6AD2]">
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </span>
-                      <input
-                        type="text"
-                        value={draft.locationAfter}
-                        onChange={e => updateDraftField(idx, 'locationAfter', e.target.value)}
-                        placeholder="변경 없음 (비워두면 유지)"
-                        className={`sm:col-span-5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border outline-none ${
-                          draft.locationAfter.trim()
-                            ? isDark
-                              ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200 focus:border-emerald-400'
-                              : 'bg-emerald-50 border-emerald-300 text-emerald-900 focus:border-emerald-500'
-                            : isDark
-                            ? 'bg-black/20 border-white/[0.06] text-gray-400'
-                            : 'bg-white border-black/[0.08] text-gray-500'
-                        }`}
-                      />
-                    </div>
+                        <Quote className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0 mt-0.5" />
+                        <span className="italic leading-relaxed">"{draft.quoteSnippet}"</span>
+                      </div>
+                    )}
                   </div>
-
-                  {/* 원문 발췌 근거 */}
-                  {draft.quoteSnippet && (
-                    <div
-                      className={`px-3 py-2 rounded-lg border-l-2 border-[#5E6AD2] text-[11px] flex items-start gap-2 ${
-                        isDark ? 'bg-black/30 text-[#A1A1AA]' : 'bg-white text-[#55555A]'
-                      }`}
-                    >
-                      <Quote className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0 mt-0.5" />
-                      <span className="italic leading-relaxed">"{draft.quoteSnippet}"</span>
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </>
           )}
         </div>
@@ -444,7 +447,7 @@ export default function CharacterStatusExtractModal({
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-[#5E6AD2] hover:bg-[#4E5AC2] disabled:opacity-40 disabled:cursor-not-allowed text-white flex items-center gap-1.5 shadow-md shadow-[#5E6AD2]/20 transition-all"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>선택 항목 승인 반영 ({selectedCount}건)</span>
+                <span>선택 요약 승인 반영 ({selectedCount}건)</span>
               </button>
             )}
           </div>

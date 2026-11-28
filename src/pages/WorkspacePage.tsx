@@ -26,6 +26,7 @@ import type {
   ArchiveItem,
   CharacterHistoryLog,
   ProjectChronologyConfig,
+  IgnoredConsistencyRule,
 } from '../components/workspace/types';
 
 interface WorkspacePageProps {
@@ -86,6 +87,10 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     ageCountMode: 'standard',
   });
   const loadedHistoryProjectIdRef = useRef<string | null>(null);
+
+  // 8. 설정 오류·모순 경고 무시(예외) 규칙 공유 상태
+  const [ignoredConsistencyRules, setIgnoredConsistencyRules] = useState<IgnoredConsistencyRule[]>([]);
+  const loadedIgnoredRulesProjectIdRef = useRef<string | null>(null);
 
 
   // 프로젝트 목록 불러오기
@@ -816,9 +821,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             characterMeta: {
               aliases: ['유진'],
               birthYear: 914,
-              currentStatus: '성광 마력 각성',
-              currentTitle: '기사 지망생',
-              currentLocation: '그림자 숲 입구',
+              currentSummary:
+                '숲속에서 성광 마력을 각성한 뒤 주점에서 안내 의뢰를 수락하여 현재 그림자 숲 입구에 진입함.',
             },
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
@@ -1028,10 +1032,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           episodeTitleSnapshot: '제 1화: 깨어난 별빛',
           storyYear: 932,
           eventTitle: '고대 성광 마력 각성',
-          description: '숲속에서 깨어나며 손끝에 맴도는 검푸른 별빛의 성광 마력을 처음으로 자각함.',
-          statusAfter: '성광 마력 1각성',
-          titleAfter: '기사 지망생',
-          locationAfter: '숲속 공터',
+          description:
+            '숲속 공터에서 깨어나며 손끝에 맴도는 검푸른 별빛의 성광 마력을 처음으로 자각하고 몸을 추스름.',
           quoteSnippet: '소년은 자신의 손을 바라보았다. 검푸른 별빛의 마력이 은은하게 맴돌고 있었다.',
           source: 'manual',
           createdAt: nowIso,
@@ -1046,11 +1048,24 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           episodeTitleSnapshot: '제 2화: 위험한 의뢰',
           storyYear: 932,
           eventTitle: '그림자 숲 중심부 안내 의뢰 수락',
-          description: '주점에서 검은 망토의 사내로부터 양가죽 지도를 건네받고 그림자 숲 원정을 시작함.',
-          statusAfter: '성광 마력 각성',
-          titleAfter: '기사 지망생',
-          locationAfter: '그림자 숲 입구',
+          description:
+            '주점에서 검은 망토의 사내로부터 양가죽 지도를 건네받고 중심부 안내 의뢰를 수락하여 그림자 숲 입구로 원정을 시작함.',
           quoteSnippet: '주점 구석에서 조용히 술을 마시던 유진에게 검은 망토의 사내가 다가왔다.',
+          source: 'manual',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'hist-mock-3',
+          projectId: projId,
+          characterId: 'arch-mock-3',
+          episodeId: '33333333-3333-3333-3333-333333333333',
+          chapterOrder: 3,
+          episodeTitleSnapshot: '제 3화: 그림자 숲의 정체',
+          storyYear: 932,
+          eventTitle: '그림자 숲 외곽 안개 지대 진입',
+          description: '한 치 앞도 보이지 않는 짙은 안개와 기괴하게 비틀린 수목 사이로 유진 일행의 첫 원정 발걸음이 시작됨.',
+          quoteSnippet: '그림자 숲의 입구는 거대한 괴물의 아가리처럼 아가리를 벌리고 있었다.',
           source: 'manual',
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -1208,6 +1223,140 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
     return () => clearTimeout(timer);
   }, [characterHistoryLogs, selectedProject, user]);
+
+  // 설정 오류·모순 경고 무시(예외) 규칙 로드 (LocalStorage 우선 + 선택적 Supabase 동기화)
+  useEffect(() => {
+    if (!selectedProject) {
+      loadedIgnoredRulesProjectIdRef.current = null;
+      setIgnoredConsistencyRules([]);
+      return;
+    }
+
+    loadedIgnoredRulesProjectIdRef.current = null;
+    const ignoreKey = `novelflow_ignored_consistency_${selectedProject.id}`;
+    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+    let isCancelled = false;
+
+    const loadIgnoredRules = async () => {
+      if (isGuest) {
+        try {
+          const saved = localStorage.getItem(ignoreKey);
+          if (!isCancelled) {
+            setIgnoredConsistencyRules(saved ? (JSON.parse(saved) as IgnoredConsistencyRule[]) : []);
+            loadedIgnoredRulesProjectIdRef.current = selectedProject.id;
+          }
+        } catch {
+          if (!isCancelled) {
+            setIgnoredConsistencyRules([]);
+            loadedIgnoredRulesProjectIdRef.current = selectedProject.id;
+          }
+        }
+        return;
+      }
+
+      try {
+        const { data, error } = await supabase
+          .from('ignored_consistency_rules')
+          .select('*')
+          .eq('project_id', selectedProject.id)
+          .order('created_at', { ascending: true });
+
+        if (isCancelled) return;
+        if (error) throw error;
+
+        if (data && data.length > 0) {
+          const mapped: IgnoredConsistencyRule[] = data.map(d => ({
+            id: d.id,
+            projectId: d.project_id,
+            scope: d.scope === 'entity_rule_permanent' ? 'entity_rule_permanent' : 'episode_once',
+            episodeId: d.episode_id || null,
+            entityId: d.entity_id || null,
+            ruleType: d.rule_type,
+            fingerprint: d.fingerprint || undefined,
+            reasonTag: d.reason_tag || 'false_positive',
+            memo: d.memo || undefined,
+            createdAt: d.created_at,
+          }));
+          setIgnoredConsistencyRules(mapped);
+          localStorage.setItem(ignoreKey, JSON.stringify(mapped));
+        } else {
+          const saved = localStorage.getItem(ignoreKey);
+          setIgnoredConsistencyRules(saved ? (JSON.parse(saved) as IgnoredConsistencyRule[]) : []);
+        }
+      } catch {
+        if (isCancelled) return;
+        try {
+          const saved = localStorage.getItem(ignoreKey);
+          setIgnoredConsistencyRules(saved ? (JSON.parse(saved) as IgnoredConsistencyRule[]) : []);
+        } catch {
+          setIgnoredConsistencyRules([]);
+        }
+      } finally {
+        if (!isCancelled) {
+          loadedIgnoredRulesProjectIdRef.current = selectedProject.id;
+        }
+      }
+    };
+
+    loadIgnoredRules();
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedProject, user]);
+
+  // 설정 오류 무시 규칙 변경 시 로컬스토리지 즉시 백업 + 선택적 Supabase 동기화
+  useEffect(() => {
+    if (!selectedProject || loadedIgnoredRulesProjectIdRef.current !== selectedProject.id) return;
+
+    const ignoreKey = `novelflow_ignored_consistency_${selectedProject.id}`;
+    localStorage.setItem(ignoreKey, JSON.stringify(ignoredConsistencyRules));
+
+    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+    if (isGuest) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        if (ignoredConsistencyRules.length > 0) {
+          const upsertData = ignoredConsistencyRules.map(r => ({
+            id: ensureUUID(r.id),
+            project_id: selectedProject.id,
+            scope: r.scope,
+            episode_id: r.episodeId && /^[0-9a-f-]{36}$/i.test(r.episodeId) ? r.episodeId : null,
+            entity_id: r.entityId && /^[0-9a-f-]{36}$/i.test(r.entityId) ? r.entityId : null,
+            rule_type: r.ruleType,
+            fingerprint: r.fingerprint || null,
+            reason_tag: r.reasonTag,
+            memo: r.memo || '',
+            created_at: r.createdAt || new Date().toISOString(),
+          }));
+
+          const { error: upsertErr } = await supabase
+            .from('ignored_consistency_rules')
+            .upsert(upsertData);
+          if (upsertErr) throw upsertErr;
+
+          const validIds = upsertData.map(u => u.id);
+          const { data: dbRows } = await supabase
+            .from('ignored_consistency_rules')
+            .select('id')
+            .eq('project_id', selectedProject.id);
+
+          if (dbRows) {
+            const idsToDelete = dbRows.filter(row => !validIds.includes(row.id)).map(row => row.id);
+            if (idsToDelete.length > 0) {
+              await supabase.from('ignored_consistency_rules').delete().in('id', idsToDelete);
+            }
+          }
+        } else {
+          await supabase.from('ignored_consistency_rules').delete().eq('project_id', selectedProject.id);
+        }
+      } catch {
+        // 테이블 미적용 환경에서도 로컬스토리지 영속성 100% 유지
+      }
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [ignoredConsistencyRules, selectedProject, user]);
 
 
   // 프로젝트 생성
@@ -1368,6 +1517,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                   setCharacterHistoryLogs={setCharacterHistoryLogs}
                   chronologyConfig={chronologyConfig}
                   onChronologyConfigChange={handleChronologyConfigChange}
+                  ignoredConsistencyRules={ignoredConsistencyRules}
+                  setIgnoredConsistencyRules={setIgnoredConsistencyRules}
                 />
               </div>
             </div>
