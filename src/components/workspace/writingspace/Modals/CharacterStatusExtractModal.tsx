@@ -13,7 +13,6 @@ import {
   Shield,
   Zap,
   Package,
-  ShieldAlert,
 } from 'lucide-react';
 import type { ArchiveCategory, ArchiveItem, CharacterHistoryLog } from '../../types';
 import {
@@ -57,8 +56,6 @@ interface CharacterStatusExtractModalProps {
   cooldownSeconds: number;
   onForceReanalyze: () => void;
   onApproveSelected: (approvedDrafts: ApprovedCharacterChangeDraft[]) => void;
-  detectedConsistencyCount?: number;
-  onOpenConsistencyModal?: () => void;
 }
 
 const MODAL_CATEGORY_BADGE: Record<
@@ -124,8 +121,6 @@ export default function CharacterStatusExtractModal({
   cooldownSeconds,
   onForceReanalyze,
   onApproveSelected,
-  detectedConsistencyCount = 0,
-  onOpenConsistencyModal,
 }: CharacterStatusExtractModalProps) {
   const [drafts, setDrafts] = useState<EditableChangeDraft[]>([]);
 
@@ -228,31 +223,6 @@ export default function CharacterStatusExtractModal({
 
         {/* 본문 영역 */}
         <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-          {!isLoading && detectedConsistencyCount > 0 && onOpenConsistencyModal && (
-            <div
-              className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${
-                isDark
-                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
-                  : 'bg-amber-50 border-amber-200 text-amber-800'
-              }`}
-            >
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>
-                  원패스 통합 분석 중 설정 오류·모순 의심 항목{' '}
-                  <strong className="font-extrabold">{detectedConsistencyCount}건</strong>이 함께 감지되었습니다.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenConsistencyModal}
-                className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-black transition-colors shrink-0"
-              >
-                검증 리포트 보기
-              </button>
-            </div>
-          )}
-
           {isLoading ? (
             <div className="py-16 flex flex-col items-center justify-center text-center gap-3">
               <Loader2 className="w-8 h-8 text-[#5E6AD2] animate-spin" />

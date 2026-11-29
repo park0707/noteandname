@@ -2,19 +2,14 @@ import type {
   ArchiveCategory,
   ArchiveItem,
   CharacterHistoryLog,
-  ConsistencyIssue,
 } from '../components/workspace/types';
 import {
+  buildAnchorMergedManuscript,
   extractMatchTokens,
   formatHistoryLogNarrative,
   formatLegacyCharacterMetaSummary,
   isValidKoreanTokenBoundary,
 } from '../hooks/useCharacterEntityHighlights';
-import {
-  computeConsistencyContentHash,
-  parseRawAiConsistencyIssues,
-  saveTier2ConsistencyCache,
-} from './settingConsistencyService';
 import { executeMultiAiChain } from './multiAiService';
 
 // ============================================================================
@@ -42,7 +37,6 @@ export interface ExtractedCharacterChange {
 
 export interface CharacterExtractionResult {
   changes: ExtractedCharacterChange[];
-  consistencyIssues?: ConsistencyIssue[];
   providerName: string;
   isFromCache: boolean;
   contentHash: string;
@@ -52,15 +46,14 @@ export interface CharacterExtractionResult {
 interface CachedExtractionEntry {
   contentHash: string;
   changes: ExtractedCharacterChange[];
-  consistencyIssues?: ConsistencyIssue[];
   providerName: string;
   analyzedAt: string;
 }
 
 const COOLDOWN_MS = 15_000;
-const MAX_MANUSCRIPT_CHARS = 8_000;
 const MIN_PLAIN_TEXT_CHARS = 100;
-const MAX_PROMPT_ENTITIES = 40;
+const MAX_MATCHED_ENTITIES = 35;
+const MAX_UNMATCHED_FALLBACK_ENTITIES = 10;
 
 const lastNetworkCallAtByEpisode: { [episodeId: string]: number } = {};
 const inFlightByEpisode: { [episodeId: string]: boolean } = {};
@@ -90,6 +83,10 @@ const SYSTEM_INSTRUCTION = `당신은 한국 웹소설 설정·서사 변천 기
   (예시 2: "주점에서 검은 망토의 사내로부터 양가죽 지도를 건네받고 그림자 숲 중심부 안내 의뢰를 수락한 뒤, 채비를 마쳐 숲 입구에 진입함.")
 - 한 회차 안에서 동일 장면/사건 흐름에 속하는 복수의 변화는 \`narrativeSummary\` 한 곳에 빠짐없이 통합 서술하되, 시간대나 사건 성격이 완전히 분리된 별개의 중대 사건이 2건 이상 일어난 경우에는 세부 내용이 누락되지 않도록 독립된 항목으로 나누어 반환할 수 있습니다.
 - \`eventTitle\`은 요약 문장을 한눈에 식별할 수 있는 핵심 소제목(28자 이내)을 적으세요.
+
+[★ 복수 대상 · 복수 카테고리 전수 추출 원칙 (매우 중요)]
+- 한 회차 안에서 인물, 장비/아이템, 장소/세계, 기술/마법 등 **서로 다른 아카이브 항목 2개 이상**에 변화가 발생했다면(예: 주인공 인물의 부상·각성 + 특정 아이템의 획득·봉인해제·파손 등), 절대 대표 1건(주인공)만 추출하고 끝내지 마세요.
+- 변화가 일어난 **모든 등록 아카이브 항목**을 하나도 빠짐없이 각각 독립된 JSON 객체로 \`changes\` 배열에 전부 수록하세요.
 
 [추출 제외 기준 (절대 포함 금지)]
 - 단순 이름 언급, 아무런 서사적 진전이 없는 일상 잡담, 금방 지나가는 일시적 감정 묘사
@@ -159,11 +156,7 @@ export function validateExtractionPreconditions(
 function selectRelevantEntitiesForPrompt(
   entities: ArchiveItem[],
   plainText: string
-): ArchiveItem[] {
-  if (entities.length <= MAX_PROMPT_ENTITIES) {
-    return entities;
-  }
-
+): { promptEntities: ArchiveItem[]; matchedEntities: ArchiveItem[] } {
   const matched: ArchiveItem[] = [];
   const unmatched: ArchiveItem[] = [];
 
@@ -187,18 +180,24 @@ function selectRelevantEntitiesForPrompt(
     }
   });
 
-  if (matched.length >= MAX_PROMPT_ENTITIES) {
-    return matched.slice(0, MAX_PROMPT_ENTITIES);
+  // 본문에 실제로 등장한 엔티티가 있다면 해당 엔티티들에 AI 주의력을 집중시키고,
+  // 비등장 엔티티는 노이즈 최소화를 위해 소수만 보조 포함 (0건일 때만 폴백 최대 25개)
+  if (matched.length > 0) {
+    const cappedMatched = matched.slice(0, MAX_MATCHED_ENTITIES);
+    const extraAllowance = Math.min(
+      MAX_UNMATCHED_FALLBACK_ENTITIES,
+      Math.max(0, MAX_MATCHED_ENTITIES - cappedMatched.length)
+    );
+    return {
+      promptEntities: [...cappedMatched, ...unmatched.slice(0, extraAllowance)],
+      matchedEntities: cappedMatched,
+    };
   }
-  return [...matched, ...unmatched.slice(0, MAX_PROMPT_ENTITIES - matched.length)];
-}
 
-function buildCompactManuscriptWindow(plainText: string): string {
-  if (plainText.length <= MAX_MANUSCRIPT_CHARS) {
-    return plainText;
-  }
-  const half = Math.floor(MAX_MANUSCRIPT_CHARS / 2);
-  return `${plainText.slice(0, half)}\n\n...[중간 생략]...\n\n${plainText.slice(-half)}`;
+  return {
+    promptEntities: unmatched.slice(0, 25),
+    matchedEntities: [],
+  };
 }
 
 function deriveShortHeadline(summary: string): string {
@@ -280,7 +279,6 @@ export async function extractCharacterStatusChanges(params: {
   archiveItems: ArchiveItem[];
   characterHistoryLogs?: CharacterHistoryLog[];
   forceRefresh?: boolean;
-  includeConsistencyCheck?: boolean;
 }): Promise<CharacterExtractionResult> {
   const {
     episodeId,
@@ -290,7 +288,6 @@ export async function extractCharacterStatusChanges(params: {
     archiveItems,
     characterHistoryLogs = [],
     forceRefresh = false,
-    includeConsistencyCheck = true,
   } = params;
 
   const validation = validateExtractionPreconditions(rawHtmlContent, archiveItems);
@@ -299,7 +296,10 @@ export async function extractCharacterStatusChanges(params: {
   }
 
   const { plainText, entities } = validation;
-  const targetEntities = selectRelevantEntitiesForPrompt(entities, plainText);
+  const { promptEntities: targetEntities, matchedEntities } = selectRelevantEntitiesForPrompt(
+    entities,
+    plainText
+  );
 
   const baselineByEntityId: {
     [id: string]: {
@@ -329,13 +329,13 @@ export async function extractCharacterStatusChanges(params: {
       const priorSig = lastPrior
         ? `${lastPrior.chapterOrder}:${formatHistoryLogNarrative(lastPrior)}`
         : '';
-      return `${e.id}:${e.category}:${e.name}:${(m?.aliases || []).join(',')}:${m?.lifecycleState || 'active'}:${e.summary || ''}:${priorSig}`;
+      return `${e.id}:${e.category}:${e.name}:${(m?.aliases || []).join(',')}:${e.summary || ''}:${priorSig}`;
     })
     .sort()
     .join('|');
 
   const contentHash = computeDjb2Hash(
-    `v3_natural_narrative_${includeConsistencyCheck ? 'cons1' : 'cons0'}::${plainText}::${entitySignature}`
+    `v5_pure_narrative::${plainText}::${entitySignature}`
   );
   const cacheKey = `novelflow_char_extract_cache_${episodeId}`;
 
@@ -348,7 +348,6 @@ export async function extractCharacterStatusChanges(params: {
         if (parsedCache.contentHash === contentHash && Array.isArray(parsedCache.changes)) {
           return {
             changes: parsedCache.changes,
-            consistencyIssues: parsedCache.consistencyIssues || [],
             providerName: parsedCache.providerName,
             isFromCache: true,
             contentHash,
@@ -395,43 +394,14 @@ export async function extractCharacterStatusChanges(params: {
         name: e.name,
         aliases,
         beforeSummary: baseline.beforeSummary,
-        ...(e.characterMeta?.lifecycleState && e.characterMeta.lifecycleState !== 'active'
-          ? { lifecycleState: e.characterMeta.lifecycleState }
-          : {}),
         ...(recentPriorLogs.length > 0 ? { recentHistory: recentPriorLogs } : {}),
       };
     });
 
-    const manuscriptSlice = buildCompactManuscriptWindow(plainText);
-
-    const consistencySchemaAppendix = includeConsistencyCheck
-      ? `,\n  "issues": [
-    {
-      "entityId": "충돌한 entityId 그대로 입력 (모순이 없으면 빈 배열 [])",
-      "entityName": "항목 이름",
-      "ruleType": "physical_injury_conflict | spatial_location_conflict | power_skill_conflict | world_lore_item_conflict | social_identity_conflict 중 택1",
-      "severity": "critical | warning 중 택1",
-      "conflictTitle": "35자 이내 설정 오류 요약 제목",
-      "description": "직전 설정(beforeSummary 및 recentHistory)과 현재 묘사가 논리적으로 모순되는 이유(회상·꿈·정상 회복 서술은 제외)",
-      "priorBaselineText": "근거가 된 직전 설정 구절",
-      "evidenceQuote": "원고 내 실제 충돌 문장 1줄 그대로 발췌",
-      "suggestedResolution": "해결 제안 또는 설정 변경 요약 초안",
-      "confidence": "high"
-    },
-    {
-      "entityId": "또 다른 충돌이 발견될 경우 (복수 개의 설정 모순 발견 시 빠짐없이 객체로 모두 수록)",
-      "entityName": "두 번째 충돌 항목 이름",
-      "ruleType": "power_skill_conflict",
-      "severity": "warning",
-      "conflictTitle": "두 번째 모순 핵심 요약",
-      "description": "두 번째 모순 설명",
-      "priorBaselineText": "근거 설정",
-      "evidenceQuote": "원고 내 두 번째 충돌 문장 1줄",
-      "suggestedResolution": "해결 제안",
-      "confidence": "high"
-    }
-  ]`
-      : '';
+    const manuscriptSlice = buildAnchorMergedManuscript(
+      plainText,
+      matchedEntities.length > 0 ? matchedEntities : targetEntities
+    );
 
     const userPrompt = `[분석 대상 회차]
 제 ${chapterOrder}화 (${episodeTitle || '제목 없음'})
@@ -442,27 +412,29 @@ ${JSON.stringify(compactEntities, null, 2)}
 [원고 본문]
 ${manuscriptSlice}
 
-위 원고에서 등록된 아카이브 항목(인물·장소·장비/아이템·기술/마법·기타)에 발생한 의미 있는 핵심 사건·상태·서사 변화${
-      includeConsistencyCheck ? '와 명백한 설정 오류(설붕) 모순 여부' : ''
-    }를 아래 JSON 형식으로 반환하세요.
+위 원고에서 등록된 아카이브 항목(인물·장소·장비/아이템·기술/마법·기타)에 발생한 의미 있는 핵심 사건·상태·서사 변화를 아래 JSON 형식으로 반환하세요.
 ★ 자연어 서사 요약 핵심 원칙: 정형화된 키워드 나열이나 지나친 단문 축약을 피하고, 이번 회차에서 대상이 겪은 상태 변화·위치 이동·핵심 사건과 맥락이 하나도 빠지지 않도록 완결된 자연어 핵심 문장(50~200자 내외, 1~2문장)으로 narrativeSummary에 서술하세요.
-${
-  includeConsistencyCheck
-    ? '★ 설정 모순 전수 검출 원칙: 원고 내에 2개 이상의 서로 다른 설정 충돌(동일 인물의 서로 다른 사건 오류 포함)이 존재하는 경우, 절대 1개만 쓰고 끝내지 말고 검출된 모든 모순을 issues 배열에 각각 객체로 빠짐없이 모두 포함하세요.'
-    : ''
-}
+★ 복수 대상 전수 추출 원칙: 한 회차 내에 인물 변화와 아이템·장소·스킬 변화가 함께 등장하면 절대 1건만 추출하지 말고 변화가 발생한 모든 항목을 changes 배열에 각각 빠짐없이 포함하세요.
 
 {
   "changes": [
     {
-      "entityId": "등록된 entityId 그대로 입력",
-      "entityName": "아카이브 항목 이름",
+      "entityId": "변화가 발생한 첫 번째 entityId 그대로 입력",
+      "entityName": "첫 번째 아카이브 항목 이름 (예: 유진)",
       "eventTitle": "28자 이내 간결한 사건 소제목 (예: 눈의 부상과 성광 마력 각성)",
       "narrativeSummary": "이번 회차에서 발생한 상태 변화·위치 이동·핵심 행적과 맥락이 빠짐없이 담긴 자연스러운 1~2문장(50~200자)",
       "quoteSnippet": "원고 내 실제 근거 문장 1줄 그대로 발췌",
       "confidence": "high"
+    },
+    {
+      "entityId": "변화가 발생한 두 번째 entityId (아이템·장소·타인 등 복수 변화 시 빠짐없이 추가)",
+      "entityName": "두 번째 아카이브 항목 이름 (예: 별빛의 검)",
+      "eventTitle": "두 번째 사건 소제목 (예: 제1봉인 해제 및 각성)",
+      "narrativeSummary": "해당 아이템·장소·인물에 발생한 변화를 빠짐없이 담은 자연스러운 1~2문장(50~200자)",
+      "quoteSnippet": "원고 내 두 번째 근거 문장 1줄 그대로 발췌",
+      "confidence": "high"
     }
-  ]${consistencySchemaAppendix}
+  ]
 }`;
 
     const entityLookupById: { [id: string]: ArchiveItem } = {};
@@ -470,26 +442,15 @@ ${
       entityLookupById[e.id] = e;
     });
 
-    const parseExtractionJson = (
-      rawText: string
-    ): { changes: ExtractedCharacterChange[]; issues: ConsistencyIssue[] } => {
+    const parseExtractionJson = (rawText: string): ExtractedCharacterChange[] => {
       const cleaned = rawText
         .replace(/^```(?:json)?\s*/i, '')
         .replace(/\s*```$/i, '')
         .trim();
 
-      const parsed = JSON.parse(cleaned) as { changes?: unknown[]; issues?: unknown[] };
-      const parsedIssues = includeConsistencyCheck
-        ? parseRawAiConsistencyIssues(
-            parsed?.issues || [],
-            episodeId,
-            chapterOrder,
-            targetEntities
-          )
-        : [];
-
+      const parsed = JSON.parse(cleaned) as { changes?: unknown[] };
       if (!parsed || !Array.isArray(parsed.changes)) {
-        return { changes: [], issues: parsedIssues };
+        return [];
       }
 
       const results: ExtractedCharacterChange[] = [];
@@ -565,24 +526,20 @@ ${
         });
       });
 
-      return { changes: results, issues: parsedIssues };
+      return results;
     };
 
-    const effectiveSystemInstruction = includeConsistencyCheck
-      ? `${SYSTEM_INSTRUCTION}\n\n[원패스 동시 설정 오류(설붕) 검증 추가 지시]\n- \`issues\` 배열에는 직전 설정(beforeSummary 및 recentHistory)과 현재 원고 묘사가 명백히 모순되는 경우(치유 서술 없는 중상자 액션, 이동 서술 없는 원거리 순간이동, 미습득 고위 스킬 남발, 파괴·분실 아이템 사용 등)만 담으세요.\n- 회상, 꿈, 환영, 정상적인 회복/이동 서술이 있는 경우는 모순이 아니므로 제외하고, 충돌이 없으면 \`"issues": []\` 를 반환하세요.`
-      : SYSTEM_INSTRUCTION;
-
     lastNetworkCallAtByEpisode[episodeId] = Date.now();
-    const aiRes = await executeMultiAiChain<{
-      changes: ExtractedCharacterChange[];
-      issues: ConsistencyIssue[];
-    }>(userPrompt, effectiveSystemInstruction, parseExtractionJson);
+    const aiRes = await executeMultiAiChain<ExtractedCharacterChange[]>(
+      userPrompt,
+      SYSTEM_INSTRUCTION,
+      parseExtractionJson
+    );
 
     const analyzedAt = new Date().toISOString();
     const cachePayload: CachedExtractionEntry = {
       contentHash,
-      changes: aiRes.data.changes,
-      consistencyIssues: aiRes.data.issues,
+      changes: aiRes.data,
       providerName: aiRes.providerName,
       analyzedAt,
     };
@@ -593,42 +550,8 @@ ${
       // 로컬스토리지 용량 한도 초과 시 무시
     }
 
-    // 원패스 통합 실행 시 단독 설정 오류 검사 캐시(novelflow_consistency_cache)도 동시에 워밍하여 중복 과금 원천 차단
-    if (includeConsistencyCheck) {
-      const activeForCons = archiveItems
-        .filter(item =>
-          extractMatchTokens(item).some(token => {
-            if (!token) return false;
-            let from = 0;
-            while (from < plainText.length) {
-              const idx = plainText.indexOf(token, from);
-              if (idx === -1) return false;
-              if (isValidKoreanTokenBoundary(plainText, idx, idx + token.length)) return true;
-              from = idx + 1;
-            }
-            return false;
-          })
-        )
-        .slice(0, 25);
-
-      const consHash = computeConsistencyContentHash(
-        plainText,
-        activeForCons,
-        characterHistoryLogs,
-        chapterOrder
-      );
-      saveTier2ConsistencyCache(
-        episodeId,
-        consHash,
-        aiRes.data.issues,
-        aiRes.providerName,
-        analyzedAt
-      );
-    }
-
     return {
-      changes: aiRes.data.changes,
-      consistencyIssues: aiRes.data.issues,
+      changes: aiRes.data,
       providerName: aiRes.providerName,
       isFromCache: false,
       contentHash,

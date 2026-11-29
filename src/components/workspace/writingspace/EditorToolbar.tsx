@@ -27,7 +27,6 @@ import {
   UserCheck,
   Sparkles,
   Loader2,
-  ShieldAlert,
 } from 'lucide-react';
 import type { Foreshadowing, Episode } from '../types';
 import { getOrderedDocumentList } from '../utils';
@@ -98,10 +97,6 @@ interface EditorToolbarProps {
   setCharacterTooltipEnabled?: (enabled: boolean) => void;
   onTriggerCharacterExtract?: () => void;
   isExtractingCharacters?: boolean;
-  onTriggerConsistencyCheck?: () => void;
-  isCheckingConsistency?: boolean;
-  consistencyWarningCount?: number;
-  hasCriticalConsistencyWarning?: boolean;
 }
 
 export default function EditorToolbar(props: EditorToolbarProps) {
@@ -122,10 +117,6 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     setCharacterTooltipEnabled,
     onTriggerCharacterExtract,
     isExtractingCharacters = false,
-    onTriggerConsistencyCheck,
-    isCheckingConsistency = false,
-    consistencyWarningCount = 0,
-    hasCriticalConsistencyWarning = false,
     currentFontFamily,
     currentFontSize,
     recentFontIds,
@@ -1035,47 +1026,6 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     <Sparkles className="w-3.5 h-3.5" />
                   )}
                   <span className="text-[10px] font-semibold">설정 변화 감지</span>
-                </button>
-              )}
-
-              {/* 설정 오류·모순(설붕) 2계층 하이브리드 검증 버튼 */}
-              {onTriggerConsistencyCheck && (
-                <button
-                  type="button"
-                  disabled={isCheckingConsistency}
-                  onClick={onTriggerConsistencyCheck}
-                  title="현재 회차 원고와 이전 아카이브 연대기 간의 설정 오류·모순(설붕)을 검사합니다 (로컬 규칙 0원 + 온디맨드 AI 검증)"
-                  className={`px-2 py-1 rounded shrink-0 flex items-center gap-1.5 transition-colors border disabled:opacity-50 ${
-                    consistencyWarningCount > 0
-                      ? hasCriticalConsistencyWarning
-                        ? isDark
-                          ? 'border-rose-500/35 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
-                          : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                        : isDark
-                        ? 'border-amber-500/35 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                        : 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
-                      : isDark
-                      ? 'border-amber-500/25 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
-                      : 'border-amber-500/25 bg-amber-50 text-amber-700 hover:bg-amber-100'
-                  }`}
-                >
-                  {isCheckingConsistency ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                  )}
-                  <span className="text-[10px] font-semibold">설정 오류 검사</span>
-                  {consistencyWarningCount > 0 && (
-                    <span
-                      className={`px-1.5 py-0.2 rounded-full text-[9px] font-extrabold ${
-                        hasCriticalConsistencyWarning
-                          ? 'bg-rose-500 text-white'
-                          : 'bg-amber-400 text-black'
-                      }`}
-                    >
-                      {consistencyWarningCount}
-                    </span>
-                  )}
                 </button>
               )}
             </div>

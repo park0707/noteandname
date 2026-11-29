@@ -1,7 +1,7 @@
 # 웹소설 설정 오류·모순 감지(Setting Consistency Checker) 시스템 세부 기획 및 기술 명세서
 *(Low-Cost, High-Precision Continuity & Setting Contradiction Detection System — End-to-End PRD & Technical Specification)*
 
-- **문서 버전**: v1.0.0
+- **문서 버전**: v1.1.0 (Deprecated / Removed — 2026-11-29: 경량 모델 추론 한계로 인해 기능 전면 제거 및 설정 변화 감지 단일 파이프라인으로 통합 정리됨)
 - **작성일**: 2026-11-27
 - **적용 대상**: 노벨플로우(Novelflow) 웹/데스크톱 워크스페이스 (`WritingSpace`, `MainEditorCanvas`, `EditorToolbar`, `ArchiveManager`, `characterHistoryAiService`, `multiAiService`)
 - **연관 선행 명세**: `Documents/specs/character_dynamic_history_spec.md` (v1.1.0 — 전 카테고리 동적 히스토리 & 서사 요약 아키텍처)
@@ -582,3 +582,10 @@ export interface UnifiedExtractAndConsistencyResponse {
 - [ ] **과거 회차 스포일러·역오탐 차단**: 제 30화에서 사망한 인물이 제 5화 본문에서 대사를 칠 때(정상 과거 시점) 경고가 발생하지 않는가? (`logsBefore` 필터 엄수)
 - [ ] **오탐 무시 즉시성**: `[의도된 연출 · 무시]` 클릭 시 추가 AI API 호출 없이 즉시 목록과 상단 배지 카운트에서 차감되는가?
 - [ ] **아이콘 단일화**: 모든 신규 배지·버튼·모달에 유니코드 이모지가 0건이며 `lucide-react` 아이콘만 사용되었는가?
+
+---
+
+## 7. v1.1.0 `flash-lite` 경량 모델 최적화 반영 내역 (2026-11-28)
+
+- **원고 윈도우 확장 및 앵커 병합**: 기존 6,000자 제한(`sliceManuscriptForConsistency`)을 폐지하고 공통 `buildAnchorMergedManuscript`(10,000자 이하 전문 전달 + 초과 시 엔티티 앵커 ±400자 병합)로 교체하여 장편 회차 중반부 모순 누락을 해결함.
+- **단일 목적 병렬 검증 전환**: `[설정 변화 감지]` 실행 시 원패스 동시 추출로 인한 부실 결과 캐시 오염을 차단하기 위해, `WritingSpace.tsx`에서 변화 추출과 `runTier2ConsistencyCheck`를 `Promise.allSettled`로 병렬 분리 실행하고 캐시 버전을 `v3_anchor_cons::`로 갱신함.

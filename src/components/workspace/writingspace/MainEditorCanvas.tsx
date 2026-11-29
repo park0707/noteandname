@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
-import { Calendar, Edit3, Check, AlertTriangle, ShieldAlert } from 'lucide-react';
+import { Calendar, Edit3, Check } from 'lucide-react';
 import type { Episode } from '../types';
 
 interface MainEditorCanvasProps {
@@ -20,9 +20,6 @@ interface MainEditorCanvasProps {
   calendarEraName?: string;
   onUpdateCalendarEraName?: (eraName: string) => void;
   onUpdateEpisodeChronology?: (storyYear: number | null, storyTimeLabel: string) => void;
-  consistencyWarningCount?: number;
-  hasCriticalConsistencyWarning?: boolean;
-  onOpenConsistencyReport?: () => void;
 }
 
 export default function MainEditorCanvas(props: MainEditorCanvasProps) {
@@ -42,9 +39,6 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
     calendarEraName,
     onUpdateCalendarEraName,
     onUpdateEpisodeChronology,
-    consistencyWarningCount = 0,
-    hasCriticalConsistencyWarning = false,
-    onOpenConsistencyReport,
   } = props;
 
   const [isEditingEraName, setIsEditingEraName] = useState(false);
@@ -244,33 +238,6 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
                     : 'bg-white/[0.03] border-white/[0.08] text-gray-200 focus:border-[#5E6AD2]'
                 }`}
               />
-
-              {consistencyWarningCount > 0 && onOpenConsistencyReport && (
-                <button
-                  type="button"
-                  onClick={e => {
-                    e.stopPropagation();
-                    onOpenConsistencyReport();
-                  }}
-                  title="감지된 설정 오류·모순 검증 리포트 열기"
-                  className={`ml-auto inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                    hasCriticalConsistencyWarning
-                      ? editorTheme === 'light'
-                        ? 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100'
-                        : 'bg-rose-500/15 border-rose-500/35 text-rose-300 hover:bg-rose-500/25'
-                      : editorTheme === 'light'
-                      ? 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
-                      : 'bg-amber-500/15 border-amber-500/35 text-amber-300 hover:bg-amber-500/25'
-                  }`}
-                >
-                  {hasCriticalConsistencyWarning ? (
-                    <ShieldAlert className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="w-3 h-3 shrink-0" />
-                  )}
-                  <span>설정 주의 {consistencyWarningCount}건</span>
-                </button>
-              )}
             </div>
           )}
         </div>
@@ -325,12 +292,6 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               text-decoration-style: dotted;
               text-decoration-color: rgba(94, 106, 210, 0.65);
               text-underline-offset: 3px;
-            }
-            ::highlight(novelflow-consistency-warn) {
-              text-decoration-line: underline;
-              text-decoration-style: wavy;
-              text-decoration-color: rgba(245, 158, 11, 0.9);
-              background-color: rgba(245, 158, 11, 0.14);
             }
           `}</style>
           <div

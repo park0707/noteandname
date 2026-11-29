@@ -1,7 +1,7 @@
 # 캐릭터 동적 히스토리 & 에디터 인라인 툴팁 시스템 세부 구현 명세서
 *(Character Dynamic History & Editor Inline Tooltip System — End-to-End PRD & Technical Specification)*
 
-- **문서 버전**: v1.2.0 (3단 보조 키워드 전면 폐지 · 무손실 자연어 서사 요약 단일 체제 개편)
+- **문서 버전**: v1.4.0 (설정 오류 감지 기능 분리·제거 및 순수 자연어 설정 변화 감지 단일 파이프라인 확립)
 - **작성일**: 2026-11-27
 - **적용 대상**: 노벨플로우(Novelflow) 웹/데스크톱 워크스페이스 (`ArchiveManager`, `CharacterTimelineView`, `WritingSpace`, `MainEditorCanvas`, `EditorToolbar`, `multiAiService`)
 - **핵심 목표**: 웹소설 장기 연재 시 빈번히 발생하는 **아카이브 설정 붕괴(인물 나이 계산 착오, 인물·장소·스킬·아이템의 회차별 핵심 서사 변화 누락, 장기 미등장 고유명사 망각)** 를 입력 피로도와 AI 비용 부담 없이 원천 차단하는 실전형 창작 보조 파이프라인 구축.
@@ -594,3 +594,14 @@ export interface CharacterStatusExtractionResponse {
 3. **승인 모달·연대기·호버 카드 가독성 최적화**
    - `CharacterStatusExtractModal.tsx`: 모달 폭(`max-w-3xl`) 및 요약 편집창(`rows={4}`) 확대, 잘림 없는 전체 `직전 기록` 비교 블록 및 소제목 선택 편집 제공.
    - `CharacterTimelineView.tsx` & `CharacterInlineHoverCard.tsx`: 보조 키워드 배지를 걷어내고 회차·연도 헤더와 자연어 서사 문장(`whitespace-pre-line leading-relaxed`) 단일 레이아웃으로 시인성 극대화.
+
+---
+
+## 9. v1.3.0 `flash-lite` 경량 모델 최적화 · 전수 무누락 감지 아키텍처 개편 내역 (2026-11-28)
+
+1. **10,000자 무손실 전문 전달 + 초과 시 엔티티 앵커 문맥 병합(`buildAnchorMergedManuscript`)**
+   - `useCharacterEntityHighlights.ts`에 공통 유틸리티 `buildAnchorMergedManuscript`를 신설하여 10,000자 이하 원고는 자르지 않고 전문 그대로 전달하고, 10,000자 초과 장편 회차에서만 등록 엔티티 등장 위치 앞뒤 ±400자 윈도우를 생성·병합(간격 250자 이내)해 중반부 누락과 주어 생략·인과관계 단절을 원천 방어함.
+2. **단일 태스크 병렬 분리 (`Promise.allSettled`) 및 캐시 오염 차단**
+   - `WritingSpace.tsx`의 `[설정 변화 감지]` 실행 시 경량 모델의 인지 과부하를 막기 위해 `extractCharacterStatusChanges(..., includeConsistencyCheck: false)`와 `runTier2ConsistencyCheck(...)`를 단일 목적 프롬프트로 분리해 `Promise.allSettled` 병렬 호출로 전환함.
+3. **복수 카테고리(인물·아이템·장소 등) 전수 추출 프롬프트 강화**
+   - `characterHistoryAiService.ts`에서 본문 등장 엔티티에 주의력을 집중(`selectRelevantEntitiesForPrompt`)하고, JSON 스키마 예시에 인물 1건 + 장비/아이템 1건의 복수 카테고리 예시를 배치하여 대표 1건 편향을 해소함 (`v4_anchor_single_` / `v3_anchor_cons::` 캐시 버전 갱신).

@@ -200,9 +200,6 @@ export default function ArchiveManager({
   const [editBirthYear, setEditBirthYear] = useState<string>('');
   const [editInitialAge, setEditInitialAge] = useState<string>('');
   const [editCurrentSummary, setEditCurrentSummary] = useState<string>('');
-  const [editLifecycleState, setEditLifecycleState] = useState<
-    'active' | 'deceased_destroyed' | 'missing_sealed'
-  >('active');
 
   // 캐릭터별 연대기 로그 개수 룩업
   const characterLogCountLookup = useMemo(() => {
@@ -305,7 +302,6 @@ export default function ArchiveManager({
     setEditBirthYear(meta?.birthYear != null ? String(meta.birthYear) : '');
     setEditInitialAge(meta?.initialAge != null ? String(meta.initialAge) : '');
     setEditCurrentSummary(formatLegacyCharacterMetaSummary(meta));
-    setEditLifecycleState(meta?.lifecycleState || 'active');
   };
 
   // 외부(에디터 호버 툴팁 등)에서 특정 캐릭터 연대기로 바로 점프 요청 시 처리
@@ -335,7 +331,6 @@ export default function ArchiveManager({
     setEditBirthYear('');
     setEditInitialAge('');
     setEditCurrentSummary('');
-    setEditLifecycleState('active');
   };
 
   // 상세 뷰 닫기 (뒤로가기 화살표 버튼)
@@ -363,7 +358,6 @@ export default function ArchiveManager({
           }
         : {}),
       currentSummary: editCurrentSummary.trim() || undefined,
-      lifecycleState: editLifecycleState !== 'active' ? editLifecycleState : undefined,
     };
   };
 
@@ -890,77 +884,47 @@ export default function ArchiveManager({
               />
             </div>
 
-            {/* 출생 연도 / 기준 시작 나이 (캐릭터 전용) + 생존·보존 구분 (전 카테고리 설붕 감시용) */}
-            <div
-              className={`grid grid-cols-1 gap-3 ${
-                editCategory === 'character' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
-              }`}
-            >
-              {editCategory === 'character' && (
-                <>
-                  <div>
-                    <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                      <Calendar className="w-3 h-3 text-[#5E6AD2]" />
-                      <span>출생 연도 (숫자, 작중 연도 연동용)</span>
-                    </label>
-                    <input
-                      type="number"
-                      value={editBirthYear}
-                      onChange={e => setEditBirthYear(e.target.value)}
-                      placeholder="예: 914"
-                      className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
-                        isDark
-                          ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
-                          : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
-                      }`}
-                    />
-                  </div>
+            {/* 캐릭터 전용: 출생 연도 / 기준 시작 나이 */}
+            {editCategory === 'character' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                    <Calendar className="w-3 h-3 text-[#5E6AD2]" />
+                    <span>출생 연도 (숫자, 작중 연도 연동용)</span>
+                  </label>
+                  <input
+                    type="number"
+                    value={editBirthYear}
+                    onChange={e => setEditBirthYear(e.target.value)}
+                    placeholder="예: 914"
+                    className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
+                    }`}
+                  />
+                </div>
 
-                  <div>
-                    <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                      <User className="w-3 h-3 text-[#5E6AD2]" />
-                      <span>기준 시작 나이 (연도 미사용 시)</span>
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={editInitialAge}
-                      onChange={e => setEditInitialAge(e.target.value)}
-                      placeholder="예: 18"
-                      className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
-                        isDark
-                          ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
-                          : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
-                      }`}
-                    />
-                  </div>
-                </>
-              )}
-
-              <div>
-                <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                  <AlertTriangle className="w-3 h-3 text-rose-400" />
-                  <span>생존·보존 구분 (설붕 감시)</span>
-                </label>
-                <select
-                  value={editLifecycleState}
-                  onChange={e =>
-                    setEditLifecycleState(
-                      e.target.value as 'active' | 'deceased_destroyed' | 'missing_sealed'
-                    )
-                  }
-                  className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
-                    isDark
-                      ? 'bg-[#18191E] border-white/[0.08] text-white focus:border-[#5E6AD2]'
-                      : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
-                  }`}
-                >
-                  <option value="active">활동 / 정상 유지</option>
-                  <option value="deceased_destroyed">사망 / 소멸 / 완파됨</option>
-                  <option value="missing_sealed">실종 / 봉인 / 분실됨</option>
-                </select>
+                <div>
+                  <label className={`flex items-center gap-1 text-[11px] font-bold mb-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                    <User className="w-3 h-3 text-[#5E6AD2]" />
+                    <span>기준 시작 나이 (연도 미사용 시)</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editInitialAge}
+                    onChange={e => setEditInitialAge(e.target.value)}
+                    placeholder="예: 18"
+                    className={`w-full px-3 py-2 rounded-xl text-xs border outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/[0.08] text-white focus:border-[#5E6AD2]'
+                        : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]'
+                    }`}
+                  />
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* 태그 설정 구역 (선택된 태그 + 직접 입력 + 기존 태그 빠른 선택) */}

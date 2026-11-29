@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { FileText } from 'lucide-react';
 import type {
@@ -10,9 +10,6 @@ import type {
   ArchiveItem,
   CharacterHistoryLog,
   ProjectChronologyConfig,
-  IgnoredConsistencyRule,
-  ConsistencyIssue,
-  IgnoreReasonTag,
 } from './types';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -26,7 +23,6 @@ import {
   extractMatchTokens,
   isValidKoreanTokenBoundary,
 } from '../../hooks/useCharacterEntityHighlights';
-import { useConsistencyHighlights } from '../../hooks/useConsistencyHighlights';
 
 // Import modular subcomponents
 import EpisodeSidebar from './writingspace/EpisodeSidebar';
@@ -37,7 +33,6 @@ import MainEditorCanvas from './writingspace/MainEditorCanvas';
 import CharacterInlineHoverCard from './writingspace/CharacterInlineHoverCard';
 import CharacterStatusExtractModal from './writingspace/Modals/CharacterStatusExtractModal';
 import type { ApprovedCharacterChangeDraft } from './writingspace/Modals/CharacterStatusExtractModal';
-import SettingConsistencyModal from './writingspace/Modals/SettingConsistencyModal';
 import TrashModal from './writingspace/Modals/TrashModal';
 import SnapshotHistoryModal from './writingspace/Modals/SnapshotHistoryModal';
 import SnapshotInputModal from './writingspace/Modals/SnapshotInputModal';
@@ -48,19 +43,6 @@ import {
   getRemainingExtractCooldownSec,
 } from '../../services/characterHistoryAiService';
 import type { CharacterExtractionResult } from '../../services/characterHistoryAiService';
-import {
-  runTier2ConsistencyCheck,
-  loadCachedTier2ConsistencyIssues,
-  computeConsistencyContentHash,
-  saveTier2ConsistencyCache,
-  getRemainingConsistencyCooldownSec,
-} from '../../services/settingConsistencyService';
-import type { Tier2ConsistencyCheckResult } from '../../services/settingConsistencyService';
-import {
-  runLocalConsistencyValidation,
-  filterIgnoredConsistencyIssues,
-  stripHtmlForValidation,
-} from '../../utils/localConsistencyValidator';
 
 // Import shared editor utilities
 import { formatSnapshotTimestamp } from './writingspace/editorUtils';
@@ -86,8 +68,6 @@ interface WritingSpaceProps {
   setCharacterHistoryLogs?: Dispatch<SetStateAction<CharacterHistoryLog[]>>;
   chronologyConfig?: ProjectChronologyConfig;
   onChronologyConfigChange?: (config: ProjectChronologyConfig) => void;
-  ignoredConsistencyRules?: IgnoredConsistencyRule[];
-  setIgnoredConsistencyRules?: Dispatch<SetStateAction<IgnoredConsistencyRule[]>>;
   onOpenCharacterTimeline?: (characterId: string) => void;
 }
 
@@ -109,8 +89,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setCharacterHistoryLogs,
     chronologyConfig,
     onChronologyConfigChange,
-    ignoredConsistencyRules = [],
-    setIgnoredConsistencyRules,
     onOpenCharacterTimeline,
   } = props;
 
@@ -287,38 +265,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const [extractionResult, setExtractionResult] = useState<CharacterExtractionResult | null>(null);
   const [extractCooldownSec, setExtractCooldownSec] = useState(0);
 
-  // 설정 오류·모순 감지(Setting Consistency Checker) 상태
-  const [showConsistencyModal, setShowConsistencyModal] = useState(false);
-  const [rawTier1Issues, setRawTier1Issues] = useState<ConsistencyIssue[]>([]);
-  const [tier2ConsistencyResult, setTier2ConsistencyResult] =
-    useState<Tier2ConsistencyCheckResult | null>(null);
-  const [isCheckingConsistency, setIsCheckingConsistency] = useState(false);
-  const [consistencyErrorMessage, setConsistencyErrorMessage] = useState<string | null>(null);
-  const [consistencyCooldownSec, setConsistencyCooldownSec] = useState(0);
-  const [fallbackIgnoredRules, setFallbackIgnoredRules] = useState<IgnoredConsistencyRule[]>([]);
-  const [compositionEndTick, setCompositionEndTick] = useState(0);
-  const isConsistencyComposingRef = useRef<boolean>(false);
-  const locateQuoteTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (locateQuoteTimerRef.current !== null) {
-        window.clearTimeout(locateQuoteTimerRef.current);
-      }
-    };
-  }, []);
-
-  const effectiveIgnoredRules = setIgnoredConsistencyRules
-    ? ignoredConsistencyRules
-    : fallbackIgnoredRules;
-  const updateIgnoredRules = setIgnoredConsistencyRules || setFallbackIgnoredRules;
-
-  const { highlightAndScrollToQuote } = useConsistencyHighlights({
-    editorRef,
-    activeEpisodeId: selectedEpisodeId,
-    isDiffMode,
-  });
-
   const {
     hoveredState: hoveredCharacterState,
     effectiveStoryYear,
@@ -337,368 +283,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
     characterHistoryLogs,
     chronologyConfig,
   });
-
-  // 한글 IME 조합 중 Tier 1 스캔 지연 보호 가드 (Diff 모드 복귀 시 재바인딩 + 조합 완료 시 즉시 재평가 트리거)
-  useEffect(() => {
-    if (isDiffMode) return;
-    const editorEl = editorRef.current;
-    if (!editorEl) return;
-
-    const onCompStart = () => {
-      isConsistencyComposingRef.current = true;
-    };
-    const onCompEnd = () => {
-      isConsistencyComposingRef.current = false;
-      setCompositionEndTick(prev => prev + 1);
-    };
-    const onBlur = () => {
-      isConsistencyComposingRef.current = false;
-    };
-
-    editorEl.addEventListener('compositionstart', onCompStart);
-    editorEl.addEventListener('compositionend', onCompEnd);
-    editorEl.addEventListener('blur', onBlur);
-    return () => {
-      isConsistencyComposingRef.current = false;
-      editorEl.removeEventListener('compositionstart', onCompStart);
-      editorEl.removeEventListener('compositionend', onCompEnd);
-      editorEl.removeEventListener('blur', onBlur);
-    };
-  }, [editorRef, selectedEpisodeId, isDiffMode]);
-
-  // Tier 1 로컬 결정론적 규칙 검증 (비용 0원, 비조합 600ms 디바운스) + 로컬 캐시된 Tier 2 동기화
-  useEffect(() => {
-    if (!activeEpisode || !selectedEpisodeId || isDiffMode) {
-      setRawTier1Issues([]);
-      setTier2ConsistencyResult(null);
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      if (isConsistencyComposingRef.current) return;
-
-      const t1 = runLocalConsistencyValidation({
-        activeEpisode,
-        activeEpisodeIndex,
-        orderedEpisodes: orderedDocs,
-        archiveItems,
-        characterHistoryLogs,
-        chronologyConfig,
-      });
-      setRawTier1Issues(t1);
-
-      const cachedT2 = loadCachedTier2ConsistencyIssues({
-        episodeId: selectedEpisodeId,
-        chapterOrder: activeEpisodeIndex,
-        rawHtmlContent: activeEpisode.content || '',
-        archiveItems,
-        characterHistoryLogs,
-      });
-      setTier2ConsistencyResult(cachedT2);
-    }, 600);
-
-    return () => window.clearTimeout(timer);
-  }, [
-    activeEpisode,
-    selectedEpisodeId,
-    isDiffMode,
-    activeEpisodeIndex,
-    orderedDocs,
-    archiveItems,
-    characterHistoryLogs,
-    chronologyConfig,
-    compositionEndTick,
-  ]);
-
-  const activeTier1Issues = useMemo(
-    () =>
-      selectedEpisodeId
-        ? filterIgnoredConsistencyIssues(rawTier1Issues, effectiveIgnoredRules, selectedEpisodeId)
-        : [],
-    [rawTier1Issues, effectiveIgnoredRules, selectedEpisodeId]
-  );
-
-  const activeTier2Issues = useMemo(() => {
-    if (!selectedEpisodeId || !tier2ConsistencyResult) return [];
-    // Tier 1에서 이미 동일 엔티티+유사 문장으로 잡힌 중복 이슈는 제외
-    const tier1Fingerprints = new Set(activeTier1Issues.map(i => i.fingerprint));
-    const filtered = filterIgnoredConsistencyIssues(
-      tier2ConsistencyResult.issues,
-      effectiveIgnoredRules,
-      selectedEpisodeId
-    );
-    return filtered.filter(i => !tier1Fingerprints.has(i.fingerprint));
-  }, [selectedEpisodeId, tier2ConsistencyResult, effectiveIgnoredRules, activeTier1Issues]);
-
-  const consistencyWarningCount = activeTier1Issues.length + activeTier2Issues.length;
-  const hasCriticalConsistencyWarning = useMemo(
-    () =>
-      activeTier1Issues.some(i => i.severity === 'critical') ||
-      activeTier2Issues.some(i => i.severity === 'critical'),
-    [activeTier1Issues, activeTier2Issues]
-  );
-
-  // 설정 오류 검사 쿨다운 타이머 동기화
-  useEffect(() => {
-    if (!showConsistencyModal || !selectedEpisodeId) return;
-    setConsistencyCooldownSec(getRemainingConsistencyCooldownSec(selectedEpisodeId));
-
-    const interval = window.setInterval(() => {
-      setConsistencyCooldownSec(getRemainingConsistencyCooldownSec(selectedEpisodeId));
-    }, 1000);
-
-    return () => window.clearInterval(interval);
-  }, [showConsistencyModal, selectedEpisodeId, tier2ConsistencyResult, consistencyErrorMessage]);
-
-  const handleRunTier2ConsistencyCheck = useCallback(
-    async (forceRefresh = false) => {
-      if (!activeEpisode || !selectedEpisodeId) return;
-      const liveHtml = editorRef.current?.innerHTML || activeEpisode.content || '';
-
-      setIsCheckingConsistency(true);
-      setConsistencyErrorMessage(null);
-
-      try {
-        const res = await runTier2ConsistencyCheck({
-          episodeId: selectedEpisodeId,
-          episodeTitle: activeEpisode.title,
-          chapterOrder: activeEpisodeIndex,
-          rawHtmlContent: liveHtml,
-          archiveItems,
-          characterHistoryLogs,
-          forceRefresh,
-        });
-        setTier2ConsistencyResult(res);
-        setConsistencyCooldownSec(getRemainingConsistencyCooldownSec(selectedEpisodeId));
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : '설정 모순 검증 중 알 수 없는 오류가 발생했습니다.';
-        setConsistencyErrorMessage(msg);
-        setConsistencyCooldownSec(getRemainingConsistencyCooldownSec(selectedEpisodeId));
-      } finally {
-        setIsCheckingConsistency(false);
-      }
-    },
-    [
-      activeEpisode,
-      selectedEpisodeId,
-      editorRef,
-      activeEpisodeIndex,
-      archiveItems,
-      characterHistoryLogs,
-    ]
-  );
-
-  const handleToolbarConsistencyClick = useCallback(() => {
-    if (!activeEpisode || !selectedEpisodeId) return;
-    dismissTooltipImmediately();
-
-    const liveHtml = editorRef.current?.innerHTML || activeEpisode.content || '';
-    const freshT1 = runLocalConsistencyValidation({
-      activeEpisode,
-      activeEpisodeIndex,
-      orderedEpisodes: orderedDocs,
-      archiveItems,
-      characterHistoryLogs,
-      chronologyConfig,
-      rawHtmlOverride: liveHtml,
-    });
-    setRawTier1Issues(freshT1);
-    setConsistencyErrorMessage(null);
-    setShowConsistencyModal(true);
-
-    // 캐시가 없고 분량(100자+) 및 아카이브 조건을 충족하며 쿨다운이 아니면 즉시 Tier 2 정밀 검증 구동
-    const plainLen = liveHtml.replace(/<[^>]*>/g, '').replace(/\s+/g, '').length;
-    if (
-      !tier2ConsistencyResult &&
-      plainLen >= 100 &&
-      archiveItems.length > 0 &&
-      getRemainingConsistencyCooldownSec(selectedEpisodeId) === 0
-    ) {
-      void handleRunTier2ConsistencyCheck(false);
-    }
-  }, [
-    activeEpisode,
-    selectedEpisodeId,
-    dismissTooltipImmediately,
-    editorRef,
-    activeEpisodeIndex,
-    orderedDocs,
-    archiveItems,
-    characterHistoryLogs,
-    chronologyConfig,
-    tier2ConsistencyResult,
-    handleRunTier2ConsistencyCheck,
-  ]);
-
-  const handleLocateConsistencyQuote = useCallback(
-    (quote: string) => {
-      setShowConsistencyModal(false);
-      if (locateQuoteTimerRef.current !== null) {
-        window.clearTimeout(locateQuoteTimerRef.current);
-      }
-      locateQuoteTimerRef.current = window.setTimeout(() => {
-        locateQuoteTimerRef.current = null;
-        if (quote === '__FOCUS_STORY_YEAR__') {
-          const yearInput = editorRef.current
-            ?.closest('.editor-scroll-container')
-            ?.querySelector('[data-chronology-bar="true"] input[type="number"]') as HTMLInputElement | null;
-          if (yearInput) {
-            yearInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            yearInput.focus();
-            yearInput.select();
-          }
-          return;
-        }
-
-        const found = highlightAndScrollToQuote(quote);
-        if (!found) {
-          showAlert('원고 수정으로 인해 해당 문장 위치를 찾을 수 없습니다.');
-        }
-      }, 60);
-    },
-    [editorRef, highlightAndScrollToQuote, showAlert]
-  );
-
-  const handleIgnoreConsistencyIssue = useCallback(
-    (
-      issue: ConsistencyIssue,
-      scope: 'episode_once' | 'entity_rule_permanent',
-      reasonTag: IgnoreReasonTag
-    ) => {
-      const newRule: IgnoredConsistencyRule = {
-        id: crypto.randomUUID(),
-        projectId: selectedProject.id,
-        scope,
-        episodeId: scope === 'episode_once' ? issue.episodeId : null,
-        entityId: issue.entityId || null,
-        ruleType: issue.ruleType,
-        fingerprint: issue.fingerprint,
-        reasonTag,
-        memo: issue.conflictTitle,
-        createdAt: new Date().toISOString(),
-      };
-      updateIgnoredRules(prev => [...prev, newRule]);
-    },
-    [selectedProject.id, updateIgnoredRules]
-  );
-
-  const handleRemoveIgnoredRule = useCallback(
-    (ruleId: string) => {
-      updateIgnoredRules(prev => prev.filter(r => r.id !== ruleId));
-    },
-    [updateIgnoredRules]
-  );
-
-  const handleResolveIssueViaArchiveUpdate = useCallback(
-    (issue: ConsistencyIssue, newSummaryText: string) => {
-      if (!activeEpisode || !selectedEpisodeId || !issue.entityId) return;
-      const nowIso = new Date().toISOString();
-      const shortTitle =
-        newSummaryText.length <= 28 ? newSummaryText : `${newSummaryText.slice(0, 28).trim()}…`;
-
-      if (setCharacterHistoryLogs) {
-        const newLog: CharacterHistoryLog = {
-          id: crypto.randomUUID(),
-          projectId: selectedProject.id,
-          characterId: issue.entityId,
-          episodeId: selectedEpisodeId,
-          chapterOrder: activeEpisodeIndex,
-          episodeTitleSnapshot: activeEpisode.title,
-          storyYear: effectiveStoryYear,
-          eventTitle: shortTitle,
-          description: newSummaryText,
-          quoteSnippet: issue.evidenceQuote,
-          source: 'manual',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        setCharacterHistoryLogs(prev => [...prev, newLog]);
-      }
-
-      if (setArchiveItems) {
-        const maxOrder = characterHistoryLogs
-          .filter(l => l.characterId === issue.entityId)
-          .reduce((m, l) => (l.chapterOrder > m ? l.chapterOrder : m), 0);
-
-        if (activeEpisodeIndex >= maxOrder) {
-          const nextArchiveItems = archiveItems.map(item =>
-            item.id === issue.entityId
-              ? {
-                  ...item,
-                  characterMeta: {
-                    ...item.characterMeta,
-                    currentSummary: newSummaryText,
-                    currentStatus: undefined,
-                    currentTitle: undefined,
-                    currentLocation: undefined,
-                    ...(issue.ruleType === 'terminal_state_active'
-                      ? { lifecycleState: 'active' as const }
-                      : {}),
-                  },
-                  updatedAt: nowIso,
-                }
-              : item
-          );
-          setArchiveItems(nextArchiveItems);
-
-          // lifecycleState 변경으로 인해 현재 회차에 캐시된 나머지 Tier 2 카드들이 증발하지 않도록 새 해시로 캐시 동기화
-          if (issue.ruleType === 'terminal_state_active' && tier2ConsistencyResult) {
-            const plainText = stripHtmlForValidation(activeEpisode.content || '');
-            const activeForCons = nextArchiveItems
-              .filter(item =>
-                extractMatchTokens(item).some(token => {
-                  if (!token) return false;
-                  let from = 0;
-                  while (from < plainText.length) {
-                    const idx = plainText.indexOf(token, from);
-                    if (idx === -1) return false;
-                    if (isValidKoreanTokenBoundary(plainText, idx, idx + token.length)) return true;
-                    from = idx + 1;
-                  }
-                  return false;
-                })
-              )
-              .slice(0, 25);
-
-            const nextConsHash = computeConsistencyContentHash(
-              plainText,
-              activeForCons,
-              characterHistoryLogs,
-              activeEpisodeIndex
-            );
-            saveTier2ConsistencyCache(
-              selectedEpisodeId,
-              nextConsHash,
-              tier2ConsistencyResult.issues,
-              tier2ConsistencyResult.providerName,
-              tier2ConsistencyResult.analyzedAt
-            );
-          }
-        }
-      }
-
-      // 현재 회차 캐시된 Tier 2 카드에서도 즉시 소거되도록 일회성 해결 예외 등록
-      handleIgnoreConsistencyIssue(issue, 'episode_once', 'foreshadowing');
-      showAlert('변경된 설정 요약이 아카이브 연대기에 반영되어 충돌이 해결되었습니다.');
-    },
-    [
-      activeEpisode,
-      selectedEpisodeId,
-      setCharacterHistoryLogs,
-      selectedProject.id,
-      activeEpisodeIndex,
-      effectiveStoryYear,
-      setArchiveItems,
-      archiveItems,
-      characterHistoryLogs,
-      tier2ConsistencyResult,
-      handleIgnoreConsistencyIssue,
-      showAlert,
-    ]
-  );
 
   // AI 재분석 쿨다운 타이머 동기화
   useEffect(() => {
@@ -738,36 +322,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
           archiveItems,
           characterHistoryLogs,
           forceRefresh,
-          includeConsistencyCheck: true,
         });
         setExtractionResult(res);
-        if (res.consistencyIssues) {
-          const latestStandaloneCache = res.isFromCache
-            ? loadCachedTier2ConsistencyIssues({
-                episodeId: selectedEpisodeId,
-                chapterOrder: activeEpisodeIndex,
-                rawHtmlContent: liveHtml,
-                archiveItems,
-                characterHistoryLogs,
-              })
-            : null;
-
-          if (
-            latestStandaloneCache &&
-            new Date(latestStandaloneCache.analyzedAt).getTime() >
-              new Date(res.analyzedAt).getTime()
-          ) {
-            setTier2ConsistencyResult(latestStandaloneCache);
-          } else {
-            setTier2ConsistencyResult({
-              issues: res.consistencyIssues,
-              providerName: res.providerName,
-              isFromCache: res.isFromCache,
-              contentHash: res.contentHash,
-              analyzedAt: res.analyzedAt,
-            });
-          }
-        }
         setExtractCooldownSec(getRemainingExtractCooldownSec(selectedEpisodeId));
       } catch (err) {
         const msg = err instanceof Error ? err.message : '캐릭터 상태 분석 중 알 수 없는 오류가 발생했습니다.';
@@ -1762,10 +1318,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
               setCharacterTooltipEnabled={handleToggleCharacterTooltip}
               onTriggerCharacterExtract={() => handleTriggerCharacterExtract(false)}
               isExtractingCharacters={isExtractingCharacters}
-              onTriggerConsistencyCheck={handleToolbarConsistencyClick}
-              isCheckingConsistency={isCheckingConsistency}
-              consistencyWarningCount={consistencyWarningCount}
-              hasCriticalConsistencyWarning={hasCriticalConsistencyWarning}
             />
 
             {/* 찾기 및 바꾸기 바 */}
@@ -1821,12 +1373,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
                     onChronologyConfigChange ? handleUpdateCalendarEraName : undefined
                   }
                   onUpdateEpisodeChronology={handleUpdateEpisodeChronology}
-                  consistencyWarningCount={consistencyWarningCount}
-                  hasCriticalConsistencyWarning={hasCriticalConsistencyWarning}
-                  onOpenConsistencyReport={() => {
-                    dismissTooltipImmediately();
-                    setShowConsistencyModal(true);
-                  }}
                 />
               )}
 
@@ -1934,38 +1480,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
         cooldownSeconds={extractCooldownSec}
         onForceReanalyze={() => handleTriggerCharacterExtract(true)}
         onApproveSelected={handleApproveCharacterChanges}
-        detectedConsistencyCount={consistencyWarningCount}
-        onOpenConsistencyModal={() => {
-          setShowCharacterExtractModal(false);
-          setShowConsistencyModal(true);
-        }}
       />
-
-      {/* 8. 2계층 하이브리드 설정 오류·모순(설붕) 검증 리포트 모달 */}
-      {selectedEpisodeId && (
-        <SettingConsistencyModal
-          isDark={isDark}
-          isOpen={showConsistencyModal}
-          onClose={() => setShowConsistencyModal(false)}
-          episodeId={selectedEpisodeId}
-          episodeTitle={activeEpisode?.title || ''}
-          chapterOrder={activeEpisodeIndex}
-          tier1Issues={activeTier1Issues}
-          tier2Issues={activeTier2Issues}
-          hasRunTier2={Boolean(tier2ConsistencyResult)}
-          isLoadingTier2={isCheckingConsistency}
-          tier2ErrorMessage={consistencyErrorMessage}
-          tier2ProviderName={tier2ConsistencyResult?.providerName}
-          tier2IsFromCache={tier2ConsistencyResult?.isFromCache}
-          cooldownSeconds={consistencyCooldownSec}
-          ignoredRules={effectiveIgnoredRules}
-          onRunTier2Check={force => void handleRunTier2ConsistencyCheck(force)}
-          onLocateInEditor={handleLocateConsistencyQuote}
-          onIgnoreIssue={handleIgnoreConsistencyIssue}
-          onRemoveIgnoredRule={handleRemoveIgnoredRule}
-          onResolveViaArchiveUpdate={handleResolveIssueViaArchiveUpdate}
-        />
-      )}
     </div>
   );
 }

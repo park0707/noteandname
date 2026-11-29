@@ -10,7 +10,6 @@ import type {
   ArchiveItem,
   CharacterHistoryLog,
   ProjectChronologyConfig,
-  IgnoredConsistencyRule,
 } from './types';
 
 // Import modular components
@@ -47,8 +46,6 @@ interface WorkspaceLayoutManagerProps {
   setCharacterHistoryLogs?: React.Dispatch<React.SetStateAction<CharacterHistoryLog[]>>;
   chronologyConfig?: ProjectChronologyConfig;
   onChronologyConfigChange?: (config: ProjectChronologyConfig) => void;
-  ignoredConsistencyRules?: IgnoredConsistencyRule[];
-  setIgnoredConsistencyRules?: React.Dispatch<React.SetStateAction<IgnoredConsistencyRule[]>>;
   notes: string;
   setNotes: (n: string) => void;
   saveStatus: string;
@@ -164,8 +161,6 @@ function PanelRenderer(props: PanelRendererProps) {
     setCharacterHistoryLogs,
     chronologyConfig,
     onChronologyConfigChange,
-    ignoredConsistencyRules,
-    setIgnoredConsistencyRules,
     notes,
     setNotes,
     saveStatus,
@@ -442,8 +437,6 @@ function PanelRenderer(props: PanelRendererProps) {
             setCharacterHistoryLogs={setCharacterHistoryLogs}
             chronologyConfig={chronologyConfig}
             onChronologyConfigChange={onChronologyConfigChange}
-            ignoredConsistencyRules={ignoredConsistencyRules}
-            setIgnoredConsistencyRules={setIgnoredConsistencyRules}
             onOpenCharacterTimeline={charId => {
               setCharacterJumpTarget({ characterId: charId, tab: 'timeline' });
               handleSetActiveFeature('archive');

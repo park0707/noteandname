@@ -94,6 +94,92 @@ export function isValidKoreanTokenBoundary(text: string, startIdx: number, endId
   return VALID_KOREAN_PARTICLES.has(trailingHangul);
 }
 
+/**
+ * 웹소설 원고를 LLM에 전달하기 위한 무손실·엔티티 앵커 문맥 병합 윈도우 생성기.
+ * - maxFullChars(기본 10,000자) 이하 원고는 자르지 않고 전문(Full Text) 그대로 반환
+ * - 초과 장편 회차에서는 등록된 엔티티(이름·별칭)가 등장한 모든 지점 앞뒤 radiusChars(±400자)를 추출하고
+ *   mergeGapChars(250자) 이내의 인접 구간을 병합하여 중반부 누락과 주어 생략·인과관계 단절을 방어
+ */
+export function buildAnchorMergedManuscript(
+  plainText: string,
+  entities: ArchiveItem[],
+  options?: {
+    maxFullChars?: number;
+    radiusChars?: number;
+    mergeGapChars?: number;
+    maxMergedChars?: number;
+  }
+): string {
+  const maxFullChars = options?.maxFullChars ?? 10_000;
+  if (plainText.length <= maxFullChars) {
+    return plainText;
+  }
+
+  const radiusChars = options?.radiusChars ?? 400;
+  const mergeGapChars = options?.mergeGapChars ?? 250;
+  const maxMergedChars = options?.maxMergedChars ?? 12_000;
+
+  const rawIntervals: Array<{ start: number; end: number }> = [];
+  entities.forEach(entity => {
+    const tokens = extractMatchTokens(entity);
+    tokens.forEach(token => {
+      if (!token) return;
+      let from = 0;
+      while (from < plainText.length) {
+        const idx = plainText.indexOf(token, from);
+        if (idx === -1) break;
+        if (isValidKoreanTokenBoundary(plainText, idx, idx + token.length)) {
+          rawIntervals.push({
+            start: Math.max(0, idx - radiusChars),
+            end: Math.min(plainText.length, idx + token.length + radiusChars),
+          });
+        }
+        from = idx + 1;
+      }
+    });
+  });
+
+  if (rawIntervals.length === 0) {
+    const half = Math.floor(maxFullChars / 2);
+    return `${plainText.slice(0, half)}\n\n...[중간 생략]...\n\n${plainText.slice(-half)}`;
+  }
+
+  rawIntervals.sort((a, b) => (a.start !== b.start ? a.start - b.start : a.end - b.end));
+
+  const merged: Array<{ start: number; end: number }> = [];
+  for (let i = 0; i < rawIntervals.length; i++) {
+    const curr = rawIntervals[i];
+    if (merged.length === 0) {
+      merged.push({ ...curr });
+      continue;
+    }
+    const last = merged[merged.length - 1];
+    if (curr.start <= last.end + mergeGapChars) {
+      last.end = Math.max(last.end, curr.end);
+    } else {
+      merged.push({ ...curr });
+    }
+  }
+
+  const slices: string[] = [];
+  let accumulatedChars = 0;
+  for (let i = 0; i < merged.length; i++) {
+    const interval = merged[i];
+    const segment = plainText.slice(interval.start, interval.end);
+    if (accumulatedChars + segment.length > maxMergedChars) {
+      const remaining = maxMergedChars - accumulatedChars;
+      if (remaining > 200) {
+        slices.push(segment.slice(0, remaining));
+      }
+      break;
+    }
+    slices.push(segment);
+    accumulatedChars += segment.length;
+  }
+
+  return slices.join('\n\n...[중략]...\n\n');
+}
+
 export function resolveEffectiveEpisodeYear(
   orderedEpisodes: Episode[],
   currentEpisodeIndex: number,
