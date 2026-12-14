@@ -1,11 +1,13 @@
-import { useState } from 'react';
-import type { Dispatch, SetStateAction } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import type { Dispatch, SetStateAction, RefObject } from 'react';
 import {
   Search,
   Plus,
   Trash2,
   FolderOpen,
   Folder,
+  FolderUp,
   FileText,
   MoreVertical,
   ChevronRight,
@@ -13,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Episode, Foreshadowing } from '../types';
 import { getOrderedDocumentList } from '../utils';
+import { computeClampedPopoverPosition, type ClampedPopoverPosition } from './editorUtils';
 import LocalImportModal from './Modals/LocalImportModal';
 import type { FileEntry } from './Modals/LocalImportModal';
 import { useAlertConfirm } from '../../../context/AlertConfirmContext';
@@ -40,6 +43,8 @@ interface EpisodeSidebarProps {
   setShowTrashModal: (show: boolean) => void;
   trashCount: number;
   foreshadowings?: Foreshadowing[];
+  isCompactOverlay?: boolean;
+  containerRef?: RefObject<HTMLElement | null>;
 }
 
 export default function EpisodeSidebar(props: EpisodeSidebarProps) {
@@ -65,11 +70,53 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
     setShowTrashModal,
     trashCount,
     foreshadowings = [],
+    isCompactOverlay = false,
+    containerRef,
   } = props;
 
   const { showAlert } = useAlertConfirm();
   const [writingSearchQuery, setWritingSearchQuery] = useState('');
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [addMenuCoords, setAddMenuCoords] = useState<ClampedPopoverPosition | null>(null);
+  const [contextMenuCoords, setContextMenuCoords] = useState<ClampedPopoverPosition | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuPortalRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showAddMenu && !contextMenuId) return;
+
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        showAddMenu &&
+        !addButtonRef.current?.contains(target) &&
+        !addMenuPortalRef.current?.contains(target)
+      ) {
+        setShowAddMenu(false);
+      }
+      if (contextMenuId && !contextMenuPortalRef.current?.contains(target)) {
+        const triggerEl = target instanceof Element ? target.closest('[data-ep-menu-trigger="true"]') : null;
+        if (!triggerEl) {
+          setContextMenuId(null);
+        }
+      }
+    };
+
+    const handleScrollOrResize = () => {
+      setShowAddMenu(false);
+      setContextMenuId(null);
+    };
+
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
+    };
+  }, [showAddMenu, contextMenuId, setContextMenuId]);
 
   // External Import States
   const [showLocalImportModal, setShowLocalImportModal] = useState(false);
@@ -405,20 +452,63 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
             {!isRenaming && (
               <div className="relative flex items-center shrink-0">
                 <button
+                  data-ep-menu-trigger="true"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setContextMenuId(contextMenuId === ep.id ? null : ep.id);
+                    if (contextMenuId === ep.id) {
+                      setContextMenuId(null);
+                    } else {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const estHeight = ep.isFolder ? 182 : 76;
+                      const sidebarRect = containerRef?.current?.getBoundingClientRect() ?? null;
+                      // 하단 휴지통 버튼 영역(약 48px)을 침범하지 않도록 boundary bottom 보정 (DOMRect getter 명시 복사)
+                      const menuBoundaryRect = sidebarRect
+                        ? (() => {
+                            const adjustedBottom = Math.max(sidebarRect.top + 120, sidebarRect.bottom - 48);
+                            return {
+                              top: sidebarRect.top,
+                              left: sidebarRect.left,
+                              right: sidebarRect.right,
+                              width: sidebarRect.width,
+                              bottom: adjustedBottom,
+                              height: adjustedBottom - sidebarRect.top,
+                              x: sidebarRect.x,
+                              y: sidebarRect.y,
+                            } as DOMRect;
+                          })()
+                        : null;
+                      setContextMenuCoords(
+                        computeClampedPopoverPosition(rect, 192, estHeight, {
+                          align: 'right',
+                          gap: 4,
+                          boundaryRect: menuBoundaryRect,
+                        })
+                      );
+                      setContextMenuId(ep.id);
+                    }
                   }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-gray-400 hover:text-white hover:bg-white/[0.08] transition-all"
+                  className={`${
+                    contextMenuId === ep.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                  } p-0.5 rounded text-gray-400 hover:text-white hover:bg-white/[0.08] transition-all`}
                 >
                   <MoreVertical className="w-3.5 h-3.5" />
                 </button>
 
-                {contextMenuId === ep.id && (
-                  <>
-                    <div className="fixed inset-0 z-20" onClick={(e) => { e.stopPropagation(); setContextMenuId(null); }} />
-                    <div className={`absolute right-0 top-6 z-30 w-48 py-1 rounded-lg border shadow-xl text-xs flex flex-col ${isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200' : 'bg-white border-black/[0.08] text-gray-800'
-                      }`}>
+                {contextMenuId === ep.id &&
+                  contextMenuCoords &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
+                    <div
+                      ref={contextMenuPortalRef}
+                      onClick={e => e.stopPropagation()}
+                      style={{
+                        top: `${contextMenuCoords.top}px`,
+                        left: `${contextMenuCoords.left}px`,
+                      }}
+                      className={`fixed z-[9980] w-48 py-1 rounded-lg border shadow-2xl text-xs flex flex-col font-sans ${
+                        isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white border-black/[0.08] text-gray-800 shadow-black/10'
+                      }`}
+                    >
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -433,6 +523,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
+                          setContextMenuId(null);
                           handleMoveToTrash(ep.id);
                         }}
                         className={`w-full text-left px-3 py-1.5 transition-colors text-red-400 ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'}`}
@@ -470,15 +561,16 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                               setShowLocalImportModal(true);
                               setContextMenuId(null);
                             }}
-                            className={`w-full text-left px-3 py-1.5 transition-colors ${isDark ? 'hover:bg-white/[0.04] text-gray-200' : 'hover:bg-black/[0.04] text-gray-800'}`}
+                            className={`w-full text-left px-3 py-1.5 transition-colors flex items-center gap-2 ${isDark ? 'hover:bg-white/[0.04] text-gray-200' : 'hover:bg-black/[0.04] text-gray-800'}`}
                           >
-                            💻 로컬 가져오기
+                            <FolderUp className="w-3.5 h-3.5 text-[#7480E2] shrink-0" />
+                            <span>로컬 가져오기</span>
                           </button>
                         </>
                       )}
-                    </div>
-                  </>
-                )}
+                    </div>,
+                    document.body
+                  )}
               </div>
             )}
           </div>
@@ -552,10 +644,24 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
   return (
     <>
+      {!isFocusMode && isCompactOverlay && !innerSidebarCollapsed && (
+        <div
+          onClick={() => setInnerSidebarCollapsed(true)}
+          className="absolute inset-0 z-20 bg-black/45 backdrop-blur-[1px]"
+        />
+      )}
+
       {!isFocusMode && (
         <div
-          className={`flex flex-col shrink-0 transition-all duration-300 border-r relative z-10 ${innerSidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-60'
-            } ${isDark ? 'bg-[#111215] border-white/[0.06]' : 'bg-[#FAFAFB] border-black/[0.06]'}`}
+          className={`flex flex-col shrink-0 transition-all duration-300 border-r ${
+            isCompactOverlay
+              ? innerSidebarCollapsed
+                ? 'w-0 overflow-hidden border-r-0 relative z-10'
+                : 'absolute inset-y-0 left-0 z-30 w-60 max-w-[82%] shadow-2xl'
+              : innerSidebarCollapsed
+              ? 'w-0 overflow-hidden border-r-0 relative z-10'
+              : 'w-60 relative z-10'
+          } ${isDark ? 'bg-[#111215] border-white/[0.06]' : 'bg-[#FAFAFB] border-black/[0.06]'}`}
         >
           {/* 검색 기능 */}
           <div className="p-4 flex flex-col gap-3 shrink-0">
@@ -581,7 +687,20 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                 <span className={`text-[10px] font-bold tracking-wider ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>문서 목록</span>
                 <div className="relative">
                   <button
-                    onClick={() => setShowAddMenu(!showAddMenu)}
+                    ref={addButtonRef}
+                    onClick={() => {
+                      if (!showAddMenu && addButtonRef.current) {
+                        const rect = addButtonRef.current.getBoundingClientRect();
+                        setAddMenuCoords(
+                          computeClampedPopoverPosition(rect, 192, 118, {
+                            align: 'right',
+                            gap: 4,
+                            boundaryRect: containerRef?.current?.getBoundingClientRect() ?? null,
+                          })
+                        );
+                      }
+                      setShowAddMenu(!showAddMenu);
+                    }}
                     className={`p-1 rounded-md transition-colors ${isDark ? 'hover:bg-white/[0.04] text-gray-400 hover:text-white' : 'hover:bg-black/[0.04] text-gray-600 hover:text-black'
                       }`}
                     title="추가..."
@@ -589,11 +708,20 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                     <Plus className="w-3.5 h-3.5" />
                   </button>
 
-                  {showAddMenu && (
-                    <>
-                      <div className="fixed inset-0 z-20" onClick={() => setShowAddMenu(false)} />
-                      <div className={`absolute right-0 top-6 z-30 w-48 py-1 rounded-lg border shadow-xl text-xs flex flex-col ${isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200' : 'bg-white border-black/[0.08] text-gray-800'
-                        }`}>
+                  {showAddMenu &&
+                    addMenuCoords &&
+                    typeof document !== 'undefined' &&
+                    createPortal(
+                      <div
+                        ref={addMenuPortalRef}
+                        style={{
+                          top: `${addMenuCoords.top}px`,
+                          left: `${addMenuCoords.left}px`,
+                        }}
+                        className={`fixed z-[9980] w-48 py-1 rounded-lg border shadow-2xl text-xs flex flex-col font-sans ${
+                          isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white border-black/[0.08] text-gray-800 shadow-black/10'
+                        }`}
+                      >
                         <button
                           onClick={() => {
                             handleAddNewItem(null, false);
@@ -612,19 +740,20 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                         >
                           새 폴더
                         </button>
-                         <div className={`border-t my-1 ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`} />
+                        <div className={`border-t my-1 ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`} />
                         <button
                           onClick={() => {
                             setShowLocalImportModal(true);
                             setShowAddMenu(false);
                           }}
-                          className={`w-full text-left px-3 py-1.5 transition-colors ${isDark ? 'hover:bg-white/[0.04] text-gray-200' : 'hover:bg-black/[0.04] text-gray-800'}`}
+                          className={`w-full text-left px-3 py-1.5 transition-colors flex items-center gap-2 ${isDark ? 'hover:bg-white/[0.04] text-gray-200' : 'hover:bg-black/[0.04] text-gray-800'}`}
                         >
-                          💻 로컬 가져오기
+                          <FolderUp className="w-3.5 h-3.5 text-[#7480E2] shrink-0" />
+                          <span>로컬 가져오기</span>
                         </button>
-                      </div>
-                    </>
-                  )}
+                      </div>,
+                      document.body
+                    )}
                 </div>
               </div>
 
@@ -650,8 +779,14 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
       {!isFocusMode && (
         <button
           onClick={() => setInnerSidebarCollapsed(!innerSidebarCollapsed)}
-          className={`absolute top-1/2 -translate-y-1/2 z-20 w-5 h-10 border rounded-r-md flex items-center justify-center transition-all ${innerSidebarCollapsed ? 'left-0' : 'left-60'
-            } ${isDark ? 'bg-[#111215] border-white/[0.08] hover:bg-[#1A1B1F] text-gray-500' : 'bg-white border-black/[0.08] hover:bg-[#F3F4F6] text-gray-400'}`}
+          style={
+            !innerSidebarCollapsed && isCompactOverlay
+              ? { left: 'min(240px, 82%)' }
+              : undefined
+          }
+          className={`absolute top-1/2 -translate-y-1/2 z-30 w-5 h-10 border rounded-r-md flex items-center justify-center transition-all ${
+            innerSidebarCollapsed ? 'left-0' : isCompactOverlay ? '' : 'left-60'
+          } ${isDark ? 'bg-[#111215] border-white/[0.08] hover:bg-[#1A1B1F] text-gray-500' : 'bg-white border-black/[0.08] hover:bg-[#F3F4F6] text-gray-400'}`}
           title={innerSidebarCollapsed ? "문서 목록 열기" : "문서 목록 닫기"}
         >
           <ChevronRight className={`w-3 h-3 transition-transform ${innerSidebarCollapsed ? '' : 'rotate-180'}`} />

@@ -1,5 +1,6 @@
-import type { Dispatch, SetStateAction } from 'react';
-import { useEffect, useRef, useState, useMemo } from 'react';
+import type { Dispatch, SetStateAction, RefObject } from 'react';
+import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Undo,
   Redo,
@@ -27,6 +28,8 @@ import {
   UserCheck,
   Sparkles,
   Loader2,
+  Save,
+  Settings,
 } from 'lucide-react';
 import type { Foreshadowing, Episode } from '../types';
 import { getOrderedDocumentList } from '../utils';
@@ -36,7 +39,9 @@ import { useAlertConfirm } from '../../../context/AlertConfirmContext';
 
 // Import modularized components and utils
 import { 
-  convertHtmlToMarkdown 
+  convertHtmlToMarkdown,
+  computeClampedPopoverPosition,
+  type ClampedPopoverPosition,
 } from './editorUtils';
 import PlantForeshadowingModal from './Modals/PlantForeshadowingModal';
 import ResolveForeshadowingModal from './Modals/ResolveForeshadowingModal';
@@ -97,6 +102,7 @@ interface EditorToolbarProps {
   setCharacterTooltipEnabled?: (enabled: boolean) => void;
   onTriggerCharacterExtract?: () => void;
   isExtractingCharacters?: boolean;
+  containerRef?: RefObject<HTMLElement | null>;
 }
 
 export default function EditorToolbar(props: EditorToolbarProps) {
@@ -153,6 +159,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     setBgColorPickerPos,
     saveSelection,
     restoreSelection: _restoreSelection,
+    containerRef,
   } = props;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -161,20 +168,54 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const exportDropdownRef = useRef<HTMLDivElement>(null);
   const snapshotDropdownRef = useRef<HTMLDivElement>(null);
   const foreshadowingDropdownRef = useRef<HTMLDivElement>(null);
+
+  const fontMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const statsMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const snapshotMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const foreshadowingMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const colorMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const bgColorMenuPortalRef = useRef<HTMLDivElement | null>(null);
+
   const [showExportDropdown, setShowExportDropdown] = useState(false);
   const [showSnapshotDropdown, setShowSnapshotDropdown] = useState(false);
   const [showForeshadowingDropdown, setShowForeshadowingDropdown] = useState(false);
-  const [fontDropdownCoords, setFontDropdownCoords] = useState<{ top: number; left: number } | null>(null);
-  const [snapshotDropdownCoords, setSnapshotDropdownCoords] = useState<{ top: number; left: number } | null>(null);
-  const [exportDropdownCoords, setExportDropdownCoords] = useState<{ top: number; left: number } | null>(null);
-  const [foreshadowingDropdownCoords, setForeshadowingDropdownCoords] = useState<{ top: number; left: number } | null>(null);
+  const [fontDropdownCoords, setFontDropdownCoords] = useState<ClampedPopoverPosition | null>(null);
+  const [statsDropdownCoords, setStatsDropdownCoords] = useState<ClampedPopoverPosition | null>(null);
+  const [snapshotDropdownCoords, setSnapshotDropdownCoords] = useState<ClampedPopoverPosition | null>(null);
+  const [exportDropdownCoords, setExportDropdownCoords] = useState<ClampedPopoverPosition | null>(null);
+  const [foreshadowingDropdownCoords, setForeshadowingDropdownCoords] = useState<ClampedPopoverPosition | null>(null);
 
   const [showPlantModal, setShowPlantModal] = useState(false);
   const [showResolveModal, setShowResolveModal] = useState(false);
   const [showForeshadowingListModal, setShowForeshadowingListModal] = useState(false);
+
+  const primaryToolbarRef = useRef<HTMLDivElement | null>(null);
+  const [showPrimaryLeftScroll, setShowPrimaryLeftScroll] = useState(false);
+  const [showPrimaryRightScroll, setShowPrimaryRightScroll] = useState(false);
+
   const secondaryToolbarRef = useRef<HTMLDivElement | null>(null);
   const [showLeftScroll, setShowLeftScroll] = useState(false);
   const [showRightScroll, setShowRightScroll] = useState(false);
+
+  const getBoundaryRect = useCallback((): DOMRect | null => {
+    return containerRef?.current ? containerRef.current.getBoundingClientRect() : null;
+  }, [containerRef]);
+
+  const handleScrollPrimaryToolbar = (direction: 'left' | 'right') => {
+    if (!primaryToolbarRef.current) return;
+    primaryToolbarRef.current.scrollBy({
+      left: direction === 'left' ? -180 : 180,
+      behavior: 'smooth',
+    });
+  };
+
+  const checkPrimaryToolbarScroll = useCallback(() => {
+    if (!primaryToolbarRef.current) return;
+    const { scrollLeft, scrollWidth, clientWidth } = primaryToolbarRef.current;
+    setShowPrimaryLeftScroll(scrollLeft > 2);
+    setShowPrimaryRightScroll(scrollLeft < scrollWidth - clientWidth - 2);
+  }, []);
 
   const handleScrollSecondaryToolbar = (direction: 'left' | 'right') => {
     if (!secondaryToolbarRef.current) return;
@@ -185,24 +226,45 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     });
   };
 
-  const checkSecondaryToolbarScroll = () => {
+  const checkSecondaryToolbarScroll = useCallback(() => {
     if (!secondaryToolbarRef.current) return;
     const { scrollLeft, scrollWidth, clientWidth } = secondaryToolbarRef.current;
     setShowLeftScroll(scrollLeft > 2);
     setShowRightScroll(scrollLeft < scrollWidth - clientWidth - 2);
-  };
+  }, []);
 
   useEffect(() => {
-    const el = secondaryToolbarRef.current;
-    if (!el) return;
+    const el1 = primaryToolbarRef.current;
+    const el2 = secondaryToolbarRef.current;
+    checkPrimaryToolbarScroll();
     checkSecondaryToolbarScroll();
-    el.addEventListener('scroll', checkSecondaryToolbarScroll);
+
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          checkPrimaryToolbarScroll();
+          checkSecondaryToolbarScroll();
+        })
+      : null;
+
+    if (el1) {
+      el1.addEventListener('scroll', checkPrimaryToolbarScroll);
+      ro?.observe(el1);
+    }
+    if (el2) {
+      el2.addEventListener('scroll', checkSecondaryToolbarScroll);
+      ro?.observe(el2);
+    }
+    window.addEventListener('resize', checkPrimaryToolbarScroll);
     window.addEventListener('resize', checkSecondaryToolbarScroll);
+
     return () => {
-      el.removeEventListener('scroll', checkSecondaryToolbarScroll);
+      el1?.removeEventListener('scroll', checkPrimaryToolbarScroll);
+      el2?.removeEventListener('scroll', checkSecondaryToolbarScroll);
+      ro?.disconnect();
+      window.removeEventListener('resize', checkPrimaryToolbarScroll);
       window.removeEventListener('resize', checkSecondaryToolbarScroll);
     };
-  }, [isFocusMode]);
+  }, [isFocusMode, historySnapshotsCount, checkPrimaryToolbarScroll, checkSecondaryToolbarScroll]);
 
   const orderedDocs = useMemo(() => getOrderedDocumentList(episodes), [episodes]);
 
@@ -227,29 +289,100 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     setFontSizeInput(currentFontSize === 'mixed' ? '' : currentFontSize.toString());
   }, [currentFontSize]);
 
-  // 모든 드롭다운 외부 클릭 한꺼번에 감지하여 처리
+  const closeAllPopovers = useCallback(() => {
+    setShowExportDropdown(false);
+    setShowStatsDropdown(false);
+    setShowFontDropdown(false);
+    setShowSnapshotDropdown(false);
+    setShowForeshadowingDropdown(false);
+    setShowColorPicker(false);
+    setShowBgColorPicker(false);
+  }, [setShowStatsDropdown, setShowFontDropdown, setShowColorPicker, setShowBgColorPicker]);
+
+  // 모든 드롭다운 외부 클릭 및 스크롤·리사이즈 시 안전 닫힘 처리
   useEffect(() => {
+    const anyOpen =
+      showExportDropdown ||
+      showStatsDropdown ||
+      showFontDropdown ||
+      showSnapshotDropdown ||
+      showForeshadowingDropdown ||
+      showColorPicker ||
+      showBgColorPicker;
+    if (!anyOpen) return;
+
     const handleClickOutside = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (showExportDropdown && exportDropdownRef.current && !exportDropdownRef.current.contains(target)) {
+      if (
+        showExportDropdown &&
+        !exportDropdownRef.current?.contains(target) &&
+        !exportMenuPortalRef.current?.contains(target)
+      ) {
         setShowExportDropdown(false);
       }
-      if (showStatsDropdown && statsDropdownRef.current && !statsDropdownRef.current.contains(target)) {
+      if (
+        showStatsDropdown &&
+        !statsDropdownRef.current?.contains(target) &&
+        !statsMenuPortalRef.current?.contains(target)
+      ) {
         setShowStatsDropdown(false);
       }
-      if (showFontDropdown && fontDropdownRef.current && !fontDropdownRef.current.contains(target)) {
+      if (
+        showFontDropdown &&
+        !fontDropdownRef.current?.contains(target) &&
+        !fontMenuPortalRef.current?.contains(target)
+      ) {
         setShowFontDropdown(false);
       }
-      if (showSnapshotDropdown && snapshotDropdownRef.current && !snapshotDropdownRef.current.contains(target)) {
+      if (
+        showSnapshotDropdown &&
+        !snapshotDropdownRef.current?.contains(target) &&
+        !snapshotMenuPortalRef.current?.contains(target)
+      ) {
         setShowSnapshotDropdown(false);
       }
-      if (showForeshadowingDropdown && foreshadowingDropdownRef.current && !foreshadowingDropdownRef.current.contains(target)) {
+      if (
+        showForeshadowingDropdown &&
+        !foreshadowingDropdownRef.current?.contains(target) &&
+        !foreshadowingMenuPortalRef.current?.contains(target)
+      ) {
         setShowForeshadowingDropdown(false);
       }
     };
+
+    const handleScrollOrResize = (e: Event) => {
+      if (
+        e.type === 'scroll' &&
+        e.target instanceof Node &&
+        fontMenuPortalRef.current?.contains(e.target)
+      ) {
+        return;
+      }
+      closeAllPopovers();
+    };
+
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [showExportDropdown, showStatsDropdown, showFontDropdown, showSnapshotDropdown, showForeshadowingDropdown, setShowFontDropdown, setShowStatsDropdown]);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
+    };
+  }, [
+    showExportDropdown,
+    showStatsDropdown,
+    showFontDropdown,
+    showSnapshotDropdown,
+    showForeshadowingDropdown,
+    showColorPicker,
+    showBgColorPicker,
+    setShowFontDropdown,
+    setShowStatsDropdown,
+    setShowColorPicker,
+    setShowBgColorPicker,
+    closeAllPopovers,
+  ]);
 
   const handleExportDocument = (format: 'txt' | 'md' | 'docx') => {
     const editorCanvas = document.querySelector('.novela-editor-content');
@@ -289,8 +422,6 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           <style>
             body { font-family: 'Nanum Gothic', 'Malgun Gothic', sans-serif; line-height: 1.8; }
             p { margin-bottom: 12px; }
-            table { border-collapse: collapse; width: 100%; margin: 16px 0; }
-            th, td { border: 1px solid #cccccc; padding: 8px; }
             blockquote { border-left: 4px solid #5E6AD2; background-color: #f3f4f6; padding: 10px; margin: 16px 0; }
           </style>
         </head>
@@ -317,18 +448,45 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   return (
     <div className="flex flex-col shrink-0 select-none">
       {/* 1. 에디터 툴바 */}
-      <div className={`px-4 py-2 border-b flex items-center justify-between gap-3 shrink-0 ${themeStyles.toolbar}`}>
-        <div className="flex items-center gap-2 overflow-x-auto flex-nowrap min-w-0 flex-1 pr-2">
+      <div className={`px-3 sm:px-4 py-2 border-b flex items-center justify-between gap-2 shrink-0 min-w-0 ${themeStyles.toolbar}`}>
+        <div className="relative flex items-center min-w-0 flex-1">
+          {showPrimaryLeftScroll && (
+            <button
+              type="button"
+              onClick={() => handleScrollPrimaryToolbar('left')}
+              className={`absolute left-0 z-20 h-full px-1 flex items-center justify-center backdrop-blur-md transition-opacity ${
+                isDark ? 'bg-[#161719]/90 text-gray-300 hover:text-white' : 'bg-white/90 text-gray-600 hover:text-black'
+              }`}
+              title="왼쪽으로 슬라이드"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <div
+            ref={primaryToolbarRef}
+            onScroll={closeAllPopovers}
+            onWheel={e => {
+              if (primaryToolbarRef.current && e.deltaY !== 0 && !e.shiftKey) {
+                primaryToolbarRef.current.scrollLeft += e.deltaY;
+              }
+            }}
+            className={`flex items-center gap-2 overflow-x-auto flex-nowrap min-w-0 flex-1 no-scrollbar ${
+              showPrimaryRightScroll ? 'pr-6' : 'pr-2'
+            } ${showPrimaryLeftScroll ? 'pl-5' : ''}`}
+          >
           {/* 커스텀 폰트 선택 드롭다운 */}
           <div className="relative shrink-0 font-sans" ref={fontDropdownRef}>
             <button
               onClick={() => {
                 if (!showFontDropdown && fontDropdownRef.current) {
                   const rect = fontDropdownRef.current.getBoundingClientRect();
-                  setFontDropdownCoords({
-                    top: rect.bottom + 4,
-                    left: rect.left
-                  });
+                  setFontDropdownCoords(
+                    computeClampedPopoverPosition(rect, 256, 340, {
+                      align: 'left',
+                      gap: 4,
+                      boundaryRect: getBoundaryRect(),
+                    })
+                  );
                 }
                 setShowFontDropdown(!showFontDropdown);
               }}
@@ -341,85 +499,95 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               <ChevronDown className="w-3 h-3 text-gray-500" />
             </button>
 
-            {showFontDropdown && (
-              <div
-                style={fontDropdownCoords ? { top: `${fontDropdownCoords.top}px`, left: `${fontDropdownCoords.left}px` } : undefined}
-                className={`fixed z-50 py-2 w-64 rounded-xl border shadow-2xl flex flex-col ${
-                  isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white border-black/[0.08] text-gray-800 shadow-black/10'
-                }`}>
-                {/* 폰트 업로드 */}
-                <div className="px-2 pb-1.5 border-b border-gray-500/10">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      fileInputRef.current?.click();
-                      setShowFontDropdown(false);
-                    }}
-                    className="w-full py-1.5 px-3 rounded-lg text-xs font-semibold text-center bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors"
-                  >
-                    + 폰트 업로드 하기
-                  </button>
-                </div>
-
-                {/* 최근 사용 폰트 */}
-                {recentFontIds.length > 0 && (
-                  <div className="px-2 py-1.5 border-b border-gray-500/10">
-                    <div className="text-[10px] text-gray-500 font-semibold px-2 mb-1">최근에 쓴 폰트</div>
-                    <div className="flex flex-col gap-0.5">
-                      {recentFontIds.slice(0, 3).map(fontId => {
-                        const font = allFonts.find(f => f.id === fontId);
-                        if (!font) return null;
-                        return (
-                          <button
-                            key={fontId}
-                            type="button"
-                            onClick={() => {
-                              execFormat('fontName', font.family);
-                              setShowFontDropdown(false);
-                            }}
-                            onMouseDown={e => e.preventDefault()}
-                            className={`w-full text-left px-2 py-1.5 rounded-lg text-xs hover:bg-white/[0.04] transition-colors ${
-                              currentFontFamily === font.family ? 'text-[#7480E2] font-bold' : ''
-                            }`}
-                          >
-                            {font.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+            {showFontDropdown &&
+              fontDropdownCoords &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={fontMenuPortalRef}
+                  style={{
+                    top: `${fontDropdownCoords.top}px`,
+                    left: `${fontDropdownCoords.left}px`,
+                    maxHeight: `${fontDropdownCoords.maxHeight}px`,
+                  }}
+                  className={`fixed z-[9980] py-2 w-64 rounded-xl border shadow-2xl flex flex-col overflow-hidden font-sans ${
+                    isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white border-black/[0.08] text-gray-800 shadow-black/10'
+                  }`}
+                >
+                  {/* 폰트 업로드 */}
+                  <div className="px-2 pb-1.5 border-b border-gray-500/10 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fileInputRef.current?.click();
+                        setShowFontDropdown(false);
+                      }}
+                      className="w-full py-1.5 px-3 rounded-lg text-xs font-semibold text-center bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors"
+                    >
+                      + 폰트 업로드 하기
+                    </button>
                   </div>
-                )}
 
-                {/* 전체 폰트 목록 */}
-                <div className="max-h-60 overflow-y-auto px-2 py-1">
-                  {Object.entries(groupedFonts).map(([category, fonts]) => (
-                    <div key={category} className="mb-2 last:mb-0">
-                      <div className="text-[9px] text-gray-500 font-bold px-2 py-0.5 uppercase tracking-wider">
-                        {FONT_CATEGORY_LABELS[category as keyof typeof FONT_CATEGORY_LABELS]}
-                      </div>
-                      <div className="flex flex-col gap-0.5 mt-0.5">
-                        {fonts.map(font => (
-                          <button
-                            key={font.id}
-                            type="button"
-                            onClick={() => {
-                              execFormat('fontName', font.family);
-                              setShowFontDropdown(false);
-                            }}
-                            onMouseDown={e => e.preventDefault()}
-                            className={`w-full text-left px-2 py-1.5 rounded-lg text-xs hover:bg-white/[0.04] transition-colors ${
-                              currentFontFamily === font.family ? 'text-[#7480E2] font-bold' : ''
-                            }`}
-                          >
-                            {font.label}
-                          </button>
-                        ))}
+                  {/* 최근 사용 폰트 */}
+                  {recentFontIds.length > 0 && (
+                    <div className="px-2 py-1.5 border-b border-gray-500/10 shrink-0">
+                      <div className="text-[10px] text-gray-500 font-semibold px-2 mb-1">최근에 쓴 폰트</div>
+                      <div className="flex flex-col gap-0.5">
+                        {recentFontIds.slice(0, 3).map(fontId => {
+                          const font = allFonts.find(f => f.id === fontId);
+                          if (!font) return null;
+                          return (
+                            <button
+                              key={fontId}
+                              type="button"
+                              onClick={() => {
+                                execFormat('fontName', font.family);
+                                setShowFontDropdown(false);
+                              }}
+                              onMouseDown={e => e.preventDefault()}
+                              className={`w-full text-left px-2 py-1.5 rounded-lg text-xs hover:bg-white/[0.04] transition-colors ${
+                                currentFontFamily === font.family ? 'text-[#7480E2] font-bold' : ''
+                              }`}
+                            >
+                              {font.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                  )}
+
+                  {/* 전체 폰트 목록 */}
+                  <div className="flex-1 min-h-0 overflow-y-auto px-2 py-1">
+                    {Object.entries(groupedFonts).map(([category, fonts]) => (
+                      <div key={category} className="mb-2 last:mb-0">
+                        <div className="text-[9px] text-gray-500 font-bold px-2 py-0.5 uppercase tracking-wider">
+                          {FONT_CATEGORY_LABELS[category as keyof typeof FONT_CATEGORY_LABELS]}
+                        </div>
+                        <div className="flex flex-col gap-0.5 mt-0.5">
+                          {fonts.map(font => (
+                            <button
+                              key={font.id}
+                              type="button"
+                              onClick={() => {
+                                execFormat('fontName', font.family);
+                                setShowFontDropdown(false);
+                              }}
+                              onMouseDown={e => e.preventDefault()}
+                              className={`w-full text-left px-2 py-1.5 rounded-lg text-xs hover:bg-white/[0.04] transition-colors ${
+                                currentFontFamily === font.family ? 'text-[#7480E2] font-bold' : ''
+                              }`}
+                            >
+                              {font.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>,
+                document.body
+              )}
           </div>
 
           <input
@@ -618,10 +786,12 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     setShowColorPicker(false);
                   } else {
                     const rect = e.currentTarget.getBoundingClientRect();
-                    setColorPickerPos({
-                      top: rect.bottom + window.scrollY + 6,
-                      left: rect.left + window.scrollX
+                    const clamped = computeClampedPopoverPosition(rect, 184, 48, {
+                      align: 'left',
+                      gap: 6,
+                      boundaryRect: getBoundaryRect(),
                     });
+                    setColorPickerPos({ top: clamped.top, left: clamped.left });
                     setShowColorPicker(true);
                     setShowBgColorPicker(false);
                   }
@@ -632,26 +802,31 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                 A
                 <ChevronDown className="w-2.5 h-2.5 ml-0.5" />
               </button>
-              {showColorPicker && colorPickerPos && (
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  style={{
-                    position: 'fixed',
-                    top: `${colorPickerPos.top}px`,
-                    left: `${colorPickerPos.left}px`,
-                  }}
-                  className={`z-[9999] p-2 rounded-lg border shadow-xl flex gap-1 ${isDark ? 'bg-[#1E1F22] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`}
-                >
-                  {['#EDEDEF', '#EF4444', '#F97316', '#FACC15', '#22C55E', '#3B82F6', '#A855F7', '#121316'].map(color => (
-                    <div
-                      key={color}
-                      onClick={() => { execFormat('foreColor', color); setShowColorPicker(false); }}
-                      className="w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border border-black/20"
-                      style={{ backgroundColor: color }}
-                    />
-                  ))}
-                </div>
-              )}
+              {showColorPicker &&
+                colorPickerPos &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div
+                    ref={colorMenuPortalRef}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      position: 'fixed',
+                      top: `${colorPickerPos.top}px`,
+                      left: `${colorPickerPos.left}px`,
+                    }}
+                    className={`z-[9980] p-2 rounded-lg border shadow-xl flex gap-1 ${isDark ? 'bg-[#1E1F22] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`}
+                  >
+                    {['#EDEDEF', '#EF4444', '#F97316', '#FACC15', '#22C55E', '#3B82F6', '#A855F7', '#121316'].map(color => (
+                      <div
+                        key={color}
+                        onClick={() => { execFormat('foreColor', color); setShowColorPicker(false); }}
+                        className="w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border border-black/20"
+                        style={{ backgroundColor: color }}
+                      />
+                    ))}
+                  </div>,
+                  document.body
+                )}
             </div>
 
             {/* 형광펜 효과 */}
@@ -664,10 +839,12 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     setShowBgColorPicker(false);
                   } else {
                     const rect = e.currentTarget.getBoundingClientRect();
-                    setBgColorPickerPos({
-                      top: rect.bottom + window.scrollY + 6,
-                      left: rect.left + window.scrollX
+                    const clamped = computeClampedPopoverPosition(rect, 184, 48, {
+                      align: 'left',
+                      gap: 6,
+                      boundaryRect: getBoundaryRect(),
                     });
+                    setBgColorPickerPos({ top: clamped.top, left: clamped.left });
                     setShowBgColorPicker(true);
                     setShowColorPicker(false);
                   }
@@ -678,40 +855,58 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                 <span className="bg-yellow-500 text-black px-0.5 rounded text-[10px]">ab</span>
                 <ChevronDown className="w-2.5 h-2.5 ml-0.5" />
               </button>
-              {showBgColorPicker && bgColorPickerPos && (
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  style={{
-                    position: 'fixed',
-                    top: `${bgColorPickerPos.top}px`,
-                    left: `${bgColorPickerPos.left}px`,
-                  }}
-                  className={`z-[9999] p-2 rounded-lg border shadow-xl flex gap-1 ${isDark ? 'bg-[#1E1F22] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`}
-                >
-                  {['transparent', '#3F3F46', '#FCA5A5', '#FED7AA', '#FEF08A', '#86EFAC', '#93C5FD', '#C084FC'].map(color => (
-                    <div
-                      key={color}
-                      onClick={() => { execFormat('hiliteColor', color); setShowBgColorPicker(false); }}
-                      className="w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border border-black/20"
-                      style={{ backgroundColor: color }}
-                      title={color === 'transparent' ? '지우기' : undefined}
-                    />
-                  ))}
-                </div>
-              )}
+              {showBgColorPicker &&
+                bgColorPickerPos &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div
+                    ref={bgColorMenuPortalRef}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      position: 'fixed',
+                      top: `${bgColorPickerPos.top}px`,
+                      left: `${bgColorPickerPos.left}px`,
+                    }}
+                    className={`z-[9980] p-2 rounded-lg border shadow-xl flex gap-1 ${isDark ? 'bg-[#1E1F22] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`}
+                  >
+                    {['transparent', '#3F3F46', '#FCA5A5', '#FED7AA', '#FEF08A', '#86EFAC', '#93C5FD', '#C084FC'].map(color => (
+                      <div
+                        key={color}
+                        onClick={() => { execFormat('hiliteColor', color); setShowBgColorPicker(false); }}
+                        className="w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border border-black/20"
+                        style={{ backgroundColor: color }}
+                        title={color === 'transparent' ? '지우기' : undefined}
+                      />
+                    ))}
+                  </div>,
+                  document.body
+                )}
             </div>
 
             <button
               onClick={() => execFormat('removeFormat')}
-              className={`px-1.5 py-1 rounded text-[10px] font-bold border transition-colors shrink-0 ${isDark ? 'border-white/[0.08] hover:bg-white/[0.04] text-gray-400' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-600'}`}
+              className={`px-1.5 py-1 rounded text-[10px] font-bold border transition-colors shrink-0 whitespace-nowrap ${isDark ? 'border-white/[0.08] hover:bg-white/[0.04] text-gray-400' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-600'}`}
               title="모든 스타일 서식 제거"
             >
               서식지우기
             </button>
           </div>
+          </div>
+          {showPrimaryRightScroll && (
+            <button
+              type="button"
+              onClick={() => handleScrollPrimaryToolbar('right')}
+              className={`absolute right-0 z-20 h-full px-1 flex items-center justify-center backdrop-blur-md transition-opacity ${
+                isDark ? 'bg-[#161719]/90 text-gray-300 hover:text-white' : 'bg-white/90 text-gray-600 hover:text-black'
+              }`}
+              title="오른쪽으로 슬라이드"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0 pl-2">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 pl-1">
           <div
             className={`w-2 h-2 rounded-full shrink-0 transition-colors ${editorSaveStatus === 'saved' ? 'bg-green-500' : 'bg-orange-500 animate-pulse'}`}
             title={editorSaveStatus === 'saved' ? '저장 완료' : '저장 중...'}
@@ -745,48 +940,69 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             {isFocusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
 
-          <div className="relative" ref={statsDropdownRef}>
+          <div className="relative shrink-0" ref={statsDropdownRef}>
             <button
-              onClick={() => setShowStatsDropdown(!showStatsDropdown)}
-              className={`px-3 py-1 rounded text-xs font-semibold border flex items-center gap-1 transition-all ${isDark
+              onClick={() => {
+                if (!showStatsDropdown && statsDropdownRef.current) {
+                  const rect = statsDropdownRef.current.getBoundingClientRect();
+                  setStatsDropdownCoords(
+                    computeClampedPopoverPosition(rect, 240, 210, {
+                      align: 'right',
+                      gap: 6,
+                      boundaryRect: getBoundaryRect(),
+                    })
+                  );
+                }
+                setShowStatsDropdown(!showStatsDropdown);
+              }}
+              className={`px-2.5 py-1 rounded text-xs font-semibold border flex items-center gap-1 whitespace-nowrap transition-all ${isDark
                 ? 'bg-[#1F2023] border-white/[0.08] text-gray-300 hover:text-white'
                 : 'bg-[#F3F4F6] border-black/[0.08] text-gray-700 hover:text-black'
                 }`}
             >
               {charCountWithSpaces.toLocaleString()}자
-              <ChevronDown className="w-3 h-3" />
+              <ChevronDown className="w-3 h-3 shrink-0" />
             </button>
 
-            {showStatsDropdown && (
-              <div
-                className={`absolute right-0 mt-2 z-40 p-4 rounded-xl border shadow-2xl w-60 flex flex-col gap-3 ${isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200' : 'bg-white border-black/[0.08] text-gray-800'}`}
-              >
-                <h4 className="text-xs font-bold border-b pb-1.5">
-                  상세 자수 통계
-                </h4>
+            {showStatsDropdown &&
+              statsDropdownCoords &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={statsMenuPortalRef}
+                  style={{
+                    top: `${statsDropdownCoords.top}px`,
+                    left: `${statsDropdownCoords.left}px`,
+                  }}
+                  className={`fixed z-[9980] p-4 rounded-xl border shadow-2xl w-60 flex flex-col gap-3 font-sans ${isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white border-black/[0.08] text-gray-800 shadow-black/10'}`}
+                >
+                  <h4 className="text-xs font-bold border-b border-gray-500/15 pb-1.5">
+                    상세 자수 통계
+                  </h4>
 
-                <div className="flex flex-col gap-1.5 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-gray-500">공백 포함 글자수</span>
-                    <span className="font-bold">{charCountWithSpaces.toLocaleString()}자</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-500">공백 제외 글자수</span>
-                    <span className="font-bold">{charCountWithoutSpaces.toLocaleString()}자</span>
-                  </div>
+                  <div className="flex flex-col gap-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">공백 포함 글자수</span>
+                      <span className="font-bold">{charCountWithSpaces.toLocaleString()}자</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">공백 제외 글자수</span>
+                      <span className="font-bold">{charCountWithoutSpaces.toLocaleString()}자</span>
+                    </div>
 
-                  <div className="border-t pt-2 mt-1">
-                    <div className="flex justify-between mb-1">
-                      <span className="text-gray-500 font-medium">목표 달성도 ({targetWordCount.toLocaleString()}자)</span>
-                      <span className="text-[#5E6AD2] font-bold">{progressPercent}%</span>
-                    </div>
-                    <div className={`w-full h-1.5 rounded-full overflow-hidden ${isDark ? 'bg-white/[0.06]' : 'bg-black/[0.06]'}`}>
-                      <div className="h-full bg-[#5E6AD2] rounded-full" style={{ width: `${progressPercent}%` }} />
+                    <div className="border-t border-gray-500/15 pt-2 mt-1">
+                      <div className="flex justify-between mb-1">
+                        <span className="text-gray-500 font-medium">목표 달성도 ({targetWordCount.toLocaleString()}자)</span>
+                        <span className="text-[#5E6AD2] font-bold">{progressPercent}%</span>
+                      </div>
+                      <div className={`w-full h-1.5 rounded-full overflow-hidden ${isDark ? 'bg-white/[0.06]' : 'bg-black/[0.06]'}`}>
+                        <div className="h-full bg-[#5E6AD2] rounded-full" style={{ width: `${progressPercent}%` }} />
+                      </div>
                     </div>
                   </div>
-                </div>
-              </div>
-            )}
+                </div>,
+                document.body
+              )}
           </div>
         </div>
       </div>
@@ -810,12 +1026,15 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           {/* 슬라이드 가능한 보조 설정 영역 */}
           <div
             ref={secondaryToolbarRef}
+            onScroll={closeAllPopovers}
             onWheel={(e) => {
               if (secondaryToolbarRef.current && e.deltaY !== 0 && !e.shiftKey) {
                 secondaryToolbarRef.current.scrollLeft += e.deltaY;
               }
             }}
-            className="px-6 py-2 flex items-center justify-between gap-6 text-xs overflow-x-auto flex-nowrap min-w-0 w-full scrollbar-none select-none"
+            className={`py-2 flex items-center justify-between gap-4 text-xs overflow-x-auto flex-nowrap min-w-0 w-full no-scrollbar select-none ${
+              showLeftScroll ? 'pl-7' : 'pl-4'
+            } ${showRightScroll ? 'pr-7' : 'pr-4'}`}
           >
             {/* 특수 편집 도구 */}
             <div className="flex items-center gap-2 shrink-0">
@@ -845,62 +1064,73 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                   onClick={() => {
                     if (!showExportDropdown && exportDropdownRef.current) {
                       const rect = exportDropdownRef.current.getBoundingClientRect();
-                      setExportDropdownCoords({
-                        top: rect.bottom + 4,
-                        left: rect.left
-                      });
+                      setExportDropdownCoords(
+                        computeClampedPopoverPosition(rect, 128, 132, {
+                          align: 'left',
+                          gap: 4,
+                          boundaryRect: getBoundaryRect(),
+                        })
+                      );
                     }
                     setShowExportDropdown(!showExportDropdown);
                   }}
-                  className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'} flex items-center gap-1`}
+                  className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 whitespace-nowrap ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'} flex items-center gap-1`}
                   title="원고 내보내기"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span className="text-[10px] font-semibold">내보내기</span>
                 </button>
 
-                {showExportDropdown && (
-                  <div
-                    style={exportDropdownCoords ? { top: `${exportDropdownCoords.top}px`, left: `${exportDropdownCoords.left}px` } : undefined}
-                    className={`fixed z-50 w-32 py-1 rounded-lg border shadow-xl text-xs flex flex-col backdrop-blur-md ${
-                      isDark ? 'bg-[#1E1F22]/95 border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white/95 border-black/[0.08] text-gray-800 shadow-black/10'
-                    }`}
-                  >
-                    <button
-                      onClick={() => {
-                        setShowExportDropdown(false);
-                        handleExportDocument('txt');
+                {showExportDropdown &&
+                  exportDropdownCoords &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
+                    <div
+                      ref={exportMenuPortalRef}
+                      style={{
+                        top: `${exportDropdownCoords.top}px`,
+                        left: `${exportDropdownCoords.left}px`,
                       }}
-                      className={`w-full text-left px-3.5 py-2 transition-colors ${
-                        isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'
+                      className={`fixed z-[9980] w-32 py-1 rounded-lg border shadow-xl text-xs flex flex-col backdrop-blur-md font-sans ${
+                        isDark ? 'bg-[#1E1F22]/95 border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white/95 border-black/[0.08] text-gray-800 shadow-black/10'
                       }`}
                     >
-                      TXT 파일
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowExportDropdown(false);
-                        handleExportDocument('md');
-                      }}
-                      className={`w-full text-left px-3.5 py-2 transition-colors ${
-                        isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'
-                      }`}
-                    >
-                      Markdown
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowExportDropdown(false);
-                        handleExportDocument('docx');
-                      }}
-                      className={`w-full text-left px-3.5 py-2 transition-colors ${
-                        isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'
-                      }`}
-                    >
-                      MS Word
-                    </button>
-                  </div>
-                )}
+                      <button
+                        onClick={() => {
+                          setShowExportDropdown(false);
+                          handleExportDocument('txt');
+                        }}
+                        className={`w-full text-left px-3.5 py-2 transition-colors ${
+                          isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'
+                        }`}
+                      >
+                        TXT 파일
+                      </button>
+                      <button
+                        onClick={() => {
+                          setShowExportDropdown(false);
+                          handleExportDocument('md');
+                        }}
+                        className={`w-full text-left px-3.5 py-2 transition-colors ${
+                          isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'
+                        }`}
+                      >
+                        Markdown
+                      </button>
+                      <button
+                        onClick={() => {
+                          setShowExportDropdown(false);
+                          handleExportDocument('docx');
+                        }}
+                        className={`w-full text-left px-3.5 py-2 transition-colors ${
+                          isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'
+                        }`}
+                      >
+                        MS Word
+                      </button>
+                    </div>,
+                    document.body
+                  )}
               </div>
 
               {/* 복선 관리 드롭다운 */}
@@ -909,14 +1139,17 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                   onClick={() => {
                     if (!showForeshadowingDropdown && foreshadowingDropdownRef.current) {
                       const rect = foreshadowingDropdownRef.current.getBoundingClientRect();
-                      setForeshadowingDropdownCoords({
-                        top: rect.bottom + 4,
-                        left: rect.left
-                      });
+                      setForeshadowingDropdownCoords(
+                        computeClampedPopoverPosition(rect, 144, 132, {
+                          align: 'left',
+                          gap: 4,
+                          boundaryRect: getBoundaryRect(),
+                        })
+                      );
                     }
                     setShowForeshadowingDropdown(!showForeshadowingDropdown);
                   }}
-                  className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 ${
+                  className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 whitespace-nowrap ${
                     isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'
                   } flex items-center gap-1.5 transition-colors relative`}
                   title={hasDueForeshadowing ? "회수 시점이 도달한 복선이 있습니다! 클릭하여 복선 회수" : "복선 관리 (설치 및 회수)"}
@@ -934,52 +1167,59 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                   <ChevronDown className="w-2.5 h-2.5 opacity-60" />
                 </button>
 
-                {showForeshadowingDropdown && (
-                  <div
-                    style={foreshadowingDropdownCoords ? { top: `${foreshadowingDropdownCoords.top}px`, left: `${foreshadowingDropdownCoords.left}px` } : undefined}
-                    className={`fixed z-50 w-36 py-1 rounded-xl border shadow-xl text-xs flex flex-col gap-0.5 backdrop-blur-md ${
-                      isDark ? 'bg-[#1E1F22]/95 border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white/95 border-black/[0.08] text-gray-800 shadow-black/10'
-                    }`}
-                    onMouseLeave={() => setShowForeshadowingDropdown(false)}
-                  >
-                    <button
-                      onClick={() => {
-                        setShowForeshadowingDropdown(false);
-                        setShowPlantModal(true);
+                {showForeshadowingDropdown &&
+                  foreshadowingDropdownCoords &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
+                    <div
+                      ref={foreshadowingMenuPortalRef}
+                      style={{
+                        top: `${foreshadowingDropdownCoords.top}px`,
+                        left: `${foreshadowingDropdownCoords.left}px`,
                       }}
-                      className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
-                        isDark ? 'text-gray-200' : 'text-gray-800'
+                      className={`fixed z-[9980] w-36 py-1 rounded-xl border shadow-xl text-xs flex flex-col gap-0.5 backdrop-blur-md font-sans ${
+                        isDark ? 'bg-[#1E1F22]/95 border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white/95 border-black/[0.08] text-gray-800 shadow-black/10'
                       }`}
                     >
-                      <GitCommit className="w-3.5 h-3.5 text-[#7480E2]" />
-                      <span>복선 설치</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowForeshadowingDropdown(false);
-                        setShowResolveModal(true);
-                      }}
-                      className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
-                        isDark ? 'text-gray-200' : 'text-gray-800'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>복선 회수</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowForeshadowingDropdown(false);
-                        setShowForeshadowingListModal(true);
-                      }}
-                      className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
-                        isDark ? 'text-gray-200' : 'text-gray-800'
-                      }`}
-                    >
-                      <ListOrdered className="w-3.5 h-3.5 text-[#7480E2]" />
-                      <span>복선 목록</span>
-                    </button>
-                  </div>
-                )}
+                      <button
+                        onClick={() => {
+                          setShowForeshadowingDropdown(false);
+                          setShowPlantModal(true);
+                        }}
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
+                          isDark ? 'text-gray-200' : 'text-gray-800'
+                        }`}
+                      >
+                        <GitCommit className="w-3.5 h-3.5 text-[#7480E2]" />
+                        <span>복선 설치</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setShowForeshadowingDropdown(false);
+                          setShowResolveModal(true);
+                        }}
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
+                          isDark ? 'text-gray-200' : 'text-gray-800'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>복선 회수</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setShowForeshadowingDropdown(false);
+                          setShowForeshadowingListModal(true);
+                        }}
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
+                          isDark ? 'text-gray-200' : 'text-gray-800'
+                        }`}
+                      >
+                        <ListOrdered className="w-3.5 h-3.5 text-[#7480E2]" />
+                        <span>복선 목록</span>
+                      </button>
+                    </div>,
+                    document.body
+                  )}
               </div>
 
               {/* 에디터 본문 아카이브 설정 인라인 툴팁 토글 */}
@@ -1061,59 +1301,71 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
               <div className={`w-[1px] h-3 ${isDark ? 'bg-white/[0.08]' : 'bg-black/[0.08]'}`} />
 
-              <div className="relative" ref={snapshotDropdownRef}>
+              <div className="relative shrink-0" ref={snapshotDropdownRef}>
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
                     if (!showSnapshotDropdown && snapshotDropdownRef.current) {
                       const rect = snapshotDropdownRef.current.getBoundingClientRect();
-                      setSnapshotDropdownCoords({
-                        top: rect.bottom + 4,
-                        left: rect.left
-                      });
+                      setSnapshotDropdownCoords(
+                        computeClampedPopoverPosition(rect, 148, 92, {
+                          align: 'right',
+                          gap: 4,
+                          boundaryRect: getBoundaryRect(),
+                        })
+                      );
                     }
                     setShowSnapshotDropdown(!showSnapshotDropdown);
                   }}
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${isDark ? 'border-white/[0.08] hover:bg-white/[0.04] text-gray-300' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-700'}`}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap transition-colors ${isDark ? 'border-white/[0.08] hover:bg-white/[0.04] text-gray-300' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-700'}`}
                   title="스냅샷 관리"
                 >
                   버전 스냅샷
                 </button>
 
-                {showSnapshotDropdown && (
-                  <div
-                    style={snapshotDropdownCoords ? { top: `${snapshotDropdownCoords.top}px`, left: `${snapshotDropdownCoords.left}px` } : undefined}
-                    className={`fixed z-50 py-1 w-32 rounded-xl border shadow-2xl flex flex-col gap-0.5 backdrop-blur-md ${
-                      isDark ? 'bg-[#1E1F22]/95 border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white/95 border-black/[0.08] text-gray-800 shadow-black/10'
-                    }`}
-                    onMouseLeave={() => setShowSnapshotDropdown(false)}
-                  >
-                    <button
-                      onClick={() => {
-                        setShowSnapshotDropdown(false);
-                        handleCreateSnapshot();
+                {showSnapshotDropdown &&
+                  snapshotDropdownCoords &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
+                    <div
+                      ref={snapshotMenuPortalRef}
+                      style={{
+                        top: `${snapshotDropdownCoords.top}px`,
+                        left: `${snapshotDropdownCoords.left}px`,
                       }}
-                      className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center leading-normal ${isDark ? 'text-gray-200' : 'text-gray-800'}`}
+                      className={`fixed z-[9980] py-1 w-[148px] rounded-xl border shadow-2xl flex flex-col gap-0.5 backdrop-blur-md font-sans ${
+                        isDark ? 'bg-[#1E1F22]/95 border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white/95 border-black/[0.08] text-gray-800 shadow-black/10'
+                      }`}
                     >
-                      💾 수동 저장
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowSnapshotDropdown(false);
-                        handleOpenAutoSaveModal();
-                      }}
-                      className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center leading-normal ${isDark ? 'text-gray-200' : 'text-gray-800'}`}
-                    >
-                      ⚙️ 자동 저장 설정
-                    </button>
-                  </div>
-                )}
+                      <button
+                        onClick={() => {
+                          setShowSnapshotDropdown(false);
+                          handleCreateSnapshot();
+                        }}
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 whitespace-nowrap leading-normal ${isDark ? 'text-gray-200' : 'text-gray-800'}`}
+                      >
+                        <Save className="w-3.5 h-3.5 text-[#7480E2] shrink-0" />
+                        <span>수동 저장</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setShowSnapshotDropdown(false);
+                          handleOpenAutoSaveModal();
+                        }}
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 whitespace-nowrap leading-normal ${isDark ? 'text-gray-200' : 'text-gray-800'}`}
+                      >
+                        <Settings className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                        <span>자동 저장 설정</span>
+                      </button>
+                    </div>,
+                    document.body
+                  )}
               </div>
 
               {historySnapshotsCount > 0 && (
                 <button
                   onClick={() => setShowHistoryModal(true)}
-                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#5E6AD2]/10 text-[#7480E2] hover:bg-[#5E6AD2]/20 shrink-0"
+                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#5E6AD2]/10 text-[#7480E2] hover:bg-[#5E6AD2]/20 shrink-0 whitespace-nowrap"
                   title="버전 기록 목록 열기"
                 >
                   이력 ({historySnapshotsCount})

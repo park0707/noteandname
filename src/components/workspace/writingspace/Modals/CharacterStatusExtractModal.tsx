@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Sparkles,
   X,
@@ -152,7 +153,7 @@ export default function CharacterStatusExtractModal({
     setDrafts(mapped);
   }, [extractionResult, characters, characterHistoryLogs, chapterOrder]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const selectedCount = drafts.filter(
     d => d.selected && (d.narrativeSummary.trim().length > 0 || d.eventTitle.trim().length > 0)
@@ -186,10 +187,14 @@ export default function CharacterStatusExtractModal({
     onApproveSelected(payload);
   };
 
-  return (
-    <div className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-in fade-in duration-150">
+  return createPortal(
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[9990] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-in fade-in duration-150 font-sans"
+    >
       <div
-        className={`w-full max-w-3xl max-h-[86vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
+        onClick={e => e.stopPropagation()}
+        className={`w-full max-w-3xl max-h-[88vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
           isDark
             ? 'bg-[#121318] border-white/[0.1] text-[#EDEDEF]'
             : 'bg-white border-black/[0.1] text-[#121316]'
@@ -423,6 +428,7 @@ export default function CharacterStatusExtractModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

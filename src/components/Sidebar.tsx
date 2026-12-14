@@ -13,7 +13,8 @@ import {
   ChevronLeft,
   Compass,
   FileText,
-  Archive
+  Archive,
+  Settings
 } from 'lucide-react';
 
 interface Project {
@@ -30,6 +31,7 @@ interface SidebarProps {
   onFeatureSelect: (feature: string) => void;
   selectedProject: Project | null;
   onBackToProjects: () => void;
+  onOpenProjectSettings?: () => void;
 }
 
 export default function Sidebar({
@@ -37,7 +39,8 @@ export default function Sidebar({
   activeFeature,
   onFeatureSelect,
   selectedProject,
-  onBackToProjects
+  onBackToProjects,
+  onOpenProjectSettings
 }: SidebarProps) {
   const { user } = useAuth();
   const isDark = themeMode === 'dark';
@@ -45,7 +48,7 @@ export default function Sidebar({
   const [showMyPage, setShowMyPage] = useState(false);
 
   const navItems = [
-    { id: 'dashboard', icon: LayoutDashboard, label: selectedProject ? '프로젝트 홈' : '대시보드' },
+    ...(!selectedProject ? [{ id: 'projects', icon: LayoutDashboard, label: '내 프로젝트' }] : []),
     { id: 'editor', icon: FileText, label: '집필실', badge: selectedProject ? undefined : '선택 필요' },
     { id: 'archive', icon: Archive, label: '아카이브', badge: selectedProject ? undefined : '선택 필요' },
     { id: 'naming', icon: Sparkles, label: 'AI 작명 엔진', badge: selectedProject ? undefined : '선택 필요' },
@@ -98,33 +101,75 @@ export default function Sidebar({
         </button>
       </div>
 
-      {/* 프로젝트 뒤로가기 버튼 */}
+      {/* 프로젝트 뒤로가기 및 작품 설정 버튼 */}
       {selectedProject && (
-        <div className={`flex justify-center shrink-0 ${collapsed ? 'px-2' : 'px-3 py-2'}`}>
+        <div className={`flex flex-col gap-1.5 shrink-0 border-b border-inherit ${collapsed ? 'px-2 py-2.5 items-center' : 'px-3 py-2.5'}`}>
           {collapsed ? (
-            <button
-              onClick={onBackToProjects}
-              title="프로젝트 목록으로"
-              className={`w-10 h-10 rounded-xl flex items-center justify-center border mt-2 transition-all duration-150 ${
-                isDark
-                  ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
-                  : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
-              }`}
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
+            <>
+              <button
+                onClick={onBackToProjects}
+                title="프로젝트 목록으로"
+                className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-150 ${
+                  isDark
+                    ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
+                    : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
+                }`}
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              {onOpenProjectSettings && (
+                <button
+                  onClick={onOpenProjectSettings}
+                  title={`${selectedProject.name} — 작품 설정`}
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-150 ${
+                    isDark
+                      ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
+                      : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
+                  }`}
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              )}
+            </>
           ) : (
-            <button
-              onClick={onBackToProjects}
-              className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 border transition-all duration-150 ${
-                isDark
-                  ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
-                  : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
-              }`}
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              프로젝트 목록
-            </button>
+            <>
+              <button
+                onClick={onBackToProjects}
+                className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border transition-all duration-150 ${
+                  isDark
+                    ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
+                    : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
+                }`}
+              >
+                <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>프로젝트 목록</span>
+              </button>
+              <div
+                className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 border ${
+                  isDark ? 'border-white/[0.06] bg-white/[0.03]' : 'border-black/[0.06] bg-black/[0.02]'
+                }`}
+              >
+                <span
+                  title={selectedProject.name}
+                  className={`text-xs font-bold truncate ${isDark ? 'text-white' : 'text-[#121316]'}`}
+                >
+                  {selectedProject.name}
+                </span>
+                {onOpenProjectSettings && (
+                  <button
+                    onClick={onOpenProjectSettings}
+                    title="작품 설정"
+                    className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                      isDark
+                        ? 'text-[#A1A1AA] hover:bg-white/[0.08] hover:text-white'
+                        : 'text-[#55555A] hover:bg-black/[0.06] hover:text-[#121316]'
+                    }`}
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </>
           )}
         </div>
       )}
@@ -134,7 +179,10 @@ export default function Sidebar({
         collapsed ? 'px-2 items-center' : 'px-3'
       }`}>
         {navItems.map((item) => {
-          const isActive = activeFeature === item.id || (item.id === 'archive' && activeFeature === 'history');
+          const isActive =
+            activeFeature === item.id ||
+            (item.id === 'archive' && activeFeature === 'history') ||
+            (item.id === 'projects' && !selectedProject && activeFeature !== 'info');
           const isDisabled = !!item.badge && !selectedProject;
           const IconComponent = item.icon;
 

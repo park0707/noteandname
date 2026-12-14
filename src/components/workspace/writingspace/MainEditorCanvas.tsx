@@ -84,29 +84,28 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
         }
         editorRef.current?.focus();
       }}
-      className="flex-1 overflow-y-auto px-6 py-10 flex justify-center cursor-text editor-scroll-container relative"
+      className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-8 flex justify-center cursor-text editor-scroll-container relative min-w-0"
     >
       <div
-        className={`w-full flex flex-col ${
+        className={`w-full min-w-0 flex flex-col ${
           editorWidth === 'narrow' ? 'max-w-xl' : editorWidth === 'wide' ? 'max-w-5xl' : 'max-w-3xl'
         }`}
         style={{
           fontFamily: editorFontFamily,
           fontSize: '16px',
           lineHeight: lineHeight,
-          paddingTop: '1rem',
-          paddingBottom: typewriterMode ? 'calc(50vh - 3rem)' : '3rem',
+          paddingTop: '0.25rem',
+          paddingBottom: typewriterMode ? 'calc(50vh - 3rem)' : '2.5rem',
           transition: 'padding-bottom 0.2s ease-out'
         }}
       >
-        <div className="px-4 pb-4">
+        <div className="px-2 sm:px-4 pb-3 min-w-0">
           <input
             type="text"
             value={activeEpisode.title}
             onChange={e => handleTitleChange(e.target.value)}
             placeholder="제목 없음"
-            style={{ fontSize: '28px' }}
-            className={`w-full font-heading font-bold bg-transparent outline-none border-b border-transparent focus:border-[#5E6AD2]/50 pb-2 transition-all ${
+            className={`w-full min-w-0 text-xl sm:text-[28px] font-heading font-bold bg-transparent outline-none border-b border-transparent focus:border-[#5E6AD2]/50 pb-2 transition-all ${
               editorTheme === 'light' ? 'text-black placeholder-gray-300' : editorTheme === 'sepia' ? 'text-[#5B4636] placeholder-[#B5A58A]' : 'text-white placeholder-gray-700'
             }`}
           />
@@ -116,7 +115,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
             <div
               data-chronology-bar="true"
               style={{ fontFamily: 'var(--font-body)' }}
-              className={`mt-2 flex items-center gap-2 flex-wrap text-[11px] ${
+              className={`mt-2 flex items-center gap-2 flex-wrap min-w-0 text-[11px] ${
                 editorTheme === 'light'
                   ? 'text-gray-500'
                   : editorTheme === 'sepia'
@@ -148,7 +147,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
                     }}
                     onBlur={commitEraNameEdit}
                     placeholder="연호명 (예: 성광력, 제국력)"
-                    className={`w-36 px-2 py-0.5 rounded-md border text-[11px] font-semibold outline-none transition-colors ${
+                    className={`w-28 sm:w-36 max-w-full min-w-0 px-2 py-0.5 rounded-md border text-[11px] font-semibold outline-none transition-colors ${
                       editorTheme === 'light'
                         ? 'bg-white border-[#5E6AD2] text-gray-900'
                         : editorTheme === 'sepia'
@@ -212,7 +211,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
                     : '연도 입력'
                 }
                 title="비워두면 직전 회차 또는 작품 기준 연도를 자동 상속합니다"
-                className={`w-24 px-2 py-0.5 rounded-md border text-[11px] font-medium outline-none transition-colors ${
+                className={`w-20 sm:w-24 max-w-full min-w-0 px-2 py-0.5 rounded-md border text-[11px] font-medium outline-none transition-colors ${
                   editorTheme === 'light'
                     ? 'bg-black/[0.03] border-black/[0.08] text-gray-800 focus:border-[#5E6AD2]'
                     : editorTheme === 'sepia'
@@ -230,7 +229,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
                   );
                 }}
                 placeholder="보조 시점 메모 (예: 봄, 3년 후)"
-                className={`w-44 px-2 py-0.5 rounded-md border text-[11px] font-medium outline-none transition-colors ${
+                className={`w-36 sm:w-44 min-w-[96px] max-w-full px-2 py-0.5 rounded-md border text-[11px] font-medium outline-none transition-colors ${
                   editorTheme === 'light'
                     ? 'bg-black/[0.03] border-black/[0.08] text-gray-800 focus:border-[#5E6AD2]'
                     : editorTheme === 'sepia'
@@ -242,7 +241,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
           )}
         </div>
 
-        <div className="flex-1 px-4 pb-12 h-auto">
+        <div className="flex-1 px-2 sm:px-4 pb-10 h-auto min-w-0">
           <style>{`
             .novela-editor-content p, .novela-editor-content div {
               margin-bottom: 0;
@@ -267,21 +266,6 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               border-radius: 0 8px 8px 0;
               opacity: 0.85;
             }
-            .novela-editor-content table {
-              border-collapse: collapse;
-              margin: 16px 0;
-              font-size: 0.9em;
-            }
-            .novela-editor-content th {
-              background-color: rgba(94, 106, 210, 0.1);
-              font-weight: bold;
-              border: 1px solid rgba(128, 128, 128, 0.2);
-              padding: 8px 12px;
-            }
-            .novela-editor-content td {
-              border: 1px solid rgba(128, 128, 128, 0.2);
-              padding: 8px 12px;
-            }
             .novela-editor-content a {
               color: #5E6AD2;
               text-decoration: underline;
@@ -292,6 +276,12 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               text-decoration-style: dotted;
               text-decoration-color: rgba(94, 106, 210, 0.65);
               text-underline-offset: 3px;
+            }
+            ::highlight(novelflow-search-match) {
+              background-color: rgba(250, 204, 21, 0.28);
+            }
+            ::highlight(novelflow-search-active) {
+              background-color: rgba(249, 115, 22, 0.55);
             }
           `}</style>
           <div

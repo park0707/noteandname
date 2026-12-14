@@ -1,4 +1,5 @@
-import { X, CheckCircle2, Circle, AlertCircle } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { X, CheckCircle2, Circle, AlertCircle, Flame, Clock } from 'lucide-react';
 import type { Foreshadowing } from '../../types';
 
 interface ResolveForeshadowingModalProps {
@@ -18,7 +19,7 @@ export default function ResolveForeshadowingModal({
   onResolve,
   currentChapterNumber = 1
 }: ResolveForeshadowingModalProps) {
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const unresolvedList = foreshadowings.filter(f => !f.isResolved);
 
@@ -33,10 +34,14 @@ export default function ResolveForeshadowingModal({
 
   const dueCount = unresolvedList.filter(f => f.targetChapter <= currentChapterNumber).length;
 
-  return (
-    <div className="fixed inset-[#00000080] z-[9999] flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in">
+  return createPortal(
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in font-sans"
+    >
       <div
-        className={`w-full max-w-xl rounded-2xl border p-6 shadow-2xl transition-all flex flex-col max-h-[80vh] ${
+        onClick={e => e.stopPropagation()}
+        className={`w-full max-w-xl max-h-[88vh] rounded-2xl border p-5 sm:p-6 shadow-2xl transition-all flex flex-col overflow-hidden ${
           isDark
             ? 'bg-[#18191C] border-white/[0.08] text-gray-200'
             : 'bg-white border-black/[0.08] text-gray-800'
@@ -44,27 +49,29 @@ export default function ResolveForeshadowingModal({
       >
         {/* 모달 헤더 */}
         <div className="flex items-center justify-between pb-4 border-b border-gray-500/10 shrink-0">
-          <div className="flex items-center gap-2">
-            <div className={`p-2 rounded-xl ${dueCount > 0 ? 'bg-red-500/15 text-red-400' : 'bg-emerald-500/10 text-emerald-400'}`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <div className={`p-2 rounded-xl shrink-0 ${dueCount > 0 ? 'bg-red-500/15 text-red-400' : 'bg-emerald-500/10 text-emerald-400'}`}>
               <CheckCircle2 className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-sm font-bold">복선 회수 관리</h3>
                 {dueCount > 0 && (
-                  <span className="px-2 py-0.5 bg-red-500/20 text-red-400 border border-red-500/30 text-[10px] font-bold rounded-full animate-pulse">
-                    🔥 현재 문서 회수 대상 {dueCount}건
+                  <span className="px-2 py-0.5 bg-red-500/20 text-red-400 border border-red-500/30 text-[10px] font-bold rounded-full animate-pulse inline-flex items-center gap-1">
+                    <Flame className="w-3 h-3 shrink-0" />
+                    <span>현재 문서 회수 대상 {dueCount}건</span>
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-gray-500 mt-0.5">
+              <p className="text-[11px] text-gray-500 mt-0.5 truncate">
                 현재 문서([{currentChapterNumber}화]) 시점에서 회수해야 할 복선과 추후 회수 예정 복선을 한눈에 파악합니다.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className={`p-1.5 rounded-lg text-gray-400 hover:text-white transition-colors ${
+            className={`p-1.5 rounded-lg text-gray-400 hover:text-white shrink-0 transition-colors ${
               isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-black/[0.06]'
             }`}
           >
@@ -73,7 +80,7 @@ export default function ResolveForeshadowingModal({
         </div>
 
         {/* 미회수 복선 리스트 */}
-        <div className="flex-1 overflow-y-auto py-4 flex flex-col gap-3 scrollbar-thin">
+        <div className="flex-1 min-h-0 overflow-y-auto py-4 flex flex-col gap-3 scrollbar-thin">
           {sortedList.length === 0 ? (
             <div className={`p-8 rounded-xl border border-dashed text-center flex flex-col items-center justify-center gap-2 ${
               isDark ? 'border-white/[0.08] text-gray-500' : 'border-black/[0.08] text-gray-400'
@@ -108,12 +115,14 @@ export default function ResolveForeshadowingModal({
                           {fs.title}
                         </h4>
                         {isDueNow ? (
-                          <span className="px-2 py-0.5 text-[9px] font-extrabold rounded-lg bg-red-500/20 text-red-400 border border-red-500/40 flex items-center gap-1 shadow-xs animate-pulse">
-                            🔥 현재 회차 회수 대상 ({fs.targetChapter}화 목표)
+                          <span className="px-2 py-0.5 text-[9px] font-extrabold rounded-lg bg-red-500/20 text-red-400 border border-red-500/40 inline-flex items-center gap-1 shadow-xs animate-pulse">
+                            <Flame className="w-2.5 h-2.5 shrink-0" />
+                            <span>현재 회차 회수 대상 ({fs.targetChapter}화 목표)</span>
                           </span>
                         ) : (
-                          <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-gray-500/15 text-gray-400 border border-gray-500/20">
-                            📌 추후 회수 예정 ({remainingChapters}화 남음 / {fs.targetChapter}화 목표)
+                          <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-gray-500/15 text-gray-400 border border-gray-500/20 inline-flex items-center gap-1">
+                            <Clock className="w-2.5 h-2.5 shrink-0" />
+                            <span>추후 회수 예정 ({remainingChapters}화 남음 / {fs.targetChapter}화 목표)</span>
                           </span>
                         )}
                       </div>
@@ -132,14 +141,14 @@ export default function ResolveForeshadowingModal({
 
                   <button
                     onClick={() => onResolve(fs.id)}
-                    className={`px-3.5 py-2 text-white text-xs font-bold rounded-xl transition-all shadow-md shrink-0 flex items-center gap-1.5 ${
+                    className={`px-3.5 py-2 text-white text-xs font-bold rounded-xl transition-all shadow-md shrink-0 whitespace-nowrap flex items-center gap-1.5 ${
                       isDueNow
                         ? 'bg-red-600 hover:bg-red-500 shadow-red-600/30 animate-bounce-subtle'
                         : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20'
                     }`}
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {isDueNow ? '🔥 즉시 회수' : '복선 회수'}
+                    {isDueNow ? <Flame className="w-3.5 h-3.5 shrink-0" /> : <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                    <span>{isDueNow ? '즉시 회수' : '복선 회수'}</span>
                   </button>
                 </div>
               );
@@ -150,6 +159,7 @@ export default function ResolveForeshadowingModal({
         {/* Footer */}
         <div className="pt-3 border-t border-gray-500/10 flex justify-end shrink-0">
           <button
+            type="button"
             onClick={onClose}
             className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
               isDark ? 'hover:bg-white/[0.06] text-gray-400' : 'hover:bg-black/[0.06] text-gray-600'
@@ -159,6 +169,7 @@ export default function ResolveForeshadowingModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

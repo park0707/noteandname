@@ -125,6 +125,18 @@ button {
     scrollbar-color: rgba(255, 255, 255, 0.25) rgba(0, 0, 0, 0.2);
 }
 
+/* 가로 스크롤바 숨김 전용 유틸리티 (unlayered 전역 스크롤바 규칙보다 우선 적용) */
+.no-scrollbar {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+}
+
 /* 3. 레이아웃 컨테이너 */
 .app-container {
     display: grid;

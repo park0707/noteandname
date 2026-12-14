@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { FileText } from 'lucide-react';
 import type {
@@ -45,7 +45,15 @@ import {
 import type { CharacterExtractionResult } from '../../services/characterHistoryAiService';
 
 // Import shared editor utilities
-import { formatSnapshotTimestamp } from './writingspace/editorUtils';
+import {
+  formatSnapshotTimestamp,
+  findTextRangesInElement,
+  countTextMatchesInHtml,
+  replaceAllTextInHtml,
+  syncSearchCssHighlights,
+  clearSearchCssHighlights,
+  scrollRangeIntoEditorView,
+} from './writingspace/editorUtils';
 import { getOrderedDocumentList } from './utils';
 
 interface WritingSpaceProps {
@@ -80,7 +88,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setSelectedEpisodeId,
     editorSaveStatus,
     isDark,
-    targetWordCount = 3000,
+    targetWordCount = 5000,
     foreshadowings,
     setForeshadowings,
     archiveItems = [],
@@ -93,9 +101,13 @@ export default function WritingSpace(props: WritingSpaceProps) {
   } = props;
 
   const { user } = useAuth();
-  const { showAlert } = useAlertConfirm();
+  const { showAlert, showConfirm } = useAlertConfirm();
 
   const activeEpisode = episodes.find(ep => ep.id === selectedEpisodeId) || null;
+  const activeEpisodeRef = useRef<Episode | null>(activeEpisode);
+  activeEpisodeRef.current = activeEpisode;
+  const hasActiveEpisode = Boolean(activeEpisode);
+  const userId = user?.id ?? null;
   const orderedDocs = getOrderedDocumentList(episodes);
   const foundDocIdx = selectedEpisodeId ? orderedDocs.findIndex(ep => ep.id === selectedEpisodeId) : -1;
   const activeEpisodeIndex = foundDocIdx >= 0 ? foundDocIdx + 1 : 1;
@@ -164,6 +176,29 @@ export default function WritingSpace(props: WritingSpaceProps) {
   // Local editor configurations & layout states
   const [isFocusMode, setIsFocusMode] = useState(false);
   const [innerSidebarCollapsed, setInnerSidebarCollapsed] = useState(false);
+  const [isCompactPanel, setIsCompactPanel] = useState(false);
+  const writingContainerRef = useRef<HTMLDivElement | null>(null);
+  const wasCompactPanelRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const el = writingContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+
+    const updatePanelMode = () => {
+      const width = el.getBoundingClientRect().width;
+      const nextCompact = width > 0 && width < 580;
+      setIsCompactPanel(nextCompact);
+      if (nextCompact && !wasCompactPanelRef.current) {
+        setInnerSidebarCollapsed(true);
+      }
+      wasCompactPanelRef.current = nextCompact;
+    };
+
+    updatePanelMode();
+    const ro = new ResizeObserver(updatePanelMode);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const [characterTooltipEnabled, setCharacterTooltipEnabled] = useState<boolean>(() => {
     if (!selectedProject.id) return true;
     const saved = localStorage.getItem(`novelflow_char_tooltip_enabled_${selectedProject.id}`);
@@ -213,10 +248,18 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
   const [showFindReplace, setShowFindReplace] = useState(false);
   const [isReplaceMode, setIsReplaceMode] = useState(false);
+  const [searchScope, setSearchScope] = useState<'current' | 'all'>('current');
   const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const [totalSearchMatches, setTotalSearchMatches] = useState(0);
+  const searchInstanceIdRef = useRef<string>(`srch-${Math.random().toString(36).slice(2, 10)}`);
+  const pendingSearchJumpRef = useRef<{
+    episodeId: string;
+    localIndex: number;
+    globalIndex: number;
+  } | null>(null);
+  const lastSearchResetKeyRef = useRef<string>('');
 
   const [historySnapshots, setHistorySnapshots] = useState<Snapshot[]>([]);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
@@ -570,20 +613,23 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const [snapshotMemoEditId, setSnapshotMemoEditId] = useState<string | null>(null);
   const [snapshotMemoEditValue, setSnapshotMemoEditValue] = useState('');
 
-  // Sync editorRef.innerHTML when selectedEpisodeId or activeEpisode.content changes
+  // Sync editorRef.innerHTML when selectedEpisodeId, activeEpisode.content, or diff mode changes
   useEffect(() => {
-    if (editorRef.current && activeEpisode) {
+    if (!isDiffMode && editorRef.current && activeEpisode) {
       if (editorRef.current.innerHTML !== activeEpisode.content) {
         editorRef.current.innerHTML = activeEpisode.content || '';
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedEpisodeId, activeEpisode?.content]);
+  }, [selectedEpisodeId, activeEpisode?.content, isDiffMode]);
 
   // Load and sync snapshots
   useEffect(() => {
+    let isCancelled = false;
+
     const loadSnapshots = async () => {
-      if (!selectedEpisodeId || !activeEpisode) {
+      const currentEpisode = activeEpisodeRef.current;
+      if (!selectedEpisodeId || !hasActiveEpisode || !currentEpisode) {
         setHistorySnapshots([]);
         setLastSnapshotWordCount(0);
         loadedEpisodeIdRef.current = selectedEpisodeId;
@@ -591,7 +637,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       }
 
       const snapKey = `novelflow_snapshots_${selectedProject.id}_${selectedEpisodeId}`;
-      const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+      const isGuest = !userId || userId === 'guest-user-id' || selectedProject.id.startsWith('mock-');
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
@@ -614,7 +660,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
         } else {
           setHistorySnapshots([]);
         }
-        const cleanText = activeEpisode.content.replace(/<[^>]*>/g, '');
+        const cleanText = currentEpisode.content.replace(/<[^>]*>/g, '');
         setLastSnapshotWordCount(cleanText.length);
         loadedEpisodeIdRef.current = selectedEpisodeId;
         return;
@@ -628,9 +674,16 @@ export default function WritingSpace(props: WritingSpaceProps) {
           .eq('episode_id', selectedEpisodeId)
           .order('created_at', { ascending: false });
 
+        if (isCancelled) return;
         if (error) throw error;
 
         if (data) {
+          const validTypes = new Set<Snapshot['type']>([
+            'manual',
+            'auto_words',
+            'auto_time',
+            'pre_replace_backup',
+          ]);
           const dbSnaps: Snapshot[] = data.map(d => ({
             id: d.id,
             timestamp: formatSnapshotTimestamp(new Date(d.created_at)),
@@ -638,7 +691,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
             memo: d.memo || '',
             content: d.content || '',
             charCount: d.char_count || 0,
-            type: 'manual',
+            type: validTypes.has(d.version_type) ? d.version_type : 'manual',
             createdAt: d.created_at,
             isBookmarked: !!d.is_bookmarked
           }));
@@ -655,6 +708,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
           const cleanupDateString = thirtyDaysAgo.toISOString();
           (async () => {
             try {
+              if (isCancelled) return;
               await supabase
                 .from('episode_versions')
                 .delete()
@@ -666,6 +720,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
           })();
         }
       } catch (err) {
+        if (isCancelled) return;
         console.error('Failed to load snapshots from Supabase:', err);
         // Fallback to local
         const savedSnaps = localStorage.getItem(snapKey);
@@ -682,14 +737,20 @@ export default function WritingSpace(props: WritingSpaceProps) {
           }
         }
       } finally {
-        const cleanText = activeEpisode.content.replace(/<[^>]*>/g, '');
-        setLastSnapshotWordCount(cleanText.length);
-        loadedEpisodeIdRef.current = selectedEpisodeId;
+        if (!isCancelled) {
+          const cleanText = (activeEpisodeRef.current?.content || '').replace(/<[^>]*>/g, '');
+          setLastSnapshotWordCount(cleanText.length);
+          loadedEpisodeIdRef.current = selectedEpisodeId;
+        }
       }
     };
 
     loadSnapshots();
-  }, [selectedEpisodeId, selectedProject.id, activeEpisode, user]);
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedEpisodeId, selectedProject.id, hasActiveEpisode, userId]);
 
   useEffect(() => {
     if (selectedEpisodeId && loadedEpisodeIdRef.current === selectedEpisodeId) {
@@ -698,28 +759,81 @@ export default function WritingSpace(props: WritingSpaceProps) {
     }
   }, [historySnapshots, selectedEpisodeId, selectedProject.id]);
 
-  // Load configuration from localStorage
+  // Load auto-save configuration from localStorage & sync with Supabase projects.editor_autosave_config
   useEffect(() => {
     if (!selectedProject.id) return;
+    let isCancelled = false;
     const configKey = `novelflow_autosave_config_${selectedProject.id}`;
+
+    let localCfg = {
+      wordsEnabled: true,
+      wordsThreshold: 1000,
+      timeEnabled: false,
+      timeInterval: 15,
+    };
+
     const saved = localStorage.getItem(configKey);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        setAutoSaveWordsEnabled(parsed.wordsEnabled ?? true);
-        setAutoSaveWordsThreshold(parsed.wordsThreshold ?? 1000);
-        setAutoSaveTimeEnabled(parsed.timeEnabled ?? false);
-        setAutoSaveTimeInterval(parsed.timeInterval ?? 15);
+        localCfg = {
+          wordsEnabled: parsed.wordsEnabled ?? true,
+          wordsThreshold: parsed.wordsThreshold ?? 1000,
+          timeEnabled: parsed.timeEnabled ?? false,
+          timeInterval: parsed.timeInterval ?? 15,
+        };
       } catch (e) {
         console.error('Failed to parse autosave config:', e);
       }
-    } else {
-      setAutoSaveWordsEnabled(true);
-      setAutoSaveWordsThreshold(1000);
-      setAutoSaveTimeEnabled(false);
-      setAutoSaveTimeInterval(15);
     }
-  }, [selectedProject.id]);
+
+    setAutoSaveWordsEnabled(localCfg.wordsEnabled);
+    setAutoSaveWordsThreshold(localCfg.wordsThreshold);
+    setAutoSaveTimeEnabled(localCfg.timeEnabled);
+    setAutoSaveTimeInterval(localCfg.timeInterval);
+
+    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+    if (isGuest) return;
+
+    const syncAutosaveConfig = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('projects')
+          .select('editor_autosave_config')
+          .eq('id', selectedProject.id)
+          .single();
+
+        if (isCancelled || error) return;
+
+        const dbCfg = data?.editor_autosave_config;
+        if (dbCfg && typeof dbCfg === 'object') {
+          const resolved = {
+            wordsEnabled: dbCfg.wordsEnabled ?? true,
+            wordsThreshold: dbCfg.wordsThreshold ?? 1000,
+            timeEnabled: dbCfg.timeEnabled ?? false,
+            timeInterval: dbCfg.timeInterval ?? 15,
+          };
+          setAutoSaveWordsEnabled(resolved.wordsEnabled);
+          setAutoSaveWordsThreshold(resolved.wordsThreshold);
+          setAutoSaveTimeEnabled(resolved.timeEnabled);
+          setAutoSaveTimeInterval(resolved.timeInterval);
+          localStorage.setItem(configKey, JSON.stringify(resolved));
+        } else {
+          await supabase
+            .from('projects')
+            .update({ editor_autosave_config: localCfg })
+            .eq('id', selectedProject.id);
+        }
+      } catch (err) {
+        console.error('Failed to sync autosave config with Supabase:', err);
+      }
+    };
+
+    syncAutosaveConfig();
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedProject.id, user]);
 
   // Sync temporary states when opening the auto-save config modal
   useEffect(() => {
@@ -733,17 +847,18 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
   // Initialize refs for time-based auto-save
   useEffect(() => {
-    if (activeEpisode && lastTimeSavedEpisodeIdRef.current !== selectedEpisodeId) {
-      lastTimeSavedContentRef.current = activeEpisode.content;
+    const currentEpisode = activeEpisodeRef.current;
+    if (hasActiveEpisode && currentEpisode && lastTimeSavedEpisodeIdRef.current !== selectedEpisodeId) {
+      lastTimeSavedContentRef.current = currentEpisode.content;
       lastTimeSavedTimeRef.current = Date.now();
       lastContentChangedTimeRef.current = Date.now();
       lastTimeSavedEpisodeIdRef.current = selectedEpisodeId;
     }
-  }, [selectedEpisodeId, activeEpisode]);
+  }, [selectedEpisodeId, hasActiveEpisode]);
 
   // Background timer for time-based auto-save
   useEffect(() => {
-    if (!autoSaveTimeEnabled || !selectedEpisodeId || !activeEpisode) return;
+    if (!autoSaveTimeEnabled || !selectedEpisodeId || !hasActiveEpisode) return;
 
     const intervalMs = autoSaveTimeInterval * 60 * 1000;
 
@@ -781,7 +896,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
             lastTimeSavedTimeRef.current = now;
             lastTimeSavedContentRef.current = currentContent;
 
-            const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+            const isGuest = !userId || userId === 'guest-user-id' || selectedProject.id.startsWith('mock-');
             if (!isGuest) {
               try {
                 const { error } = await supabase
@@ -792,7 +907,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
                     name: snapName,
                     memo: snapMemo,
                     content: currentContent,
-                    char_count: charCount
+                    char_count: charCount,
+                    version_type: 'auto_time'
                   });
                 if (error) throw error;
               } catch (err) {
@@ -805,7 +921,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     }, 15000);
 
     return () => clearInterval(checkTimer);
-  }, [autoSaveTimeEnabled, autoSaveTimeInterval, selectedEpisodeId, activeEpisode, user, selectedProject.id, editorRef]);
+  }, [autoSaveTimeEnabled, autoSaveTimeInterval, selectedEpisodeId, hasActiveEpisode, userId, selectedProject.id, editorRef]);
 
   useEffect(() => {
     if (!showColorPicker && !showBgColorPicker) return;
@@ -851,61 +967,575 @@ export default function WritingSpace(props: WritingSpaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 검색 일치 개수 갱신
+  // 언마운트 시 검색 CSS.highlights 정리
   useEffect(() => {
-    if (!findQuery) {
+    const instId = searchInstanceIdRef.current;
+    return () => {
+      clearSearchCssHighlights(instId);
+    };
+  }, []);
+
+  // 전체 문서 모드용 회차별 일치 수 및 누적 오프셋 집계
+  const allDocsMatchInfo = useMemo(() => {
+    if (!showFindReplace || searchScope !== 'all' || !findQuery) {
+      return {
+        items: [] as Array<{ episodeId: string; count: number; startGlobalIndex: number }>,
+        total: 0,
+        matchedDocCount: 0,
+      };
+    }
+
+    let runningTotal = 0;
+    let matchedDocs = 0;
+    const items = orderedDocs.map(doc => {
+      const count = countTextMatchesInHtml(doc.content || '', findQuery);
+      const entry = {
+        episodeId: doc.id,
+        count,
+        startGlobalIndex: runningTotal,
+      };
+      runningTotal += count;
+      if (count > 0) matchedDocs += 1;
+      return entry;
+    });
+
+    return {
+      items,
+      total: runningTotal,
+      matchedDocCount: matchedDocs,
+    };
+  }, [showFindReplace, searchScope, findQuery, orderedDocs]);
+
+  const expandAncestorFolders = useCallback(
+    (targetEpId: string) => {
+      const ancestorIds: string[] = [];
+      let cursor = episodes.find(ep => ep.id === targetEpId);
+      const visited = new Set<string>();
+      while (cursor?.parentId && !visited.has(cursor.parentId)) {
+        visited.add(cursor.parentId);
+        ancestorIds.push(cursor.parentId);
+        cursor = episodes.find(ep => ep.id === cursor!.parentId);
+      }
+      if (ancestorIds.length > 0) {
+        setExpandedFolderIds(prev => Array.from(new Set([...prev, ...ancestorIds])));
+      }
+    },
+    [episodes, setExpandedFolderIds]
+  );
+
+  // 검색 일치 개수 및 무변이 CSS.highlights 동기화
+  useEffect(() => {
+    const instId = searchInstanceIdRef.current;
+
+    if (!showFindReplace || !findQuery) {
+      pendingSearchJumpRef.current = null;
+      lastSearchResetKeyRef.current = '';
       setTotalSearchMatches(0);
       setActiveSearchIndex(0);
+      clearSearchCssHighlights(instId);
       return;
     }
-    if (!editorRef.current) return;
-    const text = editorRef.current.innerText || '';
-    const escaped = findQuery.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
-    try {
-      const matches = text.match(new RegExp(escaped, 'gi'));
-      setTotalSearchMatches(matches ? matches.length : 0);
-      setActiveSearchIndex(1);
-    } catch {
-      setTotalSearchMatches(0);
-      setActiveSearchIndex(0);
+
+    const currentResetKey = `${searchScope}::${findQuery}`;
+    const isQueryOrScopeChanged = lastSearchResetKeyRef.current !== currentResetKey;
+    if (isQueryOrScopeChanged) {
+      lastSearchResetKeyRef.current = currentResetKey;
+      pendingSearchJumpRef.current = null;
     }
-  }, [findQuery, episodes, editorRef]);
+
+    // 타 회차 이동 예약(pendingSearchJumpRef) 처리
+    if (
+      !isDiffMode &&
+      editorRef.current &&
+      pendingSearchJumpRef.current &&
+      pendingSearchJumpRef.current.episodeId === selectedEpisodeId
+    ) {
+      const jump = pendingSearchJumpRef.current;
+      pendingSearchJumpRef.current = null;
+      const ranges = findTextRangesInElement(editorRef.current, findQuery);
+      const targetRange = ranges[jump.localIndex] || ranges[0] || null;
+      setTotalSearchMatches(searchScope === 'all' ? allDocsMatchInfo.total : ranges.length);
+      setActiveSearchIndex(jump.globalIndex);
+      syncSearchCssHighlights(instId, ranges, targetRange);
+      if (targetRange) {
+        requestAnimationFrame(() => {
+          if (editorRef.current) {
+            scrollRangeIntoEditorView(editorRef.current, targetRange);
+          }
+        });
+      }
+      return;
+    }
+
+    if (searchScope === 'current') {
+      if (isDiffMode || !editorRef.current) {
+        setTotalSearchMatches(0);
+        setActiveSearchIndex(0);
+        clearSearchCssHighlights(instId);
+        return;
+      }
+
+      const ranges = findTextRangesInElement(editorRef.current, findQuery);
+      setTotalSearchMatches(ranges.length);
+
+      if (ranges.length === 0) {
+        setActiveSearchIndex(0);
+        clearSearchCssHighlights(instId);
+        return;
+      }
+
+      const nextIdx = isQueryOrScopeChanged
+        ? 1
+        : activeSearchIndex >= 1 && activeSearchIndex <= ranges.length
+        ? activeSearchIndex
+        : 1;
+      setActiveSearchIndex(nextIdx);
+      syncSearchCssHighlights(instId, ranges, ranges[nextIdx - 1] || ranges[0]);
+      return;
+    }
+
+    // searchScope === 'all'
+    setTotalSearchMatches(allDocsMatchInfo.total);
+    if (allDocsMatchInfo.total === 0) {
+      setActiveSearchIndex(0);
+      clearSearchCssHighlights(instId);
+      return;
+    }
+
+    const currDocEntry = allDocsMatchInfo.items.find(d => d.episodeId === selectedEpisodeId);
+    if (!currDocEntry || currDocEntry.count === 0 || isDiffMode || !editorRef.current) {
+      if (isQueryOrScopeChanged || !pendingSearchJumpRef.current) {
+        setActiveSearchIndex(0);
+      }
+      clearSearchCssHighlights(instId);
+      return;
+    }
+
+    const ranges = findTextRangesInElement(editorRef.current, findQuery);
+    const inCurrentDocBounds =
+      !isQueryOrScopeChanged &&
+      activeSearchIndex > currDocEntry.startGlobalIndex &&
+      activeSearchIndex <= currDocEntry.startGlobalIndex + currDocEntry.count;
+
+    const nextGlobalIdx = inCurrentDocBounds
+      ? activeSearchIndex
+      : currDocEntry.startGlobalIndex + 1;
+    const localIdx = Math.max(0, nextGlobalIdx - currDocEntry.startGlobalIndex - 1);
+
+    setActiveSearchIndex(nextGlobalIdx);
+    syncSearchCssHighlights(instId, ranges, ranges[localIdx] || ranges[0] || null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    showFindReplace,
+    findQuery,
+    searchScope,
+    selectedEpisodeId,
+    activeEpisode?.content,
+    isDiffMode,
+    allDocsMatchInfo,
+  ]);
 
   const handleFindNext = (backwards = false) => {
     if (!findQuery) return;
-    const found = (window as any).find(findQuery, false, backwards, true, false, false, false);
-    if (found) {
-      setActiveSearchIndex(prev => {
-        if (backwards) {
-          return prev <= 1 ? totalSearchMatches : prev - 1;
-        } else {
-          return prev >= totalSearchMatches ? 1 : prev + 1;
-        }
-      });
+    const instId = searchInstanceIdRef.current;
+
+    if (searchScope === 'current') {
+      if (isDiffMode) {
+        setIsDiffMode(false);
+        setDiffTargetSnapshot(null);
+      }
+      if (!editorRef.current) return;
+      const ranges = findTextRangesInElement(editorRef.current, findQuery);
+      setTotalSearchMatches(ranges.length);
+      if (ranges.length === 0) {
+        setActiveSearchIndex(0);
+        clearSearchCssHighlights(instId);
+        return;
+      }
+
+      let nextIdx: number;
+      if (activeSearchIndex < 1 || activeSearchIndex > ranges.length) {
+        nextIdx = backwards ? ranges.length : 1;
+      } else if (backwards) {
+        nextIdx = activeSearchIndex <= 1 ? ranges.length : activeSearchIndex - 1;
+      } else {
+        nextIdx = activeSearchIndex >= ranges.length ? 1 : activeSearchIndex + 1;
+      }
+
+      const targetRange = ranges[nextIdx - 1];
+      setActiveSearchIndex(nextIdx);
+      syncSearchCssHighlights(instId, ranges, targetRange);
+      scrollRangeIntoEditorView(editorRef.current, targetRange);
+      return;
     }
+
+    // searchScope === 'all'
+    const total = allDocsMatchInfo.total;
+    if (total === 0) return;
+
+    let nextGlobalIdx: number;
+    if (activeSearchIndex < 1 || activeSearchIndex > total) {
+      const currOrderIdx = orderedDocs.findIndex(d => d.id === selectedEpisodeId);
+      if (!backwards) {
+        const nextDoc = allDocsMatchInfo.items.find(
+          (item, idx) => idx >= Math.max(0, currOrderIdx) && item.count > 0
+        );
+        const firstDoc = allDocsMatchInfo.items.find(item => item.count > 0);
+        const chosen = nextDoc || firstDoc;
+        nextGlobalIdx = chosen ? chosen.startGlobalIndex + 1 : 1;
+      } else {
+        let prevChosen: { episodeId: string; count: number; startGlobalIndex: number } | null = null;
+        for (let idx = currOrderIdx - 1; idx >= 0; idx--) {
+          if (allDocsMatchInfo.items[idx]?.count > 0) {
+            prevChosen = allDocsMatchInfo.items[idx];
+            break;
+          }
+        }
+        nextGlobalIdx = prevChosen ? prevChosen.startGlobalIndex + prevChosen.count : total;
+      }
+    } else if (backwards) {
+      nextGlobalIdx = activeSearchIndex <= 1 ? total : activeSearchIndex - 1;
+    } else {
+      nextGlobalIdx = activeSearchIndex >= total ? 1 : activeSearchIndex + 1;
+    }
+
+    const targetDoc = allDocsMatchInfo.items.find(
+      d =>
+        d.count > 0 &&
+        nextGlobalIdx > d.startGlobalIndex &&
+        nextGlobalIdx <= d.startGlobalIndex + d.count
+    );
+    if (!targetDoc) return;
+
+    const localIndex = nextGlobalIdx - targetDoc.startGlobalIndex - 1;
+
+    if (targetDoc.episodeId === selectedEpisodeId && !isDiffMode && editorRef.current) {
+      const ranges = findTextRangesInElement(editorRef.current, findQuery);
+      const targetRange = ranges[localIndex] || ranges[0] || null;
+      setActiveSearchIndex(nextGlobalIdx);
+      syncSearchCssHighlights(instId, ranges, targetRange);
+      if (targetRange) {
+        scrollRangeIntoEditorView(editorRef.current, targetRange);
+      }
+      return;
+    }
+
+    expandAncestorFolders(targetDoc.episodeId);
+    pendingSearchJumpRef.current = {
+      episodeId: targetDoc.episodeId,
+      localIndex,
+      globalIndex: nextGlobalIdx,
+    };
+    if (isDiffMode) {
+      setIsDiffMode(false);
+      setDiffTargetSnapshot(null);
+    }
+    setActiveSearchIndex(nextGlobalIdx);
+    setSelectedEpisodeId(targetDoc.episodeId);
   };
 
   const handleReplaceOne = () => {
     if (!findQuery) return;
-    const sel = window.getSelection();
-    if (sel && sel.toString().toLowerCase() === findQuery.toLowerCase()) {
-      document.execCommand('insertText', false, replaceQuery);
+    const instId = searchInstanceIdRef.current;
+
+    if (searchScope === 'all') {
+      if (allDocsMatchInfo.total === 0) return;
+      if (activeSearchIndex <= 0 || isDiffMode) {
+        handleFindNext(false);
+        return;
+      }
+      const ownerDoc = allDocsMatchInfo.items.find(
+        d =>
+          d.count > 0 &&
+          activeSearchIndex > d.startGlobalIndex &&
+          activeSearchIndex <= d.startGlobalIndex + d.count
+      );
+      if (!ownerDoc || ownerDoc.episodeId !== selectedEpisodeId || !editorRef.current) {
+        handleFindNext(false);
+        return;
+      }
+
+      const ranges = findTextRangesInElement(editorRef.current, findQuery);
+      const localIndex = activeSearchIndex - ownerDoc.startGlobalIndex - 1;
+      const targetRange = ranges[localIndex];
+      if (!targetRange) {
+        handleFindNext(false);
+        return;
+      }
+
+      const prevGlobalIdx = activeSearchIndex;
+      const prevTotal = allDocsMatchInfo.total;
+      const selfMatchCount = countTextMatchesInHtml(
+        replaceQuery
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;'),
+        findQuery
+      );
+
+      editorRef.current.focus();
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(targetRange);
+      const inserted = document.execCommand('insertText', false, replaceQuery);
+      if (!inserted) {
+        targetRange.deleteContents();
+        targetRange.insertNode(document.createTextNode(replaceQuery));
+      }
       handleContentInput();
-      handleFindNext(false);
-    } else {
-      handleFindNext(false);
+
+      const newTotal = prevTotal - 1 + selfMatchCount;
+      if (newTotal <= 0) {
+        setActiveSearchIndex(0);
+        clearSearchCssHighlights(instId);
+        return;
+      }
+
+      const nextGlobalIdx = prevGlobalIdx + selfMatchCount > newTotal ? 1 : prevGlobalIdx + selfMatchCount;
+      const newCountInOwner = ownerDoc.count - 1 + selfMatchCount;
+      const staysInSameDoc =
+        newCountInOwner > 0 &&
+        nextGlobalIdx > ownerDoc.startGlobalIndex &&
+        nextGlobalIdx <= ownerDoc.startGlobalIndex + newCountInOwner;
+
+      if (staysInSameDoc) {
+        const nextLocalIdx = nextGlobalIdx - ownerDoc.startGlobalIndex - 1;
+        const updatedRanges = findTextRangesInElement(editorRef.current, findQuery);
+        const nextRange = updatedRanges[nextLocalIdx] || updatedRanges[0] || null;
+        setActiveSearchIndex(nextGlobalIdx);
+        syncSearchCssHighlights(instId, updatedRanges, nextRange);
+        if (nextRange) {
+          scrollRangeIntoEditorView(editorRef.current, nextRange);
+        }
+      } else {
+        // 다음 일치 회차 탐색 및 자동 점프
+        let running = 0;
+        let nextDocTarget: { episodeId: string; localIndex: number } | null = null;
+        for (const item of allDocsMatchInfo.items) {
+          const adjustedCount = item.episodeId === ownerDoc.episodeId ? newCountInOwner : item.count;
+          if (adjustedCount > 0 && nextGlobalIdx > running && nextGlobalIdx <= running + adjustedCount) {
+            nextDocTarget = {
+              episodeId: item.episodeId,
+              localIndex: nextGlobalIdx - running - 1,
+            };
+            break;
+          }
+          running += adjustedCount;
+        }
+
+        if (nextDocTarget) {
+          expandAncestorFolders(nextDocTarget.episodeId);
+          pendingSearchJumpRef.current = {
+            episodeId: nextDocTarget.episodeId,
+            localIndex: nextDocTarget.localIndex,
+            globalIndex: nextGlobalIdx,
+          };
+          setActiveSearchIndex(nextGlobalIdx);
+          setSelectedEpisodeId(nextDocTarget.episodeId);
+        }
+      }
+      return;
     }
+
+    // searchScope === 'current'
+    if (isDiffMode || !editorRef.current) return;
+    const ranges = findTextRangesInElement(editorRef.current, findQuery);
+    if (ranges.length === 0) return;
+    if (activeSearchIndex <= 0) {
+      handleFindNext(false);
+      return;
+    }
+
+    const prevIdx = Math.min(activeSearchIndex, ranges.length);
+    const targetRange = ranges[prevIdx - 1];
+    if (!targetRange) return;
+
+    const selfMatchCount = countTextMatchesInHtml(
+      replaceQuery
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;'),
+      findQuery
+    );
+
+    editorRef.current.focus();
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(targetRange);
+    const inserted = document.execCommand('insertText', false, replaceQuery);
+    if (!inserted) {
+      targetRange.deleteContents();
+      targetRange.insertNode(document.createTextNode(replaceQuery));
+    }
+    handleContentInput();
+
+    const updatedRanges = findTextRangesInElement(editorRef.current, findQuery);
+    setTotalSearchMatches(updatedRanges.length);
+    if (updatedRanges.length === 0) {
+      setActiveSearchIndex(0);
+      clearSearchCssHighlights(instId);
+      return;
+    }
+
+    const rawNext = prevIdx + selfMatchCount;
+    const nextIdx = rawNext > updatedRanges.length ? 1 : rawNext;
+    const nextRange = updatedRanges[nextIdx - 1] || updatedRanges[0];
+    setActiveSearchIndex(nextIdx);
+    syncSearchCssHighlights(instId, updatedRanges, nextRange);
+    scrollRangeIntoEditorView(editorRef.current, nextRange);
   };
 
-  const handleReplaceAll = () => {
-    if (!editorRef.current || !findQuery) return;
-    const currentHtml = editorRef.current.innerHTML;
-    const escapedFind = findQuery.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
-    const regex = new RegExp(escapedFind, 'gi');
-    const newHtml = currentHtml.replace(regex, replaceQuery);
-    editorRef.current.innerHTML = newHtml;
-    handleContentInput();
-    showAlert('일괄 교체가 완료되었습니다.');
+  const handleReplaceAll = async () => {
+    if (!findQuery) return;
+
+    const targetList: Array<{ episode: Episode; originalHtml: string; matchCount: number }> = [];
+
+    if (searchScope === 'current') {
+      if (!activeEpisode || !selectedEpisodeId) return;
+      const liveHtml =
+        !isDiffMode && editorRef.current ? editorRef.current.innerHTML : activeEpisode.content || '';
+      const cnt = countTextMatchesInHtml(liveHtml, findQuery);
+      if (cnt === 0) {
+        showAlert('현재 문서에서 일치하는 단어가 없습니다.');
+        return;
+      }
+      targetList.push({ episode: activeEpisode, originalHtml: liveHtml, matchCount: cnt });
+    } else {
+      orderedDocs.forEach(doc => {
+        const sourceHtml =
+          doc.id === selectedEpisodeId && !isDiffMode && editorRef.current
+            ? editorRef.current.innerHTML
+            : doc.content || '';
+        const cnt = countTextMatchesInHtml(sourceHtml, findQuery);
+        if (cnt > 0) {
+          targetList.push({ episode: doc, originalHtml: sourceHtml, matchCount: cnt });
+        }
+      });
+
+      if (targetList.length === 0) {
+        showAlert('전체 문서에서 일치하는 단어가 없습니다.');
+        return;
+      }
+    }
+
+    const totalExpectedCount = targetList.reduce((acc, item) => acc + item.matchCount, 0);
+    const confirmMsg =
+      searchScope === 'current'
+        ? `현재 문서('${targetList[0].episode.title || '제목 없음'}')에서 '${findQuery}'을(를) '${replaceQuery}'(으)로 모두 바꾸시겠습니까?\n(총 ${totalExpectedCount}건 치환 · 치환 전 원본이 백업 스냅샷으로 자동 저장됩니다.)`
+        : `전체 문서 중 ${targetList.length}개 문서에서 '${findQuery}'을(를) '${replaceQuery}'(으)로 모두 바꾸시겠습니까?\n(총 ${totalExpectedCount}건 치환 · 변경되는 각 문서에 '일괄 바꾸기 전 백업' 스냅샷이 자동 생성됩니다.)`;
+
+    if (!(await showConfirm(confirmMsg))) return;
+
+    const timestamp = formatSnapshotTimestamp();
+    const nowIso = new Date().toISOString();
+    const snapName = `일괄 바꾸기 전 백업 (${timestamp})`;
+    const snapMemo = `'${findQuery}' → '${replaceQuery}' (${
+      searchScope === 'all' ? '전체 문서' : '현재 문서'
+    }) 일괄 바꾸기 직전 자동 백업`;
+    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+
+    const dbBackupRows: Array<{
+      id: string;
+      episode_id: string;
+      name: string;
+      memo: string;
+      content: string;
+      char_count: number;
+      version_type: Snapshot['type'];
+    }> = [];
+
+    let activeEpisodeBackupSnap: Snapshot | null = null;
+
+    targetList.forEach(({ episode, originalHtml }) => {
+      const origCharCount = originalHtml.replace(/<[^>]*>/g, '').length;
+      const snapId = crypto.randomUUID();
+      const backupSnap: Snapshot = {
+        id: snapId,
+        timestamp,
+        name: snapName,
+        memo: snapMemo,
+        content: originalHtml,
+        charCount: origCharCount,
+        type: 'pre_replace_backup',
+        createdAt: nowIso,
+      };
+
+      if (episode.id === selectedEpisodeId) {
+        activeEpisodeBackupSnap = backupSnap;
+      }
+
+      const snapKey = `novelflow_snapshots_${selectedProject.id}_${episode.id}`;
+      try {
+        const savedRaw = localStorage.getItem(snapKey);
+        const existing: Snapshot[] = savedRaw ? JSON.parse(savedRaw) : [];
+        localStorage.setItem(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
+      } catch {
+        localStorage.setItem(snapKey, JSON.stringify([backupSnap]));
+      }
+
+      dbBackupRows.push({
+        id: snapId,
+        episode_id: episode.id,
+        name: snapName,
+        memo: snapMemo,
+        content: originalHtml,
+        char_count: origCharCount,
+        version_type: 'pre_replace_backup',
+      });
+    });
+
+    if (activeEpisodeBackupSnap) {
+      const snapToPrepend = activeEpisodeBackupSnap;
+      setHistorySnapshots(prev => [snapToPrepend, ...prev].slice(0, 50));
+    }
+
+    if (!isGuest && dbBackupRows.length > 0) {
+      try {
+        const { error } = await supabase.from('episode_versions').insert(dbBackupRows);
+        if (error) throw error;
+      } catch (err) {
+        console.error('Failed to insert pre-replace backup snapshots to Supabase:', err);
+      }
+    }
+
+    const replacedMap: {
+      [epId: string]: { html: string; plainTextLength: number; count: number };
+    } = {};
+    let totalReplacedCount = 0;
+
+    targetList.forEach(({ episode, originalHtml }) => {
+      const res = replaceAllTextInHtml(originalHtml, findQuery, replaceQuery);
+      if (res.count > 0) {
+        replacedMap[episode.id] = res;
+        totalReplacedCount += res.count;
+      }
+    });
+
+    setEpisodes(prev =>
+      prev.map(ep => {
+        const updated = replacedMap[ep.id];
+        if (!updated) return ep;
+        return {
+          ...ep,
+          content: updated.html,
+          charCount: updated.plainTextLength,
+          updatedAt: nowIso,
+        };
+      })
+    );
+
+    if (selectedEpisodeId && replacedMap[selectedEpisodeId]) {
+      lastContentChangedTimeRef.current = Date.now();
+      if (!isDiffMode && editorRef.current) {
+        editorRef.current.innerHTML = replacedMap[selectedEpisodeId].html;
+      }
+    }
+
+    showAlert(
+      searchScope === 'current'
+        ? `현재 문서에서 총 ${totalReplacedCount}건 일괄 교체가 완료되었습니다. (백업 스냅샷 저장됨)`
+        : `총 ${targetList.length}개 문서에서 ${totalReplacedCount}건 일괄 교체가 완료되었습니다. (백업 스냅샷 저장됨)`
+    );
   };
 
   const centerTypewriterCaret = useCallback(() => {
@@ -976,14 +1606,27 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setAutoSaveTimeEnabled(timeOn);
     setAutoSaveTimeInterval(interval);
 
+    const nextCfg = {
+      wordsEnabled: wordsOn,
+      wordsThreshold: threshold,
+      timeEnabled: timeOn,
+      timeInterval: interval,
+    };
+
     if (selectedProject.id) {
       const configKey = `novelflow_autosave_config_${selectedProject.id}`;
-      localStorage.setItem(configKey, JSON.stringify({
-        wordsEnabled: wordsOn,
-        wordsThreshold: threshold,
-        timeEnabled: timeOn,
-        timeInterval: interval
-      }));
+      localStorage.setItem(configKey, JSON.stringify(nextCfg));
+
+      const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+      if (!isGuest) {
+        supabase
+          .from('projects')
+          .update({ editor_autosave_config: nextCfg })
+          .eq('id', selectedProject.id)
+          .then(({ error }) => {
+            if (error) console.error('Failed to update autosave config in Supabase:', error);
+          });
+      }
     }
     setShowAutoSaveModal(false);
   };
@@ -1044,7 +1687,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
                 name: snapName,
                 memo: snapMemo,
                 content: html,
-                char_count: charCount
+                char_count: charCount,
+                version_type: 'auto_words'
               });
             if (error) throw error;
           } catch (err) {
@@ -1101,7 +1745,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
             name: snapName,
             memo: snapMemo,
             content: activeEpisode.content,
-            char_count: charCountWithSpaces
+            char_count: charCountWithSpaces,
+            version_type: 'manual'
           });
         if (error) throw error;
       } catch (err) {
@@ -1217,7 +1862,11 @@ export default function WritingSpace(props: WritingSpaceProps) {
   };
 
   return (
-    <div className="flex-1 flex h-full w-full overflow-hidden relative" onScroll={preventScroll}>
+    <div
+      ref={writingContainerRef}
+      className="flex-1 flex h-full w-full overflow-hidden relative min-w-0"
+      onScroll={preventScroll}
+    >
       <style>{`
         .novela-editor-paper [contenteditable]:empty:before {
           content: attr(data-placeholder);
@@ -1225,13 +1874,10 @@ export default function WritingSpace(props: WritingSpaceProps) {
           pointer-events: none;
           display: block;
         }
-        .novela-editor-paper table td {
-          border: 1px solid ${editorTheme === 'light' ? '#E4E4E7' : editorTheme === 'sepia' ? '#D3C2A0' : '#3F3F46'} !important;
-        }
       `}</style>
 
       {/* 1. 보조 사이드바 */}
-      <div className="h-full shrink-0 relative flex">
+      <div className={`h-full shrink-0 flex ${isCompactPanel ? '' : 'relative'}`}>
         <EpisodeSidebar
           isDark={isDark}
           isFocusMode={isFocusMode}
@@ -1255,11 +1901,13 @@ export default function WritingSpace(props: WritingSpaceProps) {
           setShowTrashModal={setShowTrashModal}
           trashCount={trashEpisodes.length}
           foreshadowings={foreshadowings}
+          isCompactOverlay={isCompactPanel}
+          containerRef={writingContainerRef}
         />
       </div>
 
       {/* 2. 메인 에디터 컨테이너 */}
-      <div className={`flex-1 flex flex-col overflow-hidden transition-all duration-300 ${themeStyles.bg}`}>
+      <div className={`flex-1 flex flex-col overflow-hidden min-w-0 transition-all duration-300 ${themeStyles.bg}`}>
         {activeEpisode ? (
           <>
             {/* 에디터 툴바 */}
@@ -1318,6 +1966,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
               setCharacterTooltipEnabled={handleToggleCharacterTooltip}
               onTriggerCharacterExtract={() => handleTriggerCharacterExtract(false)}
               isExtractingCharacters={isExtractingCharacters}
+              containerRef={writingContainerRef}
             />
 
             {/* 찾기 및 바꾸기 바 */}
@@ -1337,6 +1986,9 @@ export default function WritingSpace(props: WritingSpaceProps) {
                 handleReplaceOne={handleReplaceOne}
                 handleReplaceAll={handleReplaceAll}
                 setShowFindReplace={setShowFindReplace}
+                searchScope={searchScope}
+                setSearchScope={setSearchScope}
+                matchedDocCount={allDocsMatchInfo.matchedDocCount}
               />
             )}
 
@@ -1383,6 +2035,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
               hoveredState={hoveredCharacterState}
               onMouseEnter={handleCardMouseEnter}
               onMouseLeave={handleCardMouseLeave}
+              containerRef={writingContainerRef}
               onOpenTimeline={
                 onOpenCharacterTimeline
                   ? charId => {

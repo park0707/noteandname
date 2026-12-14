@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   ListOrdered,
@@ -12,7 +13,9 @@ import {
   RotateCcw,
   Sparkles,
   ArrowUpRight,
-  Clock
+  Clock,
+  Flame,
+  Zap,
 } from 'lucide-react';
 import type { Foreshadowing } from '../../types';
 import { useAlertConfirm } from '../../../../context/AlertConfirmContext';
@@ -159,40 +162,54 @@ export default function ForeshadowingListModal({
     return foreshadowings.filter(f => !f.isResolved && f.targetChapter <= currentChapterNumber).length;
   }, [foreshadowings, currentChapterNumber]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+  return createPortal(
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in font-sans"
+    >
       <div
-        className={`w-full max-w-3xl rounded-2xl border shadow-2xl transition-all flex flex-col max-h-[88vh] ${
+        onClick={e => e.stopPropagation()}
+        className={`w-full max-w-3xl rounded-2xl border shadow-2xl transition-all flex flex-col max-h-[88vh] overflow-hidden ${
           isDark
             ? 'bg-[#18191C] border-white/[0.08] text-gray-200'
             : 'bg-white border-black/[0.08] text-gray-800'
         }`}
       >
         {/* 모달 상단 헤더 */}
-        <div className="flex items-center justify-between p-5 border-b border-gray-500/10 shrink-0">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between p-5 border-b border-gray-500/10 shrink-0 gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="p-2.5 rounded-xl bg-[#5E6AD2]/10 text-[#7480E2] shrink-0">
               <ListOrdered className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base font-bold">복선 목록 관리</h3>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#5E6AD2]/15 text-[#7480E2] border border-[#5E6AD2]/25">
                   총 {totalCount}개
                 </span>
                 {dueCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-500/20 text-red-400 border border-red-500/30 animate-pulse">
-                    🔥 즉시 회수 {dueCount}건
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-500/20 text-red-400 border border-red-500/30 animate-pulse inline-flex items-center gap-1">
+                    <Flame className="w-3 h-3 shrink-0" />
+                    <span>즉시 회수 {dueCount}건</span>
                   </span>
                 )}
               </div>
-              <p className="text-xs text-gray-500 mt-0.5">
+              <p className="text-xs text-gray-500 mt-0.5 truncate">
                 현재 문서({currentChapterNumber}화) 기준 설치된 모든 복선의 이름, 회수 목표 회차를 실시간으로 확인하고 수정합니다.
               </p>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className={`p-1.5 rounded-lg text-gray-400 hover:text-white shrink-0 transition-colors ${
+              isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-black/[0.06]'
+            }`}
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* 상단 탭 필터, 검색바, 정렬 툴바 */}
@@ -276,8 +293,8 @@ export default function ForeshadowingListModal({
           </div>
         </div>
 
-        {/*    리스트 영역 */}
-        <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3 scrollbar-thin">
+        {/* 리스트 영역 */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-3 scrollbar-thin">
           {filteredList.length === 0 ? (
             <div className={`py-14 rounded-2xl border border-dashed flex flex-col items-center justify-center text-center ${
               isDark ? 'border-white/[0.08] text-gray-500' : 'border-black/[0.08] text-gray-400'
@@ -485,7 +502,8 @@ export default function ForeshadowingListModal({
                             </span>
                           ) : isDueNow ? (
                             <span className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-red-500/20 text-red-400 border border-red-500/40 flex items-center gap-1 animate-pulse">
-                              🔥 즉시 회수 대상 ({fs.targetChapter}화 목표)
+                              <Flame className="w-3 h-3 shrink-0" />
+                              <span>즉시 회수 대상 ({fs.targetChapter}화 목표)</span>
                             </span>
                           ) : (
                             <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-[#5E6AD2]/15 text-[#7480E2] border border-[#5E6AD2]/25 flex items-center gap-1">
@@ -550,7 +568,8 @@ export default function ForeshadowingListModal({
                       isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'
                     }`}>
                       <span className="text-gray-500 text-[10px] font-medium flex items-center gap-1">
-                        ⚡ 빠른 목표 화수 늘리기:
+                        <Zap className="w-3 h-3 text-[#7480E2] shrink-0" />
+                        <span>빠른 목표 화수 늘리기:</span>
                       </span>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -612,6 +631,7 @@ export default function ForeshadowingListModal({
             총 {totalCount}개 중 {filteredList.length}개 표시됨
           </div>
           <button
+            type="button"
             onClick={onClose}
             className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
               isDark ? 'hover:bg-white/[0.06] text-gray-300' : 'hover:bg-black/[0.06] text-gray-700'
@@ -621,6 +641,7 @@ export default function ForeshadowingListModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

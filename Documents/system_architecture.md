@@ -264,8 +264,8 @@
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 #### `src/components/workspace/writingspace/FindReplaceBar.tsx`
-- **역할**: 원고 본문 텍스트 찾기 및 일괄 바꾸기 검색바.
-- **어떤 파일을 사용**: 없음
+- **역할**: 원고 본문 텍스트 찾기 및 일괄 바꾸기 검색바 (`현재 문서` / `전체 문서` 범위 선택 토글 및 전체 일치 문서 수 배지 제공).
+- **어떤 파일을 사용**: `lucide-react`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 #### `src/components/workspace/writingspace/DiffViewPane.tsx`
@@ -273,7 +273,7 @@
 - **어떤 파일을 사용**: 없음
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
-#### `src/components/workspace/writingspace/Modals/` (서브 모달 9종)
+#### `src/components/workspace/writingspace/Modals/` (서브 모달)
 - `AutoSaveModal.tsx`: 자동 저장 간격 및 조건 설정 모달
 - `CreateCustomDividerModal.tsx`: 사용자 정의 에디터 구분선 디자인 모달
 - `DividerConfigModal.tsx`: 기존 구분선 스타일 변경 모달
@@ -281,10 +281,8 @@
 - `LocalImportModal.tsx`: 외부 TXT/원고 파일 들여오기 모달
 - `SnapshotHistoryModal.tsx`: 스냅샷 이력 복원/비교 모달
 - `SnapshotInputModal.tsx`: 수동 스냅샷 메모 입력 모달
-- `TableInsertModal.tsx`: 에디터 본문 내 표(Table) 구획 삽입 모달
 - `TrashModal.tsx`: 삭제된 에피소드 휴지통 복구 팝업 모달
 - `CharacterStatusExtractModal.tsx`: 회차 원고 기반 AI 감지 전 카테고리 아카이브 핵심 서사 변화 요약(`narrativeSummary`) 검토·인라인 편집 및 선택 승인 모달
-- `SettingConsistencyModal.tsx`: Tier 1(로컬 규칙) + Tier 2(AI 서사 검증) 설정 오류·모순 통합 리포트, 본문 문장 포커스, 의도된 연출 무시 및 아카이브 설정 역반영 해결 모달
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 ---
@@ -338,27 +336,114 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 2. 프로젝트 테이블
+-- 2. 프로젝트 테이블 (집필실 작품 단위 설정 포함)
 CREATE TABLE IF NOT EXISTS public.projects (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    genre TEXT,
-    description TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    genre TEXT DEFAULT '',
+    worldmap_data JSONB,
+    target_word_count INTEGER,
+    chronology_config JSONB,
+    editor_autosave_config JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 3. 에피소드 원고 테이블
+-- 3. 에피소드 원고 테이블 (deleted_at 기반 Soft-Delete 휴지통 통합)
 CREATE TABLE IF NOT EXISTS public.episodes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     project_id UUID NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
-    content TEXT DEFAULT '',
-    order_index INT DEFAULT 0,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    content TEXT NOT NULL DEFAULT '',
+    char_count INTEGER NOT NULL DEFAULT 0,
+    is_folder BOOLEAN NOT NULL DEFAULT FALSE,
+    parent_id UUID REFERENCES public.episodes(id) ON DELETE SET NULL,
+    order_index INTEGER,
+    story_year INTEGER,
+    story_time_label TEXT,
+    ai_analyzed_hash TEXT,
+    deleted_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4. 에피소드 버전 스냅샷 테이블
+CREATE TABLE IF NOT EXISTS public.episode_versions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES public.episodes(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    memo TEXT,
+    content TEXT NOT NULL,
+    char_count INTEGER NOT NULL DEFAULT 0,
+    version_type TEXT NOT NULL DEFAULT 'manual',
+    is_bookmarked BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 5. 아카이브 마스터 테이블 (소유자 RLS 적용)
+CREATE TABLE IF NOT EXISTS public.archives (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id UUID NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'character',
+    summary TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    attributes JSONB NOT NULL DEFAULT '[]'::jsonb,
+    character_meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 6. 아카이브 부가 설정 1:1 분할 테이블 (소유자 RLS 적용)
+CREATE TABLE IF NOT EXISTS public.archive_settings (
+    project_id UUID PRIMARY KEY REFERENCES public.projects(id) ON DELETE CASCADE,
+    custom_tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ignored_similarity_pairs JSONB NOT NULL DEFAULT '[]'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 7. 캐릭터/설정 활동 연대기 로그 테이블 (archives CASCADE & 소유자 RLS 적용)
+CREATE TABLE IF NOT EXISTS public.character_history_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id UUID NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+    character_id UUID NOT NULL REFERENCES public.archives(id) ON DELETE CASCADE,
+    episode_id UUID REFERENCES public.episodes(id) ON DELETE SET NULL,
+    chapter_order INTEGER NOT NULL DEFAULT 1,
+    episode_title_snapshot TEXT,
+    story_year INTEGER,
+    event_title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status_after TEXT,
+    title_after TEXT,
+    location_after TEXT,
+    quote_snippet TEXT,
+    source TEXT NOT NULL DEFAULT 'manual',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 8. 인물 관계도 노드 테이블 (archives CASCADE 연동)
+CREATE TABLE IF NOT EXISTS public.nodes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id UUID REFERENCES public.projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    x INTEGER NOT NULL DEFAULT 100,
+    y INTEGER NOT NULL DEFAULT 100,
+    color TEXT NOT NULL DEFAULT '#5E6AD2',
+    archive_item_id UUID REFERENCES public.archives(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
+
+### 4-2. 정식 배포 직전 최종 단계 체크리스트 (Pending / Deferred)
+- **[제거 예정 — 4번] 테스트용 게스트·초기 시드 로직 삭제**:
+  - `src/pages/WorkspacePage.tsx` 내 게스트 우회 계정(`guest-user-id`) 및 `mock-` 프로젝트 시드, DB·로컬 모두 비었을 때 `"제 1화: 깨어난 별빛"`을 자동 생성하는 초기 시드 로직은 **정식 배포 직전 마지막 단계에서 제거 예정**.
+- **[보류 중 — 5번] 기존 테이블 RLS 소유자 검증 전환**:
+  - `episodes`, `episode_versions`, `foreshadowings`, `nodes`, `relations`, `trash_episodes` 테이블의 전체 공개 정책(`qual: true`)을 `projects.user_id = (select auth.uid())` 소유자 정책으로 교체.
+- **[보류 중 — 6번] AI API 키 서버 이전**:
+  - `.env`의 `VITE_GEMINI_API_KEY`, `VITE_GROQ_API_KEY`를 Supabase Edge Function 프록시로 이전.
+- **[후속 정리]**: `trash_episodes` 레거시 테이블 `DROP`.
 
 이 문서는 개발 및 리팩토링 진행 시 모든 소스 파일의 위치와 상호 의존 관계의 지침서로 활용됩니다.

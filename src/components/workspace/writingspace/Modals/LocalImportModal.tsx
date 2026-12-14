@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Upload, FolderUp, FileText, Loader2, AlertCircle } from 'lucide-react';
 
 export interface FileEntry {
@@ -22,7 +23,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   // 파일 판별 및 크기 안전장치 헬퍼 (5MB 제한)
   const isTextFile = (file: File): boolean => {
@@ -166,8 +167,8 @@ export default function LocalImportModal(props: LocalImportModalProps) {
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+  return createPortal(
+    <div className="fixed inset-0 z-[9990] flex items-center justify-center p-4 font-sans">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={loading ? undefined : onClose} />
 
       {/* Hidden Fallback Inputs */}
@@ -192,7 +193,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
         className="hidden"
       />
 
-      <div className={`relative w-full max-w-md mx-4 rounded-2xl border shadow-2xl p-6 md:p-8 flex flex-col ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}>
+      <div className={`relative w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl border shadow-2xl p-6 md:p-8 flex flex-col ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}>
 
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-gray-500/10 mb-4">
@@ -274,6 +275,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

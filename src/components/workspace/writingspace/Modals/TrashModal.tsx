@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom';
+import { Trash2, X } from 'lucide-react';
 import type { Episode } from '../../types';
 
 interface TrashModalProps {
@@ -19,15 +21,27 @@ export default function TrashModal(props: TrashModalProps) {
     handleSidebarPermanentlyDeleteEpisode,
   } = props;
 
-  if (!showTrashModal) return null;
+  if (!showTrashModal || typeof document === 'undefined') return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+  return createPortal(
+    <div className="fixed inset-0 z-[9990] flex items-center justify-center p-4 font-sans">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setShowTrashModal(false)} />
-      <div className={`relative w-full max-w-md mx-4 rounded-2xl border shadow-2xl p-6 ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}>
-        <h3 className={`font-heading font-bold text-base mb-4 ${isDark ? 'text-white' : 'text-black'}`}>휴지통</h3>
+      <div className={`relative w-full max-w-md max-h-[88vh] rounded-2xl border shadow-2xl p-6 flex flex-col overflow-hidden ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}>
+        <div className="flex items-center justify-between pb-3 border-b border-gray-500/10 mb-3 shrink-0">
+          <h3 className={`font-heading font-bold text-base flex items-center gap-2 ${isDark ? 'text-white' : 'text-black'}`}>
+            <Trash2 className="w-4 h-4 text-[#5E6AD2] shrink-0" />
+            <span>휴지통</span>
+          </h3>
+          <button
+            type="button"
+            onClick={() => setShowTrashModal(false)}
+            className={`p-1 rounded-lg transition-colors ${isDark ? 'text-gray-400 hover:bg-white/[0.06] hover:text-white' : 'text-gray-600 hover:bg-black/[0.05] hover:text-black'}`}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
-        <div className="max-h-60 overflow-y-auto pt-2 flex flex-col gap-2 mb-6">
+        <div className="flex-1 min-h-0 overflow-y-auto pt-1 flex flex-col gap-2 mb-4">
           {trashEpisodes.map(ep => (
             <div
               key={ep.id}
@@ -40,13 +54,13 @@ export default function TrashModal(props: TrashModalProps) {
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   onClick={() => handleSidebarRestoreEpisode(ep.id)}
-                  className="px-2 py-1 rounded bg-[#5E6AD2] text-white font-semibold hover:bg-[#7480E2] transition-colors"
+                  className="px-2 py-1 rounded bg-[#5E6AD2] text-white font-semibold hover:bg-[#7480E2] transition-colors whitespace-nowrap"
                 >
                   복구
                 </button>
                 <button
                   onClick={() => handleSidebarPermanentlyDeleteEpisode(ep.id)}
-                  className="px-2 py-1 rounded bg-red-600 text-white font-semibold hover:bg-red-500 transition-colors"
+                  className="px-2 py-1 rounded bg-red-600 text-white font-semibold hover:bg-red-500 transition-colors whitespace-nowrap"
                 >
                   영구삭제
                 </button>
@@ -58,8 +72,9 @@ export default function TrashModal(props: TrashModalProps) {
           )}
         </div>
 
-        <div className="flex justify-end pt-2">
+        <div className="flex justify-end pt-3 border-t border-gray-500/10 shrink-0">
           <button
+            type="button"
             onClick={() => setShowTrashModal(false)}
             className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-all ${isDark
               ? 'border-white/[0.08] text-gray-400 hover:text-white hover:border-white/20'
@@ -70,6 +85,7 @@ export default function TrashModal(props: TrashModalProps) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

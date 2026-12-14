@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { X, GitCommit } from 'lucide-react';
 import type { Episode } from '../../types';
 import { getOrderedDocumentList } from '../../utils';
@@ -55,7 +56,7 @@ export default function PlantForeshadowingModal({
     }
   }, [isOpen, selectedEpisodeId, orderedDocs]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,29 +78,34 @@ export default function PlantForeshadowingModal({
 
   const calculatedTargetChapter = selectedDocIndex + Math.max(1, offsetChapters);
 
-  return (
-    <div className="fixed inset-[#00000080] z-[9999] flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in">
+  return createPortal(
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in font-sans"
+    >
       <div
-        className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl transition-all ${
+        onClick={e => e.stopPropagation()}
+        className={`w-full max-w-lg max-h-[88vh] rounded-2xl border p-5 sm:p-6 shadow-2xl transition-all flex flex-col overflow-hidden ${
           isDark
             ? 'bg-[#18191C] border-white/[0.08] text-gray-200'
             : 'bg-white border-black/[0.08] text-gray-800'
         }`}
       >
         {/* 모달 헤더 */}
-        <div className="flex items-center justify-between pb-4 ">
-          <div className="flex items-center gap-2">
-            <div className="p-2 rounded-xl bg-[#5E6AD2]/10 text-[#7480E2]">
+        <div className="flex items-center justify-between pb-3 border-b border-gray-500/10 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="p-2 rounded-xl bg-[#5E6AD2]/10 text-[#7480E2] shrink-0">
               <GitCommit className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h3 className="text-sm font-bold">새 복선 설치</h3>
-              <p className="text-[11px] text-gray-500">선택한 에피소드 문서에 복선 단서를 등록하고 회수 타임라인을 설정합니다.</p>
+              <p className="text-[11px] text-gray-500 truncate">선택한 에피소드 문서에 복선 단서를 등록하고 회수 타임라인을 설정합니다.</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className={`p-1.5 rounded-lg text-gray-400 hover:text-white transition-colors ${
+            className={`p-1.5 rounded-lg text-gray-400 hover:text-white shrink-0 transition-colors ${
               isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-black/[0.06]'
             }`}
           >
@@ -108,7 +114,8 @@ export default function PlantForeshadowingModal({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4 mt-4">
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 mt-4 overflow-hidden">
+          <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4 pr-1">
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-semibold text-gray-400">
               복선 설치 문서 (기본: 현재 보는 문서) <span className="text-red-400">*</span>
@@ -199,8 +206,10 @@ export default function PlantForeshadowingModal({
             </div>
           </div>
 
+          </div>
+
           {/* Footer Actions */}
-          <div className="flex justify-end gap-2 pt-2 border-t border-gray-500/10 mt-2">
+          <div className="flex justify-end gap-2 pt-3 border-t border-gray-500/10 mt-3 shrink-0">
             <button
               type="button"
               onClick={onClose}
@@ -219,6 +228,7 @@ export default function PlantForeshadowingModal({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

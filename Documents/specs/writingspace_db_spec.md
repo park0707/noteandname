@@ -1,0 +1,26 @@
+# 집필실(WritingSpace) Supabase 데이터베이스 명세서
+
+- **적용 마이그레이션**: `writingspace_schema_completion` (Supabase 프로젝트 `novelflow`)
+- **작성일**: 2026-12-07
+
+---
+
+## 1. 테이블별 스키마 및 동기화 매트릭스
+
+| 테이블 | 핵심 신규/보강 컬럼 | 로컬 스토리지 키 | 동기화 방식 |
+| :--- | :--- | :--- | :--- |
+| `projects` | `target_word_count` (기본 `5000`),<br>`chronology_config` (`{calendarEraName:'', baseStartYear:null, ageCountMode:'standard'}`),<br>`editor_autosave_config` (`{wordsEnabled:true, wordsThreshold:1000, timeEnabled:false, timeInterval:15}`) | `novelflow_project_settings_${projectId}`,<br>`novelflow_autosave_config_${projectId}` | `NULL`이면 로컬/확정 기본값으로 최초 1회 DB 이관, 이후 양방향 동기화 |
+| `episodes` | `story_year`, `story_time_label`, `ai_analyzed_hash`, `deleted_at` | `novelflow_episodes_${projectId}`,<br>`novelflow_trash_${projectId}` | 활성(`deleted_at IS NULL`) / 휴지통(`deleted_at IS NOT NULL`) Soft-Delete 통합 |
+| `episode_versions` | `version_type` (`'manual' \| 'auto_words' \| 'auto_time' \| 'pre_replace_backup'`) | `novelflow_snapshots_${projectId}_${episodeId}` | 회차별 스냅샷 저장/조회/30일 경과 자동 정리 |
+| `character_history_logs` | 신설 (`episode_id` `ON DELETE SET NULL`, `project_id` `ON DELETE CASCADE`) | `novelflow_char_history_${projectId}` | 소유자 RLS(`projects.user_id = auth.uid()`) 적용 |
+| `foreshadowings` | 기존 테이블 유지 | `novelflow_foreshadowings_${projectId}` | 400ms 디바운스 `upsert` + 차분 `delete` |
+| `trash_episodes` | **DEPRECATED** (`episodes.deleted_at`로 이관 완료) | - | 검증 후 별도 단계에서 `DROP` 예정 |
+
+---
+
+## 2. Soft-Delete 휴지통 동작 규격
+
+1. **휴지통 이동 (`handleMoveToTrash`)**: `episodes` 행을 `DELETE`하지 않고 `UPDATE episodes SET deleted_at = now()` 실행 → `episode_versions`의 `ON DELETE CASCADE`가 발동하지 않아 스냅샷과 `order_index`가 100% 보존됩니다.
+2. **휴지통 복구 (`handleSidebarRestoreEpisode`)**: `UPDATE episodes SET deleted_at = NULL` 실행 → 원래 정렬 순서와 과거 스냅샷 그대로 복구됩니다.
+3. **영구 삭제 / 비우기 (`handleSidebarPermanentlyDeleteEpisode` / `handleSidebarEmptyTrash`)**: `deleted_at IS NOT NULL` 가드를 포함해 실제 `DELETE FROM episodes` 실행 → 이때만 `episode_versions`가 `CASCADE`로 함께 정리됩니다.
+4. **자동 저장 안전 가드 (`WorkspacePage.tsx`)**: 활성 회차가 0개일 때 실행되는 정리 `DELETE`에 `.is('deleted_at', null)`을 적용해 휴지통 행·스냅샷이 연쇄 삭제되지 않도록 보호합니다.

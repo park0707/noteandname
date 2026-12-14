@@ -66,7 +66,7 @@ export interface Snapshot {
   memo: string;
   content: string;
   charCount: number;
-  type: 'manual' | 'auto_words' | 'auto_time';
+  type: 'manual' | 'auto_words' | 'auto_time' | 'pre_replace_backup';
   createdAt?: string;
   isBookmarked?: boolean;
 }

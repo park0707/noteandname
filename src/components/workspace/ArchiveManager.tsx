@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   Plus,
@@ -34,6 +34,8 @@ import type {
   ProjectChronologyConfig,
 } from './types';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
+import { useAuth } from '../../context/AuthContext';
+import { supabase } from '../../lib/supabase';
 import { calculateSimilarity } from './utils';
 import { formatLegacyCharacterMetaSummary } from '../../hooks/useCharacterEntityHighlights';
 import JamoSimilarityReportModal from './archive/JamoSimilarityReportModal';
@@ -68,6 +70,7 @@ export default function ArchiveManager({
   archiveItems,
   setArchiveItems,
   projectId,
+  relationNodes = [],
   setRelationNodes,
   characterHistoryLogs = [],
   setCharacterHistoryLogs,
@@ -78,6 +81,8 @@ export default function ArchiveManager({
   onConsumeCharacterJumpTarget,
 }: ArchiveManagerProps) {
   const { showConfirm, showAlert } = useAlertConfirm();
+  const { user } = useAuth();
+  const loadedSettingsProjectIdRef = useRef<string | null>(null);
 
   // 검색 및 카테고리/태그 필터 상태
   const [searchTerm, setSearchTerm] = useState('');
@@ -89,58 +94,134 @@ export default function ArchiveManager({
   const [isManageModalOpen, setIsManageModalOpen] = useState(false);
   const [isJamoModalOpen, setIsJamoModalOpen] = useState(false);
 
-  // 태그 생성 상태
+  // 태그 생성 상태 및 의도된 유사성 무시 쌍 (localStorage 즉시 저장 + public.archive_settings 분할 테이블 동기화)
   const [newTagInput, setNewTagInput] = useState('');
   const [customTags, setCustomTags] = useState<string[]>([]);
+  const [ignoredSimilarityPairs, setIgnoredSimilarityPairs] = useState<string[]>([]);
 
-  // 프로젝트별 커스텀 태그 로드 및 자동 저장
+  // 프로젝트별 커스텀 태그·유사도 무시 목록 로드 및 최초 1회 DB 이관
   useEffect(() => {
-    if (!projectId) return;
+    if (!projectId) {
+      loadedSettingsProjectIdRef.current = null;
+      setCustomTags([]);
+      setIgnoredSimilarityPairs([]);
+      return;
+    }
+
+    let isCancelled = false;
+    loadedSettingsProjectIdRef.current = null;
+
     const tagKey = `novelflow_custom_tags_${projectId}`;
-    const saved = localStorage.getItem(tagKey);
-    if (saved) {
-      try {
-        setCustomTags(JSON.parse(saved));
-      } catch (e) {
-        console.error(e);
+    const ignoredKey = `novelflow_ignored_similarity_${projectId}`;
+
+    let localTags: string[] = [];
+    let localIgnored: string[] = [];
+
+    try {
+      const savedTags = localStorage.getItem(tagKey);
+      if (savedTags) {
+        const parsed = JSON.parse(savedTags);
+        if (Array.isArray(parsed)) localTags = parsed;
       }
-    }
-  }, [projectId]);
-
-  useEffect(() => {
-    if (!projectId) return;
-    const tagKey = `novelflow_custom_tags_${projectId}`;
-    localStorage.setItem(tagKey, JSON.stringify(customTags));
-  }, [customTags, projectId]);
-
-  // 의도된 유사성 무시 쌍 (로컬스토리지 동기화)
-  const [ignoredSimilarityPairs, setIgnoredSimilarityPairs] = useState<string[]>(() => {
-    if (!projectId) return [];
-    try {
-      return JSON.parse(localStorage.getItem(`novelflow_ignored_similarity_${projectId}`) || '[]');
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    if (!projectId) return;
-    try {
-      const saved = localStorage.getItem(`novelflow_ignored_similarity_${projectId}`);
-      setIgnoredSimilarityPairs(saved ? JSON.parse(saved) : []);
     } catch (e) {
       console.error(e);
     }
-  }, [projectId]);
+
+    try {
+      const savedIgnored = localStorage.getItem(ignoredKey);
+      if (savedIgnored) {
+        const parsed = JSON.parse(savedIgnored);
+        if (Array.isArray(parsed)) localIgnored = parsed;
+      }
+    } catch (e) {
+      console.error(e);
+    }
+
+    setCustomTags(localTags);
+    setIgnoredSimilarityPairs(localIgnored);
+
+    const isGuest = !user || user.id === 'guest-user-id' || projectId.startsWith('mock-');
+    if (isGuest) {
+      loadedSettingsProjectIdRef.current = projectId;
+      return;
+    }
+
+    const loadArchiveSettingsFromDb = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('archive_settings')
+          .select('custom_tags, ignored_similarity_pairs')
+          .eq('project_id', projectId)
+          .maybeSingle();
+
+        if (isCancelled || error) return;
+
+        if (data) {
+          const dbTags = Array.isArray(data.custom_tags) ? (data.custom_tags as string[]) : [];
+          const dbIgnored = Array.isArray(data.ignored_similarity_pairs)
+            ? (data.ignored_similarity_pairs as string[])
+            : [];
+          setCustomTags(dbTags);
+          setIgnoredSimilarityPairs(dbIgnored);
+          localStorage.setItem(tagKey, JSON.stringify(dbTags));
+          localStorage.setItem(ignoredKey, JSON.stringify(dbIgnored));
+        } else if (localTags.length > 0 || localIgnored.length > 0) {
+          // DB 행이 아직 없고 기존 로컬 설정이 존재하면 최초 1회 자동 이관
+          await supabase.from('archive_settings').upsert({
+            project_id: projectId,
+            custom_tags: localTags,
+            ignored_similarity_pairs: localIgnored,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        console.error('Failed to sync archive_settings from Supabase:', err);
+      } finally {
+        if (!isCancelled) {
+          loadedSettingsProjectIdRef.current = projectId;
+        }
+      }
+    };
+
+    loadArchiveSettingsFromDb();
+    return () => {
+      isCancelled = true;
+    };
+  }, [projectId, user]);
+
+  // 커스텀 태그·유사도 무시 목록 변경 시 로컬 즉시 백업 + public.archive_settings 디바운스 저장
+  useEffect(() => {
+    if (!projectId || loadedSettingsProjectIdRef.current !== projectId) return;
+
+    const tagKey = `novelflow_custom_tags_${projectId}`;
+    const ignoredKey = `novelflow_ignored_similarity_${projectId}`;
+    localStorage.setItem(tagKey, JSON.stringify(customTags));
+    localStorage.setItem(ignoredKey, JSON.stringify(ignoredSimilarityPairs));
+
+    const isGuest = !user || user.id === 'guest-user-id' || projectId.startsWith('mock-');
+    if (isGuest) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        const { error } = await supabase.from('archive_settings').upsert({
+          project_id: projectId,
+          custom_tags: customTags,
+          ignored_similarity_pairs: ignoredSimilarityPairs,
+          updated_at: new Date().toISOString(),
+        });
+        if (error) throw error;
+      } catch (err) {
+        console.error('Failed to upsert archive_settings to Supabase:', err);
+      }
+    }, 500);
+
+    return () => clearTimeout(timer);
+  }, [customTags, ignoredSimilarityPairs, projectId, user]);
 
   const handleToggleIgnorePair = (pairKey: string) => {
-    setIgnoredSimilarityPairs(prev => {
-      const updated = prev.includes(pairKey) ? prev.filter(k => k !== pairKey) : [...prev, pairKey];
-      if (projectId) {
-        localStorage.setItem(`novelflow_ignored_similarity_${projectId}`, JSON.stringify(updated));
-      }
-      return updated;
-    });
+    setIgnoredSimilarityPairs(prev =>
+      prev.includes(pairKey) ? prev.filter(k => k !== pairKey) : [...prev, pairKey]
+    );
   };
 
   // O(1) 조회를 위한 아카이브 항목별 최고 유사도 매핑 및 경고 쌍 건수 연산
@@ -452,7 +533,7 @@ export default function ArchiveManager({
         )
       );
 
-      // 인물 관계도 노드 자동 동기화
+      // 인물 관계도 노드 자동 동기화 (구형 이름 매칭 노드에도 archiveItemId 자동 바인딩)
       if (setRelationNodes && selectedItem) {
         const oldName = selectedItem.name;
         const newName = editName.trim();
@@ -461,6 +542,7 @@ export default function ArchiveManager({
             if (n.archiveItemId === selectedItem.id || n.name === oldName) {
               return {
                 ...n,
+                archiveItemId: n.archiveItemId || selectedItem.id,
                 name: newName,
                 summary: editSummary.trim(),
                 description: editDescription.trim()
@@ -475,21 +557,82 @@ export default function ArchiveManager({
     }
   };
 
-  // 항목 삭제
+  // 항목 삭제 (아카이브 -> 연대기 -> 관계도 노드 -> 연결된 관계선 4단계 연쇄 삭제)
   const handleDeleteItem = async () => {
     if (!selectedItem) return;
     if (!(await showConfirm(`'${selectedItem.name}' 항목을 삭제하시겠습니까?`))) return;
 
-    setArchiveItems(prev => prev.filter(item => item.id !== selectedItem.id));
+    const deletedId = selectedItem.id;
+    const deletedName = selectedItem.name;
 
-    // 캐릭터 활동 연대기 로그 캐스케이드 정리
+    const removedNodeIds = relationNodes
+      .filter(n => n.archiveItemId === deletedId || n.name === deletedName)
+      .map(n => n.id);
+
+    // 1. 아카이브 항목 및 관련 유사도 무시 쌍 정리
+    setArchiveItems(prev => prev.filter(item => item.id !== deletedId));
+    setIgnoredSimilarityPairs(prev =>
+      prev.filter(pairKey => !pairKey.split('__').includes(deletedId))
+    );
+
+    // 2. 캐릭터 활동 연대기 로그 캐스케이드 정리
     if (setCharacterHistoryLogs) {
-      setCharacterHistoryLogs(prev => prev.filter(log => log.characterId !== selectedItem.id));
+      setCharacterHistoryLogs(prev => prev.filter(log => log.characterId !== deletedId));
     }
 
-    // 인물 관계도 노드 자동 동기화
-    if (setRelationNodes && selectedItem) {
-      setRelationNodes(prev => prev.filter(n => n.archiveItemId !== selectedItem.id && n.name !== selectedItem.name));
+    // 3. 인물 관계도 노드 캐스케이드 정리
+    if (setRelationNodes) {
+      setRelationNodes(prev =>
+        prev.filter(n => n.archiveItemId !== deletedId && n.name !== deletedName)
+      );
+    }
+
+    // 4. 삭제된 노드에 연결된 관계선(Edge) 로컬스토리지·분할 화면 상태·DB 연쇄 정리
+    if (removedNodeIds.length > 0 && projectId) {
+      const removedSet = new Set(removedNodeIds);
+      const linksKey = `novelflow_relation_links_${projectId}`;
+      try {
+        const savedLinks = localStorage.getItem(linksKey);
+        if (savedLinks) {
+          const parsedLinks = JSON.parse(savedLinks);
+          if (Array.isArray(parsedLinks)) {
+            const filteredLinks = parsedLinks.filter(
+              (link: { from?: string; to?: string }) =>
+                !(link.from && removedSet.has(link.from)) &&
+                !(link.to && removedSet.has(link.to))
+            );
+            localStorage.setItem(linksKey, JSON.stringify(filteredLinks));
+          }
+        }
+      } catch (e) {
+        console.error(e);
+      }
+
+      window.dispatchEvent(
+        new CustomEvent('novelflow:prune-relation-links', {
+          detail: { projectId, removedNodeIds },
+        })
+      );
+
+      const isGuest = !user || user.id === 'guest-user-id' || projectId.startsWith('mock-');
+      if (!isGuest) {
+        supabase
+          .from('relations')
+          .delete()
+          .eq('project_id', projectId)
+          .in('source', removedNodeIds)
+          .then(({ error }) => {
+            if (error) console.error('Failed to prune source relations:', error);
+          });
+        supabase
+          .from('relations')
+          .delete()
+          .eq('project_id', projectId)
+          .in('target', removedNodeIds)
+          .then(({ error }) => {
+            if (error) console.error('Failed to prune target relations:', error);
+          });
+      }
     }
 
     handleBackToList();

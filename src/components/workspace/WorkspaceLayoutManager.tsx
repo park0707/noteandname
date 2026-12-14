@@ -13,7 +13,6 @@ import type {
 } from './types';
 
 // Import modular components
-import ProjectDashboard from './ProjectDashboard';
 import NamingEngineHub from './naming/NamingEngineHub';
 import RelationsMap from './RelationsMap';
 import WorldMap from './WorldMap';
@@ -46,15 +45,9 @@ interface WorkspaceLayoutManagerProps {
   setCharacterHistoryLogs?: React.Dispatch<React.SetStateAction<CharacterHistoryLog[]>>;
   chronologyConfig?: ProjectChronologyConfig;
   onChronologyConfigChange?: (config: ProjectChronologyConfig) => void;
-  notes: string;
-  setNotes: (n: string) => void;
-  saveStatus: string;
-  setSaveStatus: (s: string) => void;
-  onUpdateProjectDetails: (newName: string, newDescription: string) => Promise<void>;
   isDark: boolean;
   themeMode: 'dark' | 'light';
   targetWordCount: number;
-  setTargetWordCount: (v: number) => void;
 }
 
 export default function WorkspaceLayoutManager(props: WorkspaceLayoutManagerProps) {
@@ -161,16 +154,10 @@ function PanelRenderer(props: PanelRendererProps) {
     setCharacterHistoryLogs,
     chronologyConfig,
     onChronologyConfigChange,
-    notes,
-    setNotes,
-    saveStatus,
-    setSaveStatus,
-    onUpdateProjectDetails,
     isDark,
     themeMode,
     showCloseButton,
     targetWordCount,
-    setTargetWordCount,
   } = props;
 
   const isFocused = focusedPanelId === panel.id;
@@ -202,8 +189,6 @@ function PanelRenderer(props: PanelRendererProps) {
   // 패널 제목 가져오기
   const getPanelTitle = (): string => {
     switch (panel.activeFeature) {
-      case 'dashboard':
-        return '프로젝트 홈';
       case 'archive':
       case 'history':
         return '아카이브';
@@ -268,9 +253,9 @@ function PanelRenderer(props: PanelRendererProps) {
         }`}
       >
         {/* 좌측 패널 정보 */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1 pr-2">
           <div
-            className={`w-1.5 h-1.5 rounded-full transition-colors ${
+            className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
               isFocused && showCloseButton ? 'bg-[#5E6AD2] shadow-[0_0_8px_#5E6AD2]' : 'bg-transparent'
             }`}
           />
@@ -290,9 +275,9 @@ function PanelRenderer(props: PanelRendererProps) {
         </div>
 
         {/* 우측 컨트롤 도구 */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* 분할 드롭다운 */}
-          <div className="relative" ref={dropdownRef}>
+          <div className="relative shrink-0" ref={dropdownRef}>
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -300,7 +285,7 @@ function PanelRenderer(props: PanelRendererProps) {
                 setShowSplitDropdown(!showSplitDropdown);
               }}
               title="화면 분할"
-              className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-all duration-150 ${
+              className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border whitespace-nowrap shrink-0 transition-all duration-150 ${
                 isDark
                   ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.08] hover:text-white'
                   : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.05] hover:text-black'
@@ -397,25 +382,6 @@ function PanelRenderer(props: PanelRendererProps) {
 
       {/* 패널 내부 컨텐츠 영역 */}
       <div className="flex-1 flex flex-col overflow-hidden relative select-text" onClick={handlePanelClick}>
-        {panel.activeFeature === 'dashboard' && (
-          <ProjectDashboard
-            selectedProject={selectedProject}
-            notes={notes}
-            setNotes={setNotes}
-            saveStatus={saveStatus}
-            setSaveStatus={setSaveStatus}
-            onUpdateProjectDetails={onUpdateProjectDetails}
-            setActiveFeature={handleSetActiveFeature}
-            isDark={isDark}
-            episodes={episodes}
-            relationNodes={relationNodes}
-            setSelectedEpisodeId={handleSetSelectedEpisodeId}
-            targetWordCount={targetWordCount}
-            onTargetWordCountChange={setTargetWordCount}
-            chronologyConfig={chronologyConfig}
-            onChronologyConfigChange={onChronologyConfigChange}
-          />
-        )}
         {panel.activeFeature === 'editor' && (
           <WritingSpace
             selectedProject={selectedProject}
@@ -468,7 +434,7 @@ function PanelRenderer(props: PanelRendererProps) {
             onAddArchiveItem={(newItem: Omit<ArchiveItem, 'id' | 'createdAt' | 'updatedAt'>) => {
               const fullItem: ArchiveItem = {
                 ...newItem,
-                id: `arch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+                id: crypto.randomUUID(),
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString()
               };
@@ -499,7 +465,7 @@ function PanelRenderer(props: PanelRendererProps) {
         {panel.activeFeature === 'info' && (
           <InfoPage
             themeMode={themeMode}
-            onClose={() => handleSetActiveFeature('dashboard')}
+            onClose={() => handleSetActiveFeature('editor')}
           />
         )}
       </div>

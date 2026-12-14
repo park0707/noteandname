@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   User,
@@ -20,6 +22,7 @@ interface CharacterInlineHoverCardProps {
   onMouseEnter: () => void;
   onMouseLeave: () => void;
   onOpenTimeline?: (characterId: string) => void;
+  containerRef?: RefObject<HTMLElement | null>;
 }
 
 const HOVER_CATEGORY_STYLE: Record<
@@ -75,32 +78,65 @@ export default function CharacterInlineHoverCard({
   onMouseEnter,
   onMouseLeave,
   onOpenTimeline,
+  containerRef,
 }: CharacterInlineHoverCardProps) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [measuredHeight, setMeasuredHeight] = useState<number>(220);
+
+  useLayoutEffect(() => {
+    if (hoveredState && cardRef.current) {
+      const h = cardRef.current.getBoundingClientRect().height;
+      if (h > 0 && Math.abs(h - measuredHeight) > 2) {
+        setMeasuredHeight(h);
+      }
+    }
+  }, [hoveredState, measuredHeight]);
+
   if (!hoveredState || typeof document === 'undefined') return null;
 
   const { snapshot, anchorRect } = hoveredState;
-  const CARD_WIDTH = 352;
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720;
+
+  const panelRect = containerRef?.current ? containerRef.current.getBoundingClientRect() : null;
+  const hasUsablePanelBounds = panelRect && panelRect.width >= 248;
+
+  const effectiveWidth = hasUsablePanelBounds
+    ? Math.min(352, Math.max(232, panelRect.width - 16))
+    : Math.min(352, Math.max(220, viewportWidth - 24));
+
+  const minLeft = hasUsablePanelBounds
+    ? Math.max(12, panelRect.left + 8)
+    : 12;
+  const maxLeft = hasUsablePanelBounds
+    ? Math.min(viewportWidth - effectiveWidth - 12, panelRect.right - effectiveWidth - 8)
+    : Math.max(12, viewportWidth - effectiveWidth - 12);
 
   const centerX = anchorRect.left + anchorRect.width / 2;
-  const clampedLeft = Math.max(12, Math.min(viewportWidth - CARD_WIDTH - 12, centerX - CARD_WIDTH / 2));
-  const placeBelow = anchorRect.top < 210;
+  const clampedLeft = Math.max(
+    minLeft,
+    Math.min(Math.max(minLeft, maxLeft), centerX - effectiveWidth / 2)
+  );
 
-  const positionStyle: React.CSSProperties = placeBelow
-    ? {
-        position: 'fixed',
-        top: `${anchorRect.bottom + 8}px`,
-        left: `${clampedLeft}px`,
-        width: `${CARD_WIDTH}px`,
-        zIndex: 9990,
-      }
-    : {
-        position: 'fixed',
-        bottom: `${window.innerHeight - anchorRect.top + 8}px`,
-        left: `${clampedLeft}px`,
-        width: `${CARD_WIDTH}px`,
-        zIndex: 9990,
-      };
+  const spaceAbove = anchorRect.top - 12;
+  const spaceBelow = viewportHeight - anchorRect.bottom - 12;
+  const placeBelow = spaceAbove < measuredHeight + 8 && spaceBelow > spaceAbove;
+
+  const rawTop = placeBelow ? anchorRect.bottom + 8 : anchorRect.top - measuredHeight - 8;
+  const clampedTop = Math.max(
+    12,
+    Math.min(Math.max(12, viewportHeight - measuredHeight - 12), rawTop)
+  );
+
+  const positionStyle: React.CSSProperties = {
+    position: 'fixed',
+    top: `${clampedTop}px`,
+    left: `${clampedLeft}px`,
+    width: `${effectiveWidth}px`,
+    maxHeight: 'calc(100vh - 24px)',
+    overflowY: 'auto',
+    zIndex: 9970,
+  };
 
   const categoryKey: ArchiveCategory = snapshot.category || 'character';
   const catStyle = HOVER_CATEGORY_STYLE[categoryKey] || HOVER_CATEGORY_STYLE.etc;
@@ -110,6 +146,7 @@ export default function CharacterInlineHoverCard({
 
   return createPortal(
     <div
+      ref={cardRef}
       style={positionStyle}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}

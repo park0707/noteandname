@@ -858,6 +858,30 @@ export default function RelationsMap({
     }
   }, [relationLinks, effectiveProjectKey]);
 
+  // 아카이브에서 캐릭터/항목 삭제 시 연결된 관계선 실시간 연쇄 정리 (분할 화면 동시 마운트 대응)
+  useEffect(() => {
+    const handlePruneLinks = (e: Event) => {
+      const detail = (e as CustomEvent<{ projectId?: string; removedNodeIds?: string[] }>).detail;
+      if (!detail || !Array.isArray(detail.removedNodeIds) || detail.removedNodeIds.length === 0) {
+        return;
+      }
+      const currentPid = projectId || archiveItems[0]?.projectId || 'default';
+      if (detail.projectId && detail.projectId !== currentPid) return;
+
+      const removedSet = new Set(detail.removedNodeIds);
+      setRelationLinks((prev) =>
+        prev.filter((link) => !removedSet.has(link.from) && !removedSet.has(link.to))
+      );
+      setContextMenu((prev) => (prev && removedSet.has(prev.nodeId) ? null : prev));
+      setEdgeEditor((prev) =>
+        prev && (removedSet.has(prev.fromId) || removedSet.has(prev.toId)) ? null : prev
+      );
+    };
+
+    window.addEventListener('novelflow:prune-relation-links', handlePruneLinks);
+    return () => window.removeEventListener('novelflow:prune-relation-links', handlePruneLinks);
+  }, [projectId, archiveItems]);
+
   // 컨테이너 경계 내 팝오버 좌표 클램핑 헬퍼
   const clampToCanvas = useCallback(
     (rawX: number, rawY: number, popWidth = 310, popHeight = 460) => {
@@ -1677,14 +1701,14 @@ export default function RelationsMap({
     if (isNodeAdded(item)) return;
 
     const catConfig = CATEGORY_MAP[item.category] || CATEGORY_MAP.etc;
-    const newId = `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newId = crypto.randomUUID();
     const newNode: Node = {
       id: newId,
       name: item.name,
       summary: item.summary,
       description: item.description,
-      x: 150 + Math.random() * 200,
-      y: 150 + Math.random() * 200,
+      x: Math.round(150 + Math.random() * 200),
+      y: Math.round(150 + Math.random() * 200),
       color: catConfig.nodeColor,
       archiveItemId: item.id,
     };
