@@ -388,11 +388,9 @@ export default function WorldMap({
 
   // --- 지도 요소 및 시점(스냅샷) 데이터 저장소 (Snapshot-First Architecture) ---
   const [snapshots, setSnapshots] = useState<MapSnapshot[]>([
-    { id: 'snap-default', order: 0, name: '1권 시작 기준', date: '작중 932년 4월', description: '평화로운 아이론 왕국 영토와 가문 세력권.', createdTime: '26-07-21, 09:00' },
-    { id: 'snap-war', order: 1, name: '동부 요새 함락 사건', date: '작중 932년 10월', description: '제국의 흑마법 기습 침공으로 동부 요새가 함락되고 소실됨.', createdTime: '26-07-21, 09:15' },
-    { id: 'snap-fall', order: 2, name: '제국 연합군 병합 완료', date: '작중 933년 6월', description: '아이론 북동부 요충지가 완전히 함락되어 제국 영토로 편입됨.', createdTime: '26-07-21, 09:30' }
+    { id: 'snap-default', order: 0, name: '기본 상태', date: '', description: '' }
   ]);
-  const [activeSnapshotId, setActiveSnapshotId] = useState<string>('snap-fall');
+  const [activeSnapshotId, setActiveSnapshotId] = useState<string>('snap-default');
   const activeSnapshotIdRef = useRef<string>(activeSnapshotId);
   useEffect(() => {
     activeSnapshotIdRef.current = activeSnapshotId;
@@ -458,7 +456,10 @@ export default function WorldMap({
   }, [snapshots, activeSnapshotId]);
 
   const [isSnapshotEditUnlocked, setIsSnapshotEditUnlocked] = useState(false);
-  const isLatestSnapshot = snapshots.length > 0 && activeSnapshotId === snapshots[snapshots.length - 1].id;
+  const isLatestSnapshot =
+    snapshots.length === 0
+      ? activeSnapshotId === 'snap-default'
+      : activeSnapshotId === snapshots[snapshots.length - 1].id;
   const isReadOnly = !isLatestSnapshot && !isSnapshotEditUnlocked;
 
   // 호환성 헬퍼 함수
@@ -1604,26 +1605,15 @@ export default function WorldMap({
       savedBookmarks?: Array<{ id: string; name: string; x: number; y: number; zoom: number }>;
       mapTags?: MapTagItem[];
     }) => {
-      const defaultInitElements: MapElement[] = [
-        { id: 'r1', name: '아이론 왕국', type: 'polygon', parentMapId: 'root', color: '#5E6AD2', opacity: 0.25, texture: 'slash', category: 'kingdom', summary: '대륙 중부에 자리 잡은 유서 깊은 왕국.', description: '아이론 가문이 지배하는 넓고 비옥한 영토.', points: [{ x: 100, y: 150 }, { x: 300, y: 120 }, { x: 350, y: 350 }, { x: 80, y: 300 }] },
-        { id: 'r2', name: '남방 제국', type: 'polygon', parentMapId: 'root', color: '#E2487A', opacity: 0.35, texture: 'sand', category: 'empire', summary: '철기 무기와 마법으로 팽창 중인 호전국.', description: '철의 장막 뒤에 숨은 기계 문명 중심 국가.', points: [{ x: 380, y: 100 }, { x: 650, y: 150 }, { x: 600, y: 400 }, { x: 360, y: 380 }] },
-        { id: 'p1', name: '수도 아이론시', type: 'pin', parentMapId: 'root', x: 220, y: 200, icon: 'castle', category: 'city', summary: '왕국의 정치, 경제 중심수도.', description: '고대 마법 장벽으로 둘러싸여 난공불락을 자랑한다.', tags: ['수도', '안전지대'], associatedCharacters: ['1'] },
-        { id: 'p2', name: '동부 국경 요새', type: 'pin', parentMapId: 'root', x: 330, y: 220, icon: 'swords', category: 'fortress', summary: '제국의 침략을 감시하는 핵심 군사 기지.', description: '견고한 성벽을 가졌으나 흑마법의 기습에는 취약하다.', tags: ['요새', '분쟁지역'] }
-      ];
-
       if (data.elementsBySnapshot && Object.keys(data.elementsBySnapshot).length > 0) {
         setElementsBySnapshot(data.elementsBySnapshot);
       } else if (data.elements && data.elements.length > 0) {
         setElementsBySnapshot({
           'snap-default': data.elements,
-          'snap-war': JSON.parse(JSON.stringify(data.elements)),
-          'snap-fall': JSON.parse(JSON.stringify(data.elements))
         });
       } else {
         setElementsBySnapshot({
-          'snap-default': defaultInitElements,
-          'snap-war': defaultInitElements.map(el => el.id === 'r2' ? { ...el, color: '#E2487A', description: '제국의 기습 침공으로 국경선이 서쪽으로 밀려났습니다.' } : el),
-          'snap-fall': defaultInitElements.filter(el => el.id !== 'p2').map(el => el.id === 'r2' ? { ...el, color: '#C0392B' } : el)
+          'snap-default': [],
         });
       }
 
@@ -1632,12 +1622,10 @@ export default function WorldMap({
         setActiveSnapshotId(data.snapshots[data.snapshots.length - 1].id);
       } else {
         const defaultSnaps: MapSnapshot[] = [
-          { id: 'snap-default', order: 0, name: '1권 시작 기준', date: '작중 932년 4월', description: '평화로운 아이론 왕국 영토와 가문 세력권.' },
-          { id: 'snap-war', order: 1, name: '동부 요새 함락 사건', date: '작중 932년 10월', description: '제국의 흑마법 기습 침공으로 동부 요새가 함락되고 소실됨.' },
-          { id: 'snap-fall', order: 2, name: '제국 연합군 병합 완료', date: '작중 933년 6월', description: '아이론 북동부 요충지가 완전히 함락되어 제국 영토로 편입됨.' }
+          { id: 'snap-default', order: 0, name: '기본 상태', date: '', description: '' }
         ];
         setSnapshots(defaultSnaps);
-        setActiveSnapshotId(defaultSnaps[defaultSnaps.length - 1].id);
+        setActiveSnapshotId('snap-default');
       }
 
       if (data.config) {
@@ -1645,35 +1633,23 @@ export default function WorldMap({
         setScale(data.config.scale || { pixels: 100, value: 50, unit: 'km' });
         if (data.config.gridSize && typeof data.config.gridSize === 'number') {
           setGridSize(Math.max(5, Math.min(1000, data.config.gridSize)));
+        } else {
+          setGridSize(40);
         }
+      } else {
+        setPresetBg('vintage');
+        setScale({ pixels: 100, value: 50, unit: 'km' });
+        setGridSize(40);
       }
 
       if (data.characterPositions && Object.keys(data.characterPositions).length > 0) {
         setCharacterPositions(data.characterPositions);
       } else {
-        setCharacterPositions({
-          'snap-default': {
-            '1': { x: 220, y: 200, trail: [{ x: 100, y: 150 }, { x: 220, y: 200 }] },
-            '2': { x: 330, y: 220, trail: [{ x: 330, y: 220 }] }
-          },
-          'snap-war': {
-            '1': { x: 330, y: 220, trail: [{ x: 100, y: 150 }, { x: 220, y: 200 }, { x: 330, y: 220 }] },
-            '2': { x: 420, y: 150, trail: [{ x: 330, y: 220 }, { x: 420, y: 150 }] }
-          },
-          'snap-fall': {
-            '1': { x: 150, y: 280, trail: [{ x: 100, y: 150 }, { x: 220, y: 200 }, { x: 330, y: 220 }, { x: 150, y: 280 }] },
-            '2': { x: 500, y: 180, trail: [{ x: 330, y: 220 }, { x: 420, y: 150 }, { x: 500, y: 180 }] }
-          }
-        });
+        setCharacterPositions({});
       }
 
-      if (data.savedBookmarks) {
-        setSavedBookmarks(data.savedBookmarks);
-      }
-
-      if (data.mapTags && data.mapTags.length > 0) {
-        setMapTags(data.mapTags);
-      }
+      setSavedBookmarks(Array.isArray(data.savedBookmarks) ? data.savedBookmarks : []);
+      setMapTags(Array.isArray(data.mapTags) ? data.mapTags : []);
       setIsLoading(false);
     };
 

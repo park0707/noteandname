@@ -1655,8 +1655,12 @@ export default function WritingSpace(props: WritingSpaceProps) {
       )
     );
 
-    // 글자 수 조건부에 따른 자동 스냅샷 저장
-    if (autoSaveWordsEnabled && lastSnapshotWordCount !== 0 && Math.abs(charCount - lastSnapshotWordCount) >= autoSaveWordsThreshold) {
+    // 글자 수 조건부에 따른 자동 스냅샷 저장 (스냅샷 로드 완료 후에는 0자 시작 회차에서도 동작)
+    if (
+      autoSaveWordsEnabled &&
+      loadedEpisodeIdRef.current === selectedEpisodeId &&
+      Math.abs(charCount - lastSnapshotWordCount) >= autoSaveWordsThreshold
+    ) {
       const timestamp = formatSnapshotTimestamp();
       const snapId = crypto.randomUUID();
       const snapName = `자동 저장 (${charCount}자 달성)`;

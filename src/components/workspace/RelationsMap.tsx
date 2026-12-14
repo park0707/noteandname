@@ -156,31 +156,6 @@ interface EdgeEditorState {
   y: number;
 }
 
-const DEFAULT_RELATION_LINKS: RelationEdgeItem[] = [
-  {
-    id: 'rel-default-1',
-    from: '1',
-    to: '2',
-    label: '동료',
-    color: '#2ECC71',
-    lineStyle: 'solid',
-    curveType: 'bezier',
-    startMarker: 'none',
-    endMarker: 'none',
-  },
-  {
-    id: 'rel-default-2',
-    from: '1',
-    to: '3',
-    label: '적대',
-    color: '#E2487A',
-    lineStyle: 'solid',
-    curveType: 'bezier',
-    startMarker: 'none',
-    endMarker: 'arrowClosed',
-  },
-];
-
 const DEFAULT_RELATION_TEMPLATES: RelationPresetTemplate[] = [
   {
     id: 'tpl-default-ally',
@@ -732,7 +707,7 @@ export default function RelationsMap({
     } catch (e) {
       console.error(e);
     }
-    return DEFAULT_RELATION_LINKS;
+    return [];
   });
 
   // Undo / Redo 통합 히스토리 스택 참조 및 툴바 버튼 활성 카운트 상태
@@ -846,7 +821,7 @@ export default function RelationsMap({
     } catch (e) {
       console.error(e);
     }
-    setRelationLinks(DEFAULT_RELATION_LINKS);
+    setRelationLinks([]);
   }, [effectiveProjectKey]);
 
   // 관계선 변경 시 자동 저장

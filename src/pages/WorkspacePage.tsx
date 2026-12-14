@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
 import CreateProjectModal from '../components/CreateProjectModal';
 import ProjectSettingsModal from '../components/ProjectSettingsModal';
-import { Plus, FolderOpen, Trash2 } from 'lucide-react';
+import { Plus, FolderOpen, Trash2, AlertCircle, RefreshCw } from 'lucide-react';
 import InfoPage from './InfoPage';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 
@@ -66,6 +66,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(true);
+  const [projectsFetchError, setProjectsFetchError] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showProjectSettingsModal, setShowProjectSettingsModal] = useState(false);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
@@ -166,37 +167,51 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   // 프로젝트 목록 불러오기
   const fetchProjects = useCallback(async () => {
     setLoadingProjects(true);
-    const { data, error } = await supabase
-      .from('projects')
-      .select('*')
-      .order('updated_at', { ascending: false });
+    setProjectsFetchError(null);
 
-    if (!error && data && data.length > 0) {
-      setProjects(data as Project[]);
-    } else {
-      // 게스트/데브 모드 또는 DB가 비었을 때 기본 목 데이터 탑재
-      if (import.meta.env.DEV || (user && user.id === 'guest-user-id')) {
-        setProjects([
-          {
-            id: 'mock-p1',
-            name: '검은 마법사의 최후',
-            description: '세계관 지도와 캐릭터 히스토리가 살아 숨쉬는 현대 판타지 웹소설',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-          {
-            id: 'mock-p2',
-            name: '청풍검가',
-            description: '강호를 휩쓰는 푸른 바람의 검객 서사시',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          }
-        ]);
-      } else {
-        if (!error && data) setProjects(data as Project[]);
-      }
+    // 게스트 모드(정식 배포 전 테스트용 분기)에서는 기본 목 데이터 탑재
+    const isGuestUser = !user || user.id === 'guest-user-id';
+    if (isGuestUser) {
+      setProjects([
+        {
+          id: 'mock-p1',
+          name: '검은 마법사의 최후',
+          description: '세계관 지도와 캐릭터 히스토리가 살아 숨쉬는 현대 판타지 웹소설',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        {
+          id: 'mock-p2',
+          name: '청풍검가',
+          description: '강호를 휩쓰는 푸른 바람의 검객 서사시',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }
+      ]);
+      setLoadingProjects(false);
+      return;
     }
-    setLoadingProjects(false);
+
+    try {
+      const { data, error } = await supabase
+        .from('projects')
+        .select('*')
+        .order('updated_at', { ascending: false });
+
+      if (error) {
+        console.error('Failed to fetch projects:', error);
+        setProjects([]);
+        setProjectsFetchError('프로젝트 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      } else {
+        setProjects((data as Project[]) || []);
+      }
+    } catch (err) {
+      console.error('Unexpected error fetching projects:', err);
+      setProjects([]);
+      setProjectsFetchError('프로젝트 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      setLoadingProjects(false);
+    }
   }, [user]);
 
   useEffect(() => {
@@ -215,9 +230,11 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
     const settingsKey = `novelflow_project_settings_${selectedProject.id}`;
     let localWordCount = 5000;
-    let localChronology: ProjectChronologyConfig = selectedProject.id === 'mock-p1'
-      ? { calendarEraName: '성광력', baseStartYear: 932, ageCountMode: 'standard' }
-      : { calendarEraName: '', baseStartYear: null, ageCountMode: 'standard' };
+    let localChronology: ProjectChronologyConfig = {
+      calendarEraName: '',
+      baseStartYear: null,
+      ageCountMode: 'standard',
+    };
     let existingSettingsObj: Record<string, unknown> = {};
 
     try {
@@ -405,37 +422,21 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           }
         }
         
-        // 기본 모의 에피소드 데이터 초기화
+        // 기본 빈 문서 1건 초기화
         const initialEpisodes: Episode[] = [
           {
-            id: '11111111-1111-1111-1111-111111111111',
+            id: crypto.randomUUID(),
             projectId: selectedProject.id,
-            title: '제 1화: 깨어난 별빛',
-            content: '별빛이 어둠 속에서 깨어났다. 하늘을 가로지르는 차가운 성광(星光) 아래, 소년은 긴 잠에서 깨어났다. 주위는 온통 고요했고, 오직 바람만이 나뭇잎을 흔드는 스산한 소리만이 숲속을 채우고 있었다.\n\n"여기는 어디지?"\n\n소년은 자신의 손을 바라보았다. 검푸른 별빛의 마력이 은은하게 맴돌고 있었다.',
-            charCount: 125,
+            title: '새 문서',
+            content: '',
+            charCount: 0,
             updatedAt: new Date().toISOString(),
           },
-          {
-            id: '22222222-2222-2222-2222-222222222222',
-            projectId: selectedProject.id,
-            title: '제 2화: 위험한 의뢰',
-            content: '주점 구석에서 조용히 술을 마시던 유진에게 검은 망토의 사내가 다가왔다. 사내는 탁자 위에 낡은 양가죽 지도를 내려놓으며 나지막한 목소리로 말했다.\n\n"그림자 숲의 중심부로 안내해주게. 대가는 넉넉히 지불하지."\n\n그림자 숲. 그곳은 살아서 돌아온 자가 없다는 죽음의 땅이었다.',
-            charCount: 135,
-            updatedAt: new Date().toISOString(),
-          },
-          {
-            id: '33333333-3333-3333-3333-333333333333',
-            projectId: selectedProject.id,
-            title: '제 3화: 그림자 숲의 정체',
-            content: '그림자 숲의 입구는 거대한 괴물의 아가리처럼 아가리를 벌리고 있었다. 안개는 한 치 앞도 내다볼 수 없을 정도로 짙었고, 나무들은 기괴하게 비틀린 채 하늘을 가리고 있었다.\n\n"정말 괜찮겠나?"\n\n사내가 뒤를 돌아보며 물었지만, 유진은 이미 묵묵히 첫걸음을 내딛고 있었다.',
-            charCount: 134,
-            updatedAt: new Date().toISOString(),
-          }
         ];
         setEpisodes(initialEpisodes);
         setLayoutTree(prev => {
           const firstPanelId = findFirstPanelId(prev);
-          return updatePanelState(prev, firstPanelId, { selectedEpisodeId: '11111111-1111-1111-1111-111111111111' });
+          return updatePanelState(prev, firstPanelId, { selectedEpisodeId: initialEpisodes[0].id });
         });
         localStorage.setItem(epKey, JSON.stringify(initialEpisodes));
         return;
@@ -515,16 +516,16 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               });
             }
           } else {
-            // DB 및 로컬 모두 비었을 때 초기 mock 탑재
+            // DB 및 로컬 모두 비었을 때 빈 문서 1건 초기화
             const initialEpisodes: Episode[] = [
               {
                 id: crypto.randomUUID(),
                 projectId: selectedProject.id,
-                title: '제 1화: 깨어난 별빛',
-                content: '별빛이 어둠 속에서 깨어났다. 하늘을 가로지르는 차가운 성광(星光) 아래, 소년은 긴 잠에서 깨어났다. 주위는 온통 고요했고, 오직 바람만이 나뭇잎을 흔드는 스산한 소리만이 숲속을 채우고 있었다.\n\n"여기는 어디지?"\n\n소년은 자신의 손을 바라보았다. 검푸른 별빛의 마력이 은은하게 맴돌고 있었다.',
-                charCount: 125,
+                title: '새 문서',
+                content: '',
+                charCount: 0,
                 updatedAt: new Date().toISOString(),
-              }
+              },
             ];
             setEpisodes(initialEpisodes);
             const upsertData = initialEpisodes.map(p => ({
@@ -652,15 +653,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             console.error(e);
           }
         }
-        // 기본 mock 캐릭터 노드 3개 적재
-        const initialNodes: Node[] = [
-          { id: '1', name: '유진 (주인공)', x: 100, y: 150, color: '#5E6AD2' },
-          { id: '2', name: '라비 (조연)', x: 260, y: 80, color: '#2ECC71' },
-          { id: '3', name: '벨리알 (악역)', x: 420, y: 220, color: '#E2487A' },
-        ];
         if (!isCancelled) {
-          setRelationNodes(initialNodes);
-          localStorage.setItem(nodesKey, JSON.stringify(initialNodes));
+          setRelationNodes([]);
+          localStorage.setItem(nodesKey, '[]');
           loadedNodesProjectIdRef.current = selectedProject.id;
         }
         return;
@@ -711,7 +706,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             setRelationNodes([]);
             localStorage.setItem(nodesKey, '[]');
           } else {
-            // 최초 1회: 로컬스토리지 복구(비UUID ID 정규화 포함) 또는 초기 기본 노드 생성
+            // 최초 1회: 로컬스토리지 복구(비UUID ID 정규화 포함), 없으면 빈 배열
             const saved = localStorage.getItem(nodesKey);
             let rawNodes: Node[] = [];
             if (saved !== null) {
@@ -721,12 +716,6 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               } catch (e) {
                 console.error(e);
               }
-            } else {
-              rawNodes = [
-                { id: crypto.randomUUID(), name: '유진 (주인공)', x: 100, y: 150, color: '#5E6AD2' },
-                { id: crypto.randomUUID(), name: '라비 (조연)', x: 260, y: 80, color: '#2ECC71' },
-                { id: crypto.randomUUID(), name: '벨리알 (악역)', x: 420, y: 220, color: '#E2487A' },
-              ];
             }
 
             const nodeIdRemap: { [oldId: string]: string } = {};
@@ -893,21 +882,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             console.error(e);
           }
         } else {
-          // 기본 mock 복선 데이터 1개 적재
-          const initialFs: Foreshadowing[] = [
-            {
-              id: crypto.randomUUID(),
-              projectId: selectedProject.id,
-              title: '황금 열쇠의 비밀 복선',
-              description: '제 10화에 등장한 황금 열쇠 복선이 설정되었습니다. 목표 회수 시점: 제 50화',
-              createdChapter: 10,
-              targetChapter: 50,
-              isResolved: false,
-              createdAt: new Date().toISOString()
-            }
-          ];
-          setForeshadowings(initialFs);
-          localStorage.setItem(fsKey, JSON.stringify(initialFs));
+          setForeshadowings([]);
+          localStorage.setItem(fsKey, '[]');
         }
         return;
       }
@@ -1077,91 +1053,10 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             console.error(e);
           }
         }
-        // 기본 mock 아카이브 데이터 적재 (전체 카테고리 포함)
-        const initialArchives: ArchiveItem[] = [
-          {
-            id: 'arch-mock-1',
-            projectId: selectedProject.id,
-            name: '유진 (주인공)',
-            category: 'character',
-            summary: '성광 마력을 각성한 성기사의 후예',
-            description: '숲속에서 자라난 소년으로, 정체불명의 성광 마력을 다룰 수 있다. 성격은 냉철하면서도 동료에 대한 정의감이 깊다.',
-            tags: ['주인공', '마법사', '성광'],
-            attributes: [
-              { key: '나이', value: '18세' },
-              { key: '신분', value: '기사 지망생' }
-            ],
-            characterMeta: {
-              aliases: ['유진'],
-              birthYear: 914,
-              currentSummary:
-                '숲속에서 성광 마력을 각성한 뒤 주점에서 안내 의뢰를 수락하여 현재 그림자 숲 입구에 진입함.',
-            },
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-          {
-            id: 'arch-mock-2',
-            projectId: selectedProject.id,
-            name: '별빛의 검',
-            category: 'equipment',
-            summary: '고대 성광 마력이 깃든 보구 검',
-            description: '밤하늘의 별빛을 모아 단조한 전설급 보구. 어둠 속성 마수에 대해 강력한 극성 상성을 가진다.',
-            tags: ['전설급', '무기', '보구'],
-            attributes: [
-              { key: '등급', value: '전설' },
-              { key: '소유자', value: '유진' }
-            ],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-          {
-            id: 'arch-mock-3',
-            projectId: selectedProject.id,
-            name: '그림자 숲',
-            category: 'location',
-            summary: '살아서 돌아온 자가 없다는 죽음의 땅',
-            description: '항상 짙은 안개와 기괴하게 꼬인 수목으로 둘러싸여 있는 금단의 영역. 미지의 마수들이 서식한다.',
-            tags: ['금지구역', '위험지대', '던전'],
-            attributes: [
-              { key: '위험도', value: 'S랭크' }
-            ],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-          {
-            id: 'arch-mock-4',
-            projectId: selectedProject.id,
-            name: '성광의 영역',
-            category: 'skill',
-            summary: '주변 대지를 정화하고 아군을 보호하는 고위 마법',
-            description: '반경 50m 이내의 모든 어둠 속성 상해를 무효화하고 아군의 마력을 소폭 회복시키는 릴리즈 스킬.',
-            tags: ['성광', '결계', '치유'],
-            attributes: [
-              { key: '소모마력', value: '500 MP' },
-              { key: '시전시간', value: '3초' }
-            ],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-          {
-            id: 'arch-mock-5',
-            projectId: selectedProject.id,
-            name: '아카샤 서판',
-            category: 'etc',
-            summary: '고대 문명이 남긴 미지의 지식 기록체',
-            description: '해석할 수 없는 고대 문자가 새겨져 있는 미지의 서판. 특정 별자리가 겹칠 때 반응한다.',
-            tags: ['고대유물', '비급', '미스터리'],
-            attributes: [
-              { key: '발견장소', value: '그림자 숲 지하' }
-            ],
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          }
-        ];
         if (!isCancelled) {
-          setArchiveItems(initialArchives);
-          localStorage.setItem(archiveKey, JSON.stringify(initialArchives));
+          archiveItemsRef.current = [];
+          setArchiveItems([]);
+          localStorage.setItem(archiveKey, '[]');
           loadedArchivesProjectIdRef.current = selectedProject.id;
         }
         return;
@@ -1386,60 +1281,6 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const historyKey = `novelflow_char_history_${selectedProject.id}`;
     const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
 
-    const buildMockHistoryLogs = (projId: string): CharacterHistoryLog[] => {
-      if (projId !== 'mock-p1') return [];
-      const nowIso = new Date().toISOString();
-      return [
-        {
-          id: 'hist-mock-1',
-          projectId: projId,
-          characterId: 'arch-mock-1',
-          episodeId: '11111111-1111-1111-1111-111111111111',
-          chapterOrder: 1,
-          episodeTitleSnapshot: '제 1화: 깨어난 별빛',
-          storyYear: 932,
-          eventTitle: '고대 성광 마력 각성',
-          description:
-            '숲속 공터에서 깨어나며 손끝에 맴도는 검푸른 별빛의 성광 마력을 처음으로 자각하고 몸을 추스름.',
-          quoteSnippet: '소년은 자신의 손을 바라보았다. 검푸른 별빛의 마력이 은은하게 맴돌고 있었다.',
-          source: 'manual',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-        {
-          id: 'hist-mock-2',
-          projectId: projId,
-          characterId: 'arch-mock-1',
-          episodeId: '22222222-2222-2222-2222-222222222222',
-          chapterOrder: 2,
-          episodeTitleSnapshot: '제 2화: 위험한 의뢰',
-          storyYear: 932,
-          eventTitle: '그림자 숲 중심부 안내 의뢰 수락',
-          description:
-            '주점에서 검은 망토의 사내로부터 양가죽 지도를 건네받고 중심부 안내 의뢰를 수락하여 그림자 숲 입구로 원정을 시작함.',
-          quoteSnippet: '주점 구석에서 조용히 술을 마시던 유진에게 검은 망토의 사내가 다가왔다.',
-          source: 'manual',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-        {
-          id: 'hist-mock-3',
-          projectId: projId,
-          characterId: 'arch-mock-3',
-          episodeId: '33333333-3333-3333-3333-333333333333',
-          chapterOrder: 3,
-          episodeTitleSnapshot: '제 3화: 그림자 숲의 정체',
-          storyYear: 932,
-          eventTitle: '그림자 숲 외곽 안개 지대 진입',
-          description: '한 치 앞도 보이지 않는 짙은 안개와 기괴하게 비틀린 수목 사이로 유진 일행의 첫 원정 발걸음이 시작됨.',
-          quoteSnippet: '그림자 숲의 입구는 거대한 괴물의 아가리처럼 아가리를 벌리고 있었다.',
-          source: 'manual',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-      ];
-    };
-
     let isCancelled = false;
 
     const loadCharacterHistory = async () => {
@@ -1457,10 +1298,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             console.error('Failed to parse character history logs:', e);
           }
         }
-        const initialLogs = buildMockHistoryLogs(selectedProject.id);
         if (!isCancelled) {
-          setCharacterHistoryLogs(initialLogs);
-          localStorage.setItem(historyKey, JSON.stringify(initialLogs));
+          setCharacterHistoryLogs([]);
+          localStorage.setItem(historyKey, '[]');
           loadedHistoryProjectIdRef.current = selectedProject.id;
         }
         return;
@@ -1804,7 +1644,11 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                     <div>
                       <h1 className={`font-heading font-bold text-xl ${isDark ? 'text-white' : 'text-[#121316]'}`}>내 프로젝트</h1>
                       <p className={`text-xs mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                        {loadingProjects ? '불러오는 중...' : `총 ${projects.length}개의 프로젝트`}
+                        {loadingProjects
+                          ? '불러오는 중...'
+                          : projectsFetchError
+                            ? '불러오기 실패'
+                            : `총 ${projects.length}개의 프로젝트`}
                       </p>
                     </div>
                     <button onClick={() => setShowCreateModal(true)} className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#5E6AD2] text-white text-sm font-semibold hover:bg-[#7480E2]">
@@ -1817,6 +1661,19 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                         {[...Array(4)].map((_, i) => (
                           <div key={i} className={`rounded-2xl border p-5 h-44 animate-pulse ${isDark ? 'bg-[#0D0E11] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`} />
                         ))}
+                      </div>
+                    ) : projectsFetchError ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-4 py-20">
+                        <div className={`w-16 h-16 rounded-2xl flex items-center justify-center ${isDark ? 'bg-red-500/10' : 'bg-red-50'}`}>
+                          <AlertCircle className={`w-8 h-8 ${isDark ? 'text-red-400' : 'text-red-500'}`} />
+                        </div>
+                        <div className="text-center">
+                          <p className={`font-heading font-bold text-base mb-1 ${isDark ? 'text-white' : 'text-[#121316]'}`}>프로젝트를 불러오지 못했습니다</p>
+                          <p className={`text-sm ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>{projectsFetchError}</p>
+                        </div>
+                        <button onClick={() => fetchProjects()} className="mt-2 flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#5E6AD2] text-white text-sm font-semibold hover:bg-[#7480E2]">
+                          <RefreshCw className="w-4 h-4" /> 다시 시도
+                        </button>
                       </div>
                     ) : projects.length === 0 ? (
                       <div className="w-full h-full flex flex-col items-center justify-center gap-4 py-20">
