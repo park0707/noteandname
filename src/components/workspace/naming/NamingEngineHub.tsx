@@ -77,10 +77,6 @@ export function NamingEngineHub({
   // 에러 모달 상태
   const [currentError, setCurrentError] = useState<NamingErrorInfo | null>(null);
 
-  // 환경변수(.env)에서 API Key 자동 로드
-  const apiKey = (import.meta.env ? (import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.VITE_GEMINI_API_KEY2) : '') || localStorage.getItem('novelflow_ai_api_key') || '';
-  const groqApiKey = (import.meta.env ? import.meta.env.VITE_GROQ_API_KEY : '') || localStorage.getItem('novelflow_groq_api_key') || '';
-
   // 생성된 결과 후보군 및 저장된 보관함
   const [generatedCandidates, setGeneratedCandidates] = useState<NameCandidate[]>([]);
   const [bankItems, setBankItems] = useState<NameBankItem[]>([]);
@@ -127,7 +123,7 @@ export function NamingEngineHub({
 
       const res = await generateNamesWithAI(
         params,
-        { provider: aiProvider, apiKey, groqApiKey },
+        { provider: aiProvider },
         archiveItems,
         (step) => setPipelineStep(step)
       );

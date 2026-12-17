@@ -14,7 +14,9 @@
 | `episode_versions` | `version_type` (`'manual' \| 'auto_words' \| 'auto_time' \| 'pre_replace_backup'`) | `novelflow_snapshots_${projectId}_${episodeId}` | 회차별 스냅샷 저장/조회/30일 경과 자동 정리 |
 | `character_history_logs` | 신설 (`episode_id` `ON DELETE SET NULL`, `project_id` `ON DELETE CASCADE`) | `novelflow_char_history_${projectId}` | 소유자 RLS(`projects.user_id = auth.uid()`) 적용 |
 | `foreshadowings` | 기존 테이블 유지 | `novelflow_foreshadowings_${projectId}` | 400ms 디바운스 `upsert` + 차분 `delete` |
-| `trash_episodes` | **DEPRECATED** (`episodes.deleted_at`로 이관 완료) | - | 검증 후 별도 단계에서 `DROP` 예정 |
+| `trash_episodes` | **DEPRECATED** (`episodes.deleted_at`로 이관 완료) | - | 검증 후 별도 단계에서 `DROP` 예정 (현재 소유자 SELECT 전용 RLS) |
+
+> **RLS 현황 (2026-12-16)**: `projects`·`episodes`·`foreshadowings`·`nodes`·`relations`는 `projects.user_id = (select auth.uid())` 기반 소유자 정책(`TO authenticated`), `episode_versions`는 `episodes → projects` 경유 소유자 정책. `anon` 권한은 회수되었으며 게스트 모드는 DB를 호출하지 않으므로 무관.
 
 ---
 

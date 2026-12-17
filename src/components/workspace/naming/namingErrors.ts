@@ -36,26 +36,26 @@ export function classifyNamingError(error: any): NamingErrorInfo {
     };
   }
 
-  // 2. API 키 미설정 또는 인증 실패 (401, 403, API_KEY_INVALID 등)
+  // 2. 로그인 세션 필요 / 게스트 모드 차단 / 인증 실패 (401, 403 등)
   if (
-    msg.includes('api key') ||
-    msg.includes('api_key') ||
+    msg.includes('게스트 모드') ||
+    msg.includes('로그인 후 이용') ||
+    msg.includes('로그인 세션') ||
     msg.includes('unauthorized') ||
     msg.includes('401') ||
     msg.includes('403') ||
     msg.includes('forbidden') ||
-    msg.includes('invalid') ||
-    msg.includes('미설정') ||
+    msg.includes('api key') ||
+    msg.includes('api_key') ||
     msg.includes('permission')
   ) {
     return {
       type: 'auth',
-      title: 'API 키 인증 오류',
-      description: 'Google AI Studio 또는 Groq API 키가 설정되지 않았거나 유효하지 않습니다.',
+      title: '로그인 인증 필요',
+      description: 'AI 작명 기능은 정식 로그인한 회원만 이용할 수 있습니다.',
       troubleshooting: [
-        '환경변수(.env) 또는 시스템 설정에 올바른 API 키가 등록되어 있는지 확인해 주세요.',
-        'Google AI Studio (Gemini) 또는 Groq Cloud 콘솔에서 발급받은 키의 권한 상태를 확인해 주세요.',
-        'API 키 값 앞뒤에 불필요한 공백이나 오탈자가 없는지 점검해 주세요.'
+        '현재 게스트(체험) 모드라면 로그아웃 후 정식 계정으로 로그인해 주세요.',
+        '이미 로그인한 상태라면 세션이 만료되었을 수 있으니 다시 로그인한 뒤 시도해 주세요.'
       ],
       rawMessage: error?.message || String(error)
     };
@@ -133,7 +133,7 @@ export const TEST_ERROR_PRESETS: { type: NamingErrorType; label: string; error: 
         '방화벽, VPN 또는 보안 프로그램이 AI API 통신을 차단하고 있는지 점검해 주세요.',
         '네트워크가 정상 복구된 후 다시 시도해 주세요.'
       ],
-      rawMessage: 'TypeError: Failed to fetch (NetworkError when attempting to fetch resource from generativelanguage.googleapis.com)'
+      rawMessage: 'TypeError: Failed to fetch (NetworkError when attempting to fetch resource from Supabase Edge Function)'
     }
   },
   {

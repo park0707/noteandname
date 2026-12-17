@@ -23,7 +23,7 @@
 ### 1-2. 백엔드 및 BaaS (Supabase) 스택
 *   **Supabase Database (PostgreSQL / pgvector)**: 원고 에피소드 저장, 캐릭터 설정 및 RAG용 임베딩 데이터(pgvector) 통합 관리.
 *   **Supabase Realtime**: Tauri 데스크톱 위젯과 웹 브라우저 에디터 간의 작성 내용 실시간 데이터 양방향 싱크.
-*   **Supabase Edge Functions (Deno / TypeScript)**: 외부 API(Notion, 맞춤법 검사, AI 작명 등)와의 연동 및 결제 웹훅 수신을 위한 서버리스 로직 실행.
+*   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY`, `GROQ_API_KEY`) 서버 은닉, 프롬프트 서버 조립 및 4단계 멀티 AI 폴백 실행(`ai-naming`, `ai-character-extract` — `verify_jwt` + `auth.getUser` 실사용자 이중 검증).
 *   **Supabase Auth**: 소셜 및 게스트 가상 계정 로그인 제공.
 
 ---
@@ -440,10 +440,14 @@ CREATE TABLE IF NOT EXISTS public.nodes (
 ### 4-2. 정식 배포 직전 최종 단계 체크리스트 (Pending / Deferred)
 - **[제거 예정 — 4번] 테스트용 게스트·초기 시드 로직 삭제**:
   - `src/pages/WorkspacePage.tsx` 내 게스트 우회 계정(`guest-user-id`) 및 `mock-` 프로젝트 시드, DB·로컬 모두 비었을 때 `"제 1화: 깨어난 별빛"`을 자동 생성하는 초기 시드 로직은 **정식 배포 직전 마지막 단계에서 제거 예정**.
-- **[보류 중 — 5번] 기존 테이블 RLS 소유자 검증 전환**:
-  - `episodes`, `episode_versions`, `foreshadowings`, `nodes`, `relations`, `trash_episodes` 테이블의 전체 공개 정책(`qual: true`)을 `projects.user_id = (select auth.uid())` 소유자 정책으로 교체.
-- **[보류 중 — 6번] AI API 키 서버 이전**:
-  - `.env`의 `VITE_GEMINI_API_KEY`, `VITE_GROQ_API_KEY`를 Supabase Edge Function 프록시로 이전.
+- **[완료 — 5번, 2026-12-16] 기존 테이블 RLS 소유자 검증 전환**:
+  - 마이그레이션 `existing_tables_owner_rls` 적용: `projects`, `episodes`, `episode_versions`, `foreshadowings`, `nodes`, `relations`는 `TO authenticated` + 소유자 정책 4종(SELECT/INSERT/UPDATE/DELETE, UPDATE는 `WITH CHECK` 포함), `trash_episodes`는 소유자 SELECT 전용(쓰기 전면 거부). 총 25개 정책, 공개(`true`) 정책 0건.
+  - `anon`은 위 7개 테이블 권한 전체 회수, `authenticated`는 `TRUNCATE/REFERENCES/TRIGGER` 회수. `foreshadowings/relations/trash_episodes`에 `project_id` 인덱스 추가.
+  - 롤백이 필요하면 기존 공개 정책(`USING true`) 재생성 + `GRANT ALL ... TO anon, authenticated` (보안 약화이므로 장애 시에만).
+- **[완료 — 6번, 2026-12-17] AI API 키 서버 이전 (기능별 Edge Function 2종 분리)**:
+  - `supabase/functions/ai-naming` 및 `supabase/functions/ai-character-extract` (`_shared/aiChain.ts` 공유) 배포 완료 (`verify_jwt: true` + `supabase.auth.getUser` 이중 검증, 게스트/비로그인 `401` 차단).
+  - 프롬프트 조립 및 4단계 폴백 체인(`Gemini 3.5 Flash Lite → 3.6 Flash → Groq GPT-OSS 120B → LLaMA 3.3 70B`)을 서버로 이전하고, 클라이언트 코드/`dist/` 번들/로컬 `.env`에서 `VITE_GEMINI_API_KEY`, `VITE_GROQ_API_KEY` 및 `localStorage` 개인키 참조 완전 제거(`0`건 검증).
+  - 운영 서버 Secrets는 Supabase Edge Function Secrets(`GEMINI_API_KEY`, `GROQ_API_KEY`)에서 관리.
 - **[후속 정리]**: `trash_episodes` 레거시 테이블 `DROP`.
 
 이 문서는 개발 및 리팩토링 진행 시 모든 소스 파일의 위치와 상호 의존 관계의 지침서로 활용됩니다.

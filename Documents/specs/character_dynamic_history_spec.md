@@ -21,7 +21,7 @@
    - 작가가 과거 회차(예: 제 5화)를 열람·퇴고할 때 미래 회차(예: 제 40화)에서 발생한 상태 변화(`"외팔 부상"`)가 그대로 노출되어 혼란을 주지 않도록, **현재 열람 중인 회차 순번(`chapterOrder <= currentChapterOrder`) 시점까지의 유효 상태와 작중 나이를 프론트엔드에서 즉시 역산**하여 우선 표시한다.
 4. **탈고 시 수동 1회 트리거 & 4중 비용 방어막 (Zero Background AI Calls)**
    - 타이핑 중 실시간/자동 저장 시 백그라운드 AI 호출을 전면 금지한다.
-   - 오직 작가가 에디터 툴바의 **`[인물 상태 감지]`** 버튼을 명시적으로 클릭했을 때만 `multiAiService.ts` 체인(`gemini-3.5-flash-lite` → `gemini-3.6-flash` → `Groq llama-3.3-70b-versatile`)을 1회 호출하며, **본문 해시 캐싱(DJB2)** 으로 동일 원고에 대한 중복 과금/쿼터 소모를 완벽히 차단한다.
+   - 오직 작가가 에디터 툴바의 **`[인물 상태 감지]`** 버튼을 명시적으로 클릭했을 때만 `multiAiService.ts` → Supabase Edge Function **`ai-character-extract`** 체인(`gemini-3.5-flash-lite` → `gemini-3.6-flash` → `Groq openai/gpt-oss-120b` → `llama-3.3-70b-versatile`, 서버 Secrets `GEMINI_API_KEY`/`GROQ_API_KEY` 사용 및 `auth.getUser` 로그인 검증)을 1회 호출하며, **본문 해시 캐싱(DJB2)** 으로 동일 원고에 대한 중복 과금/쿼터 소모를 완벽히 차단한다.
 
 ### 1-2. UI 및 코딩 컨벤션 준수 사항 (`Documents/Coding_Rules.md`)
 - **OS 텍스트 이모지 사용 전면 금지**: 버튼, 라벨, 배지, 드롭다운 `<option>` 등 모든 UI 영역에 유니코드 텍스트 이모지를 절대 사용하지 않으며, `lucide-react` SVG 아이콘 컴포넌트로 100% 단일화한다.

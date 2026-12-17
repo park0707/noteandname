@@ -1,5 +1,7 @@
 # [기획/명세서] AI 모델 API 연동 작명 파이프라인 상세 기획안
 
+> **[2026-12-17 보안 아키텍처 현행화]**: 클라이언트 번들 내 API 키 노출을 원천 차단하기 위해 실제 LLM 프롬프트 조립과 외부 API 호출(`Gemini 3.5 Flash Lite → 3.6 Flash → Groq GPT-OSS 120B → LLaMA 3.3 70B`)은 Supabase Edge Function **`ai-naming`** (`supabase/functions/ai-naming/index.ts`)으로 완전 이전되었습니다. 비밀키는 Supabase Secrets(`GEMINI_API_KEY`, `GROQ_API_KEY`)에만 보관되며, 정식 로그인 사용자(`auth.getUser`)만 호출할 수 있습니다.
+
 (AI Model API Integration Specification — Dual-Input Pipeline: Structured Taxonomy + Natural Language Narrative)
 
 이 문서는 노벨플로우 작명 엔진(Naming Engine)이 **1) 계층형 태그 조합**과 **2) 자연어 서사 요구사항(Prompt)**을 결합하여, 실제 최적의 AI 모델 API(Gemini 2.0 Flash, GPT-4o-mini, Claude 3.5 Haiku)에 전달하고 강제 구조화 데이터(JSON Structured Outputs)로 응답받는 상용 서비스 수준의 연동 파이프라인 명세서입니다.

@@ -6,7 +6,7 @@ import type {
   TagWeight
 } from '../components/workspace/types';
 import { CATEGORY_SUBTYPES } from '../data/tag_taxonomy_seeds';
-import { executeMultiAiChain } from './multiAiService';
+import { invokeAiEdgeFunction } from './multiAiService';
 
 export type AIProvider = 'gemini' | 'openai' | 'groq' | 'local';
 
@@ -161,90 +161,15 @@ export function resolveTaxonomyAndPhonetics(
 }
 
 // ============================================================================
-// 3. [Step 3] LLM 프롬프트 생성 헬퍼
-// ============================================================================
-
-function buildPipelinePrompt(
-  resolvedContext: ResolvedNamingContext,
-  count: number = 8
-): string {
-  const {
-    targetCategory,
-    subtypeName,
-    era,
-    majorRegion,
-    subRegion,
-    socialClass,
-    worldbuildingRules,
-    mythologyStoryTitle,
-    mythologyCharacterName,
-    enabledSections,
-    symbolicTokens,
-    phoneticRules,
-    narrativeSummary
-  } = resolvedContext;
-
-  const isEnglishExplicitlyRequested = /영어|알파벳|english|latin|로마자|영문/i.test(
-    (narrativeSummary || '') + ' ' + (symbolicTokens.join(' ')) + ' ' + (subtypeName || '')
-  );
-
-  const languageGuideline = isEnglishExplicitlyRequested
-    ? `- [표기 언어 규칙]: 사용자가 영어/알파벳/로마자 표기를 요구하였으므로 영문/알파벳 표기를 반영하세요.`
-    : `- [표기 언어 엄격 규칙 (필수 준수)]: 사용자가 영어 표기를 명시적으로 요구하지 않았으므로 **이름(name)과 의미(meaning)는 100% 한글(Pure Korean)로만 작명**해야 합니다. '마르케llu스' 처럼 영문 알파벳이 섞이는 현상을 엄격히 금지합니다.`;
-
-  const sectionsList: string[] = [];
-  if (!enabledSections || enabledSections.tag) {
-    sectionsList.push(`- 시대/지역/신분: 시대=[${era || '중세'}], 문화권/지역=[${subRegion || majorRegion || '무작위'}], 신분=[${socialClass || '귀족'}]`);
-    if (subtypeName) sectionsList.push(`- 세부유형: ${subtypeName}`);
-    if (worldbuildingRules && worldbuildingRules.length > 0) {
-      sectionsList.push(`- 사용자 세계관 규칙 태그: ${worldbuildingRules.join(' | ')}`);
-    }
-  }
-
-  if (enabledSections?.mythology && (mythologyStoryTitle || mythologyCharacterName)) {
-    sectionsList.push(`- 설화/민담 원전: 출처=[${mythologyStoryTitle || '신화'}], 인물/존재=[${mythologyCharacterName || '원전'}] 기반 파생 이름`);
-  }
-
-  if (!enabledSections || enabledSections.naturalLanguage) {
-    if (symbolicTokens.length > 0) sectionsList.push(`- 추출된 핵심 상징어: ${symbolicTokens.join(', ')}`);
-    if (narrativeSummary) sectionsList.push(`- 서사 정서/무드: ${narrativeSummary}`);
-  }
-
-  if (phoneticRules.length > 0) {
-    sectionsList.push(`- 음성 및 음절 제약: ${phoneticRules.join(' | ')}`);
-  }
-
-  return `
-당신은 대한민국 최고의 웹소설/판타지/무협 전문 AI 작명가입니다.
-요구사항을 완벽히 만족하는 고품질 베스트 고유명사 **정확히 ${count}개**를 생성하세요.
-
-[활성화된 작명 입력 데이터]
-- 대상 분야 카테고리: ${targetCategory}
-${sectionsList.join('\n')}
-
-${languageGuideline}
-
-[출력 지침 - 초고속 간결 응답]
-1. ${count}개의 고유명사를 창작하세요 (단순 유명 인물 베끼기 배제).
-2. 각 후보마다 name(이름), meaning(어원 및 서사적 의미, 1~2문장으로 명확히), storySnippet(서사 힌트, 1문장), tags(연관 태그 배열)를 응답하세요.
-3. 부연 설명이나 사고 과정 서술 없이, 오직 요청된 JSON Array 규격만 즉시 반환하세요.
-`;
-}
-
-// ============================================================================
-// 4. 3단계 마이크로 파이프라인 통합 작명 서비스 함수 (5단계 무제한 멀티 AI 연동)
+// 3. 3단계 마이크로 파이프라인 통합 작명 서비스 함수 (Supabase Edge Function `ai-naming` 연동)
 // ============================================================================
 
 export async function generateNamesWithAI(
   params: GenerateNameParams,
-  options: AIOptions,
+  _options: AIOptions,
   archiveItems: ArchiveItem[] = [],
   onStepProgress?: (step: 'step1' | 'step2' | 'step3') => void
 ): Promise<{ candidates: NameCandidate[]; isFallbackUsed: boolean; fallbackReason?: string }> {
-  const { provider: _provider } = options;
-  const effectiveApiKey = options.apiKey || (import.meta.env ? (import.meta.env.VITE_GEMINI_API_KEY2 || import.meta.env.VITE_GEMINI_API_KEY) : undefined) || localStorage.getItem('novelflow_ai_api_key') || undefined;
-  const effectiveGroqKey = options.groqApiKey || (import.meta.env ? import.meta.env.VITE_GROQ_API_KEY : undefined) || localStorage.getItem('novelflow_groq_api_key') || undefined;
-
   // --------------------------------------------------------------------------
   // [Step 1] 자연어 서사 해석 (Narrative Parsing)
   // --------------------------------------------------------------------------
@@ -258,22 +183,17 @@ export async function generateNamesWithAI(
   const resolvedContext = resolveTaxonomyAndPhonetics(params, parsedNarrative);
 
   // --------------------------------------------------------------------------
-  // [Step 3] 최종 작명 & 서사 합성 (Master Synthesizing)
+  // [Step 3] 최종 작명 & 서사 합성 (Edge Function `ai-naming` 서버 프록시 실행)
   // --------------------------------------------------------------------------
   if (onStepProgress) onStepProgress('step3');
 
-  // 1) 클라우드 API Key가 하나도 없는 경우 -> 에러 전달 (3순위 로컬 폴백 제거)
-  if (!effectiveApiKey && !effectiveGroqKey) {
-    throw new Error('Google AI Studio 또는 Groq API 키가 설정되지 않았습니다. API 키를 등록해 주세요.');
-  }
-
   try {
-    const prompt = buildPipelinePrompt(resolvedContext, params.count || 8);
-    const systemInstruction = '당신은 대한민국 최고의 웹소설/판타지/무협 전문 AI 작명가입니다. 제시된 요구사항을 완벽히 이행하여 JSON 배열로 응답하세요.';
-
-    const res = await executeMultiAiChain<{ name: string; meaning: string; tags?: string[]; storySnippet?: string }[]>(
-      prompt,
-      systemInstruction,
+    const res = await invokeAiEdgeFunction<{ name: string; meaning: string; tags?: string[]; storySnippet?: string }[]>(
+      'ai-naming',
+      {
+        resolvedContext,
+        count: params.count || 8,
+      },
       (rawText: string) => {
         const parsed = JSON.parse(rawText);
         return Array.isArray(parsed) ? parsed : (parsed.names || parsed.items || parsed.candidates || []);
