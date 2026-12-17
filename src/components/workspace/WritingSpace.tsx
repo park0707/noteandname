@@ -636,35 +636,11 @@ export default function WritingSpace(props: WritingSpaceProps) {
         return;
       }
 
+      if (!userId) return;
+
       const snapKey = `novelflow_snapshots_${selectedProject.id}_${selectedEpisodeId}`;
-      const isGuest = !userId || userId === 'guest-user-id' || selectedProject.id.startsWith('mock-');
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
-      if (isGuest) {
-        const savedSnaps = localStorage.getItem(snapKey);
-        if (savedSnaps) {
-          try {
-            const parsed: Snapshot[] = JSON.parse(savedSnaps);
-            const filtered = parsed.filter(s => {
-              if (!s.createdAt) return true; // Keep legacy snapshots
-              return new Date(s.createdAt) >= thirtyDaysAgo;
-            });
-            setHistorySnapshots(filtered);
-            if (filtered.length !== parsed.length) {
-              localStorage.setItem(snapKey, JSON.stringify(filtered));
-            }
-          } catch (e) {
-            console.error(e);
-          }
-        } else {
-          setHistorySnapshots([]);
-        }
-        const cleanText = currentEpisode.content.replace(/<[^>]*>/g, '');
-        setLastSnapshotWordCount(cleanText.length);
-        loadedEpisodeIdRef.current = selectedEpisodeId;
-        return;
-      }
 
       // Supabase에서 가져오기
       try {
@@ -792,8 +768,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setAutoSaveTimeEnabled(localCfg.timeEnabled);
     setAutoSaveTimeInterval(localCfg.timeInterval);
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (isGuest) return;
+    if (!user) return;
 
     const syncAutosaveConfig = async () => {
       try {
@@ -896,8 +871,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
             lastTimeSavedTimeRef.current = now;
             lastTimeSavedContentRef.current = currentContent;
 
-            const isGuest = !userId || userId === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-            if (!isGuest) {
+            if (userId) {
               try {
                 const { error } = await supabase
                   .from('episode_versions')
@@ -1432,7 +1406,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
     const snapMemo = `'${findQuery}' → '${replaceQuery}' (${
       searchScope === 'all' ? '전체 문서' : '현재 문서'
     }) 일괄 바꾸기 직전 자동 백업`;
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
 
     const dbBackupRows: Array<{
       id: string;
@@ -1489,7 +1462,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       setHistorySnapshots(prev => [snapToPrepend, ...prev].slice(0, 50));
     }
 
-    if (!isGuest && dbBackupRows.length > 0) {
+    if (user && dbBackupRows.length > 0) {
       try {
         const { error } = await supabase.from('episode_versions').insert(dbBackupRows);
         if (error) throw error;
@@ -1617,8 +1590,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       const configKey = `novelflow_autosave_config_${selectedProject.id}`;
       localStorage.setItem(configKey, JSON.stringify(nextCfg));
 
-      const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-      if (!isGuest) {
+      if (user) {
         supabase
           .from('projects')
           .update({ editor_autosave_config: nextCfg })
@@ -1679,8 +1651,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       setHistorySnapshots(prev => [newSnap, ...prev].slice(0, 50));
       setLastSnapshotWordCount(charCount);
 
-      const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-      if (!isGuest && selectedEpisodeId) {
+      if (user && selectedEpisodeId) {
         (async () => {
           try {
             const { error } = await supabase
@@ -1738,8 +1709,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setLastSnapshotWordCount(charCountWithSpaces);
     setShowSnapshotInputModal(false);
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (!isGuest && selectedEpisodeId) {
+    if (user && selectedEpisodeId) {
       try {
         const { error } = await supabase
           .from('episode_versions')
@@ -1798,8 +1768,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       )
     );
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (!isGuest) {
+    if (user) {
       try {
         const dbUpdates: any = {};
         if (updates.name !== undefined) dbUpdates.name = updates.name;
@@ -1820,8 +1789,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const handleDeleteSnapshot = async (snapId: string) => {
     setHistorySnapshots(prev => prev.filter(snap => snap.id !== snapId));
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (!isGuest) {
+    if (user) {
       try {
         const { error } = await supabase
           .from('episode_versions')

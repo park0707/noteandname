@@ -15,7 +15,6 @@ export function useEpisodes(
 ) {
   const { user } = useAuth();
   const { showConfirm } = useAlertConfirm();
-  const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
 
   const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>([]);
   const [contextMenuId, setContextMenuId] = useState<string | null>(null);
@@ -28,20 +27,7 @@ export function useEpisodes(
   useEffect(() => {
     const loadTrash = async () => {
       const trashKey = `novelflow_trash_${selectedProject.id}`;
-      
-      if (isGuest) {
-        const savedTrash = localStorage.getItem(trashKey);
-        if (savedTrash) {
-          try {
-            setTrashEpisodes(JSON.parse(savedTrash));
-          } catch (e) {
-            console.error(e);
-          }
-        } else {
-          setTrashEpisodes([]);
-        }
-        return;
-      }
+      if (!user) return;
 
       try {
         const { data, error } = await supabase
@@ -86,7 +72,7 @@ export function useEpisodes(
     };
 
     loadTrash();
-  }, [selectedProject.id, isGuest]);
+  }, [selectedProject.id, user]);
 
   // 2. 휴지통 로컬스토리지 싱크
   useEffect(() => {
@@ -181,7 +167,7 @@ export function useEpisodes(
     setEpisodes(prev => prev.filter(ep => !deleteIds.includes(ep.id)));
 
     // Supabase DB 싱크 (Soft-Delete: episodes.deleted_at 마킹으로 스냅샷·정렬 순서 100% 보존)
-    if (!isGuest) {
+    if (user) {
       try {
         const { error: softDeleteError } = await supabase
           .from('episodes')
@@ -201,7 +187,7 @@ export function useEpisodes(
         setSelectedEpisodeId(null);
       }
     }
-  }, [episodes, selectedEpisodeId, setSelectedEpisodeId, isGuest, setEpisodes]);
+  }, [episodes, selectedEpisodeId, setSelectedEpisodeId, user, setEpisodes]);
 
   // 6. 휴지통 복구
   const handleSidebarRestoreEpisode = useCallback(async (epId: string) => {
@@ -225,7 +211,7 @@ export function useEpisodes(
     setTrashEpisodes(prev => prev.filter(ep => !restoreIds.includes(ep.id)));
 
     // Supabase DB 싱크 (Soft-Delete 복구: deleted_at = null)
-    if (!isGuest) {
+    if (user) {
       try {
         const { error: restoreError } = await supabase
           .from('episodes')
@@ -240,7 +226,7 @@ export function useEpisodes(
     if (!toRestore.isFolder) {
       setSelectedEpisodeId(toRestore.id);
     }
-  }, [trashEpisodes, setSelectedEpisodeId, isGuest, setEpisodes]);
+  }, [trashEpisodes, setSelectedEpisodeId, user, setEpisodes]);
 
   // 7. 휴지통 영구 삭제
   const handleSidebarPermanentlyDeleteEpisode = useCallback(async (epId: string) => {
@@ -258,7 +244,7 @@ export function useEpisodes(
     setTrashEpisodes(prev => prev.filter(ep => !deleteIds.includes(ep.id)));
 
     // Supabase DB 싱크 (영구 삭제: 휴지통 항목만 실제 DELETE → episode_versions CASCADE 정리)
-    if (!isGuest) {
+    if (user) {
       try {
         const { error } = await supabase
           .from('episodes')
@@ -270,7 +256,7 @@ export function useEpisodes(
         console.error('Failed to sync permanent delete to Supabase:', err);
       }
     }
-  }, [trashEpisodes, isGuest, showConfirm]);
+  }, [trashEpisodes, user, showConfirm]);
 
   // 8. 휴지통 비우기
   const handleSidebarEmptyTrash = useCallback(async () => {
@@ -281,7 +267,7 @@ export function useEpisodes(
     setTrashEpisodes([]);
 
     // Supabase DB 싱크 (휴지통 비우기: deleted_at IS NOT NULL 항목만 영구 삭제)
-    if (!isGuest) {
+    if (user) {
       try {
         const { error } = await supabase
           .from('episodes')
@@ -293,7 +279,7 @@ export function useEpisodes(
         console.error('Failed to empty trash in Supabase:', err);
       }
     }
-  }, [trashEpisodes, isGuest, selectedProject.id, showConfirm]);
+  }, [trashEpisodes, user, selectedProject.id, showConfirm]);
 
   return {
     expandedFolderIds,

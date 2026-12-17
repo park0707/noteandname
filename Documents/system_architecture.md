@@ -24,7 +24,7 @@
 *   **Supabase Database (PostgreSQL / pgvector)**: 원고 에피소드 저장, 캐릭터 설정 및 RAG용 임베딩 데이터(pgvector) 통합 관리.
 *   **Supabase Realtime**: Tauri 데스크톱 위젯과 웹 브라우저 에디터 간의 작성 내용 실시간 데이터 양방향 싱크.
 *   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY`, `GROQ_API_KEY`) 서버 은닉, 프롬프트 서버 조립 및 4단계 멀티 AI 폴백 실행(`ai-naming`, `ai-character-extract` — `verify_jwt` + `auth.getUser` 실사용자 이중 검증).
-*   **Supabase Auth**: 소셜 및 게스트 가상 계정 로그인 제공.
+*   **Supabase Auth**: 이메일/비밀번호 및 소셜(Google, Kakao) OAuth 인증 제공.
 
 ---
 
@@ -71,7 +71,7 @@
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`, `src/components/workspace/writingspace/EditorToolbar.tsx`
 
 #### `src/context/AuthContext.tsx`
-- **역할**: Supabase Auth 로그인 세션 상태 및 게스트 우회 계정(`guest-user-id`)을 관리하는 전역 컨텍스트 Provider.
+- **역할**: Supabase Auth 로그인 세션 상태를 관리하는 전역 컨텍스트 Provider.
 - **어떤 파일을 사용**: `src/lib/supabase.ts`
 - **어떤 파일에서 사용됨**: `src/App.tsx`, `src/components/ProtectedRoute.tsx`, `src/components/Header.tsx`, `src/components/Sidebar.tsx`, `src/pages/LoginPage.tsx`, `src/pages/SignupPage.tsx`, `src/pages/WorkspacePage.tsx`
 
@@ -99,7 +99,7 @@
 ### 2-4. 페이지 라우트 컴포넌트 (Pages)
 
 #### `src/pages/LoginPage.tsx`
-- **역할**: 이메일/비밀번호 로그인 및 소셜/게스트 게이트웨이 화면.
+- **역할**: 이메일/비밀번호 로그인 및 소셜(Google, Kakao) OAuth 게이트웨이 화면.
 - **어떤 파일을 사용**: `src/lib/supabase.ts`, `src/context/AuthContext.tsx`
 - **어떤 파일에서 사용됨**: `src/App.tsx`
 
@@ -438,8 +438,8 @@ CREATE TABLE IF NOT EXISTS public.nodes (
 ```
 
 ### 4-2. 정식 배포 직전 최종 단계 체크리스트 (Pending / Deferred)
-- **[제거 예정 — 4번] 테스트용 게스트·초기 시드 로직 삭제**:
-  - `src/pages/WorkspacePage.tsx` 내 게스트 우회 계정(`guest-user-id`) 및 `mock-` 프로젝트 시드, DB·로컬 모두 비었을 때 `"제 1화: 깨어난 별빛"`을 자동 생성하는 초기 시드 로직은 **정식 배포 직전 마지막 단계에서 제거 예정**.
+- **[완료 — 4번, 2026-12-17] 테스트용 게스트·초기 시드 로직 삭제**:
+  - `AuthContext.tsx`·`LoginPage.tsx`의 게스트 우회 계정(`novelflow_guest`, `guest-user-id`, `mock-token`) 및 체험 계정 버튼, `WorkspacePage.tsx`·하위 훅·컴포넌트의 `mock-p1`/`mock-p2` 시드 및 `isGuest`/`mock-` 분기 전면 제거 완료(`src/` 및 `dist/` 잔여 참조 `0`건). 정규 로그인 유저의 빈 프로젝트 진입 시 빈 `'새 문서'` 1건 자동 초기화 로직은 보존.
 - **[완료 — 5번, 2026-12-16] 기존 테이블 RLS 소유자 검증 전환**:
   - 마이그레이션 `existing_tables_owner_rls` 적용: `projects`, `episodes`, `episode_versions`, `foreshadowings`, `nodes`, `relations`는 `TO authenticated` + 소유자 정책 4종(SELECT/INSERT/UPDATE/DELETE, UPDATE는 `WITH CHECK` 포함), `trash_episodes`는 소유자 SELECT 전용(쓰기 전면 거부). 총 25개 정책, 공개(`true`) 정책 0건.
   - `anon`은 위 7개 테이블 권한 전체 회수, `authenticated`는 `TRUNCATE/REFERENCES/TRIGGER` 회수. `foreshadowings/relations/trash_episodes`에 `project_id` 인덱스 추가.

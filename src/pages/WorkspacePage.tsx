@@ -169,25 +169,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     setLoadingProjects(true);
     setProjectsFetchError(null);
 
-    // 게스트 모드(정식 배포 전 테스트용 분기)에서는 기본 목 데이터 탑재
-    const isGuestUser = !user || user.id === 'guest-user-id';
-    if (isGuestUser) {
-      setProjects([
-        {
-          id: 'mock-p1',
-          name: '검은 마법사의 최후',
-          description: '세계관 지도와 캐릭터 히스토리가 살아 숨쉬는 현대 판타지 웹소설',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        {
-          id: 'mock-p2',
-          name: '청풍검가',
-          description: '강호를 휩쓰는 푸른 바람의 검객 서사시',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        }
-      ]);
+    if (!user) {
+      setProjects([]);
       setLoadingProjects(false);
       return;
     }
@@ -257,11 +240,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     setTargetWordCount(localWordCount);
     setChronologyConfig(localChronology);
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (isGuest) {
-      loadedSettingsProjectIdRef.current = selectedProject.id;
-      return;
-    }
+    if (!user) return;
 
     const syncProjectSettingsFromDb = async () => {
       try {
@@ -338,8 +317,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       console.error('Failed to save project settings locally:', e);
     }
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (isGuest) return;
+    if (!user) return;
 
     const timer = setTimeout(async () => {
       try {
@@ -401,48 +379,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
     const loadEpisodes = async () => {
       const epKey = `novelflow_episodes_${selectedProject.id}`;
-      
-      // 1. 게스트 모드이거나 mock 프로젝트인 경우 로컬 스토리지 데이터만 사용
-      if (selectedProject.id.startsWith('mock-') || !user || user.id === 'guest-user-id') {
-        const saved = localStorage.getItem(epKey);
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved) as Episode[];
-            setEpisodes(parsed);
-            if (parsed.length > 0) {
-              const firstEp = parsed.find(e => !e.isFolder) ?? parsed[0];
-              setLayoutTree(prev => {
-                const firstPanelId = findFirstPanelId(prev);
-                return updatePanelState(prev, firstPanelId, { selectedEpisodeId: firstEp.id });
-              });
-            }
-            return;
-          } catch (e) {
-            console.error(e);
-          }
-        }
-        
-        // 기본 빈 문서 1건 초기화
-        const initialEpisodes: Episode[] = [
-          {
-            id: crypto.randomUUID(),
-            projectId: selectedProject.id,
-            title: '새 문서',
-            content: '',
-            charCount: 0,
-            updatedAt: new Date().toISOString(),
-          },
-        ];
-        setEpisodes(initialEpisodes);
-        setLayoutTree(prev => {
-          const firstPanelId = findFirstPanelId(prev);
-          return updatePanelState(prev, firstPanelId, { selectedEpisodeId: initialEpisodes[0].id });
-        });
-        localStorage.setItem(epKey, JSON.stringify(initialEpisodes));
-        return;
-      }
+      if (!user) return;
 
-      // 2. 로그인된 정규 유저의 경우 Supabase DB 연동
+      // Supabase DB 연동
       try {
         const { data, error } = await supabase
           .from('episodes')
@@ -579,7 +518,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       const epKey = `novelflow_episodes_${selectedProject.id}`;
       localStorage.setItem(epKey, JSON.stringify(episodes));
       
-      if (user && user.id !== 'guest-user-id' && !selectedProject.id.startsWith('mock-')) {
+      if (user) {
         try {
           const baseUpsertData = episodes.map((ep, idx) => ({
             id: ep.id,
@@ -637,31 +576,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const loadNodes = async () => {
       const nodesKey = `novelflow_nodes_${selectedProject.id}`;
       const nodesSyncedKey = `novelflow_nodes_db_synced_${selectedProject.id}`;
-      const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+      if (!user) return;
 
-      if (isGuest) {
-        const saved = localStorage.getItem(nodesKey);
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved);
-            if (!isCancelled) {
-              setRelationNodes(parsed);
-              loadedNodesProjectIdRef.current = selectedProject.id;
-            }
-            return;
-          } catch (e) {
-            console.error(e);
-          }
-        }
-        if (!isCancelled) {
-          setRelationNodes([]);
-          localStorage.setItem(nodesKey, '[]');
-          loadedNodesProjectIdRef.current = selectedProject.id;
-        }
-        return;
-      }
-
-      // 로그인된 정규 유저의 경우 Supabase DB 연동
+      // Supabase DB 연동
       try {
         const { data, error } = await supabase
           .from('nodes')
@@ -807,8 +724,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const nodesKey = `novelflow_nodes_${selectedProject.id}`;
     localStorage.setItem(nodesKey, JSON.stringify(relationNodes));
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (isGuest) return;
+    if (!user) return;
 
     const timer = setTimeout(async () => {
       try {
@@ -871,24 +787,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
     const loadForeshadowings = async () => {
       const fsKey = `novelflow_foreshadowings_${selectedProject.id}`;
-      const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+      if (!user) return;
 
-      if (isGuest) {
-        const saved = localStorage.getItem(fsKey);
-        if (saved) {
-          try {
-            setForeshadowings(JSON.parse(saved));
-          } catch (e) {
-            console.error(e);
-          }
-        } else {
-          setForeshadowings([]);
-          localStorage.setItem(fsKey, '[]');
-        }
-        return;
-      }
-
-      // 로그인된 정규 유저의 경우 Supabase DB 연동
+      // Supabase DB 연동
       try {
         const { data, error } = await supabase
           .from('foreshadowings')
@@ -974,8 +875,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     localStorage.setItem(fsKey, JSON.stringify(foreshadowings));
 
     // 2. Supabase DB 백엔드 동기화
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (isGuest) return;
+    if (!user) return;
 
     const timer = setTimeout(async () => {
       try {
@@ -1037,32 +937,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const loadArchives = async () => {
       const archiveKey = `novelflow_archives_${selectedProject.id}`;
       const archiveSyncedKey = `novelflow_archives_db_synced_${selectedProject.id}`;
-      const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
+      if (!user) return;
 
-      if (isGuest) {
-        const saved = localStorage.getItem(archiveKey);
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved);
-            if (!isCancelled) {
-              setArchiveItems(parsed);
-              loadedArchivesProjectIdRef.current = selectedProject.id;
-            }
-            return;
-          } catch (e) {
-            console.error(e);
-          }
-        }
-        if (!isCancelled) {
-          archiveItemsRef.current = [];
-          setArchiveItems([]);
-          localStorage.setItem(archiveKey, '[]');
-          loadedArchivesProjectIdRef.current = selectedProject.id;
-        }
-        return;
-      }
-
-      // 로그인 정규 사용자의 경우 Supabase DB 연동
+      // Supabase DB 연동
       try {
         const { data, error } = await supabase
           .from('archives')
@@ -1257,8 +1134,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const archiveKey = `novelflow_archives_${selectedProject.id}`;
     localStorage.setItem(archiveKey, JSON.stringify(archiveItems));
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (isGuest) return;
+    if (!user) return;
 
     const timer = setTimeout(() => {
       runArchiveDbSync(selectedProject.id, archiveItems).catch(err => {
@@ -1279,32 +1155,11 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
     loadedHistoryProjectIdRef.current = null;
     const historyKey = `novelflow_char_history_${selectedProject.id}`;
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
 
     let isCancelled = false;
 
     const loadCharacterHistory = async () => {
-      if (isGuest) {
-        const saved = localStorage.getItem(historyKey);
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved);
-            if (!isCancelled) {
-              setCharacterHistoryLogs(parsed);
-              loadedHistoryProjectIdRef.current = selectedProject.id;
-            }
-            return;
-          } catch (e) {
-            console.error('Failed to parse character history logs:', e);
-          }
-        }
-        if (!isCancelled) {
-          setCharacterHistoryLogs([]);
-          localStorage.setItem(historyKey, '[]');
-          loadedHistoryProjectIdRef.current = selectedProject.id;
-        }
-        return;
-      }
+      if (!user) return;
 
       try {
         const historySyncedKey = `novelflow_char_history_db_synced_${selectedProject.id}`;
@@ -1395,8 +1250,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const historyKey = `novelflow_char_history_${selectedProject.id}`;
     localStorage.setItem(historyKey, JSON.stringify(characterHistoryLogs));
 
-    const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-    if (isGuest) return;
+    if (!user) return;
 
     const timer = setTimeout(async () => {
       try {
@@ -1465,18 +1319,6 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   // 프로젝트 생성
   const handleCreateProject = async (name: string, description: string) => {
     if (!user) return;
-    if (user.id === 'guest-user-id') {
-      const newProj = {
-        id: `mock-p-${Date.now()}`,
-        name,
-        description,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      setProjects(prev => [newProj, ...prev]);
-      setShowCreateModal(false);
-      return;
-    }
 
     const { error } = await supabase.from('projects').insert({
       user_id: user.id,
@@ -1504,14 +1346,6 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   // 프로젝트 삭제
   const handleDeleteProject = async (id: string) => {
     if (!(await showConfirm('프로젝트를 삭제하시겠습니까?'))) return;
-    if (id.startsWith('mock-')) {
-      setProjects(prev => prev.filter(p => p.id !== id));
-      if (selectedProject?.id === id) {
-        setSelectedProject(null);
-        handleFeatureSelect('projects');
-      }
-      return;
-    }
 
     await supabase.from('projects').delete().eq('id', id);
     setProjects(prev => prev.filter(p => p.id !== id));
@@ -1529,11 +1363,6 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       description: newDescription,
       updated_at: new Date().toISOString(),
     };
-    if (selectedProject.id.startsWith('mock-')) {
-      setSelectedProject({ ...selectedProject, ...updatedFields });
-      setProjects(prev => prev.map(p => p.id === selectedProject.id ? { ...p, ...updatedFields } : p));
-      return;
-    }
 
     await supabase.from('projects').update(updatedFields).eq('id', selectedProject.id);
     setSelectedProject({ ...selectedProject, ...updatedFields });

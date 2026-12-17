@@ -1587,8 +1587,6 @@ export default function WorldMap({
     tagsKey: `novelflow_worldmap_tags_${selectedProject.id}`,
   }), [selectedProject.id]);
 
-  const isGuest = !user || user.id === 'guest-user-id' || selectedProject.id.startsWith('mock-');
-
   // --- 초기 로드: Supabase 우선, 없으면 localStorage, 없으면 기본값 ---
   useEffect(() => {
     if (!selectedProject) return;
@@ -1688,8 +1686,8 @@ export default function WorldMap({
       setIsLoading(false);
     };
 
-    if (isGuest) {
-      loadFromLocalStorage();
+    if (!user) {
+      setIsLoading(false);
       return;
     }
 
@@ -1747,7 +1745,7 @@ export default function WorldMap({
     localStorage.setItem(bookmarksKey, JSON.stringify(savedBookmarks));
     localStorage.setItem(tagsKey, JSON.stringify(mapTags));
 
-    if (isGuest) return;
+    if (!user) return;
 
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(async () => {
@@ -1773,7 +1771,7 @@ export default function WorldMap({
         console.error('WorldMap: Supabase 저장 실패:', err);
       }
     }, 2000);
-  }, [elementsBySnapshot, snapshots, presetBg, scale, gridSize, characterPositions, savedBookmarks, mapTags, selectedProject, getStorageKeys, isGuest]);
+  }, [elementsBySnapshot, snapshots, presetBg, scale, gridSize, characterPositions, savedBookmarks, mapTags, selectedProject, getStorageKeys, user]);
 
   // 데이터 변경 시 자동 저장 트리거 및 Unmount 타이머 Cleanup
   useEffect(() => {

@@ -17,34 +17,10 @@ const AuthContext = createContext<AuthContextValue>({
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [session, setSession] = useState<Session | null>(() => {
-    if (localStorage.getItem('novelflow_guest') === 'true') {
-      return {
-        access_token: 'mock-token',
-        token_type: 'bearer',
-        expires_in: 3600,
-        user: {
-          id: 'guest-user-id',
-          email: 'guest@novelflow.io',
-          aud: 'authenticated',
-          role: 'authenticated',
-          created_at: new Date().toISOString(),
-          app_metadata: {},
-          user_metadata: {},
-        } as any,
-      } as Session;
-    }
-    return null;
-  });
+  const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // 만약 게스트 모드면 Supabase 호출하지 않고 로딩 해제
-    if (localStorage.getItem('novelflow_guest') === 'true') {
-      setLoading(false);
-      return;
-    }
-
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (_event, session) => {
         setSession(session);
@@ -56,7 +32,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = async () => {
-    localStorage.removeItem('novelflow_guest');
     setSession(null);
     await supabase.auth.signOut();
   };

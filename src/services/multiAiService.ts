@@ -29,12 +29,6 @@ export async function invokeAiEdgeFunction<T>(
   payload: Record<string, unknown>,
   parseFn?: (rawText: string) => T
 ): Promise<MultiAiResult<T>> {
-  if (typeof window !== 'undefined' && localStorage.getItem('novelflow_guest') === 'true') {
-    throw new Error(
-      'AI 기능(작명 및 설정 변화 감지)은 로그인 후 이용할 수 있습니다. 게스트 모드에서는 지원되지 않습니다. (401)'
-    );
-  }
-
   const {
     data: { session },
   } = await supabase.auth.getSession();

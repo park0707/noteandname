@@ -40,11 +40,6 @@ export default function LoginPage({ themeMode }: AuthPageProps) {
     }
   };
 
-  const handleGuestLogin = () => {
-    localStorage.setItem('novelflow_guest', 'true');
-    window.location.href = '/app';
-  };
-
   const handleSocialLogin = async (provider: 'google' | 'kakao') => {
     setSocialLoading(provider);
     await supabase.auth.signInWithOAuth({
@@ -143,18 +138,6 @@ export default function LoginPage({ themeMode }: AuthPageProps) {
               ) : '로그인'}
             </button>
           </form>
-
-          <button
-            type="button"
-            onClick={handleGuestLogin}
-            className={`w-full py-3 rounded-xl text-sm font-semibold border mt-3 transition-colors ${
-              isDark
-                ? 'border-white/[0.08] text-[#A1A1AA] hover:text-white hover:bg-white/[0.04]'
-                : 'border-black/[0.08] text-[#55555A] hover:text-[#121316] hover:bg-black/[0.04]'
-            }`}
-          >
-            체험 계정으로 시작하기 (Guest)
-          </button>
 
           {/* 구분선 */}
           <div className="flex items-center gap-3 my-6 py-2">

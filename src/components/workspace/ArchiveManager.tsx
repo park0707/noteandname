@@ -140,11 +140,7 @@ export default function ArchiveManager({
     setCustomTags(localTags);
     setIgnoredSimilarityPairs(localIgnored);
 
-    const isGuest = !user || user.id === 'guest-user-id' || projectId.startsWith('mock-');
-    if (isGuest) {
-      loadedSettingsProjectIdRef.current = projectId;
-      return;
-    }
+    if (!user) return;
 
     const loadArchiveSettingsFromDb = async () => {
       try {
@@ -198,8 +194,7 @@ export default function ArchiveManager({
     localStorage.setItem(tagKey, JSON.stringify(customTags));
     localStorage.setItem(ignoredKey, JSON.stringify(ignoredSimilarityPairs));
 
-    const isGuest = !user || user.id === 'guest-user-id' || projectId.startsWith('mock-');
-    if (isGuest) return;
+    if (!user) return;
 
     const timer = setTimeout(async () => {
       try {
@@ -614,8 +609,7 @@ export default function ArchiveManager({
         })
       );
 
-      const isGuest = !user || user.id === 'guest-user-id' || projectId.startsWith('mock-');
-      if (!isGuest) {
+      if (user) {
         supabase
           .from('relations')
           .delete()
