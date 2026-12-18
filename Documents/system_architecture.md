@@ -222,17 +222,9 @@
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 #### `src/services/characterHistoryAiService.ts`
-- **역할**: 회차 탈고 시 수동 1회 트리거 기반 전 카테고리 아카이브 항목(인물·장소·장비/아이템·기술/마법·기타)의 회차 내 핵심 서사 변화 요약(`narrativeSummary`) 반자동 추출 및 설정 오류(설붕) 원패스 동시 검증 서비스. 단일 회차 복수 사건 분리 지원 및 4중 비용 방어막(최소 100자 검증, 승인 전후 불변 DJB2 본문+과거로그 해시 로컬 캐시, 15초 쿨다운, `multiAiService.ts` 폴백 체인) 내장.
-- **어떤 파일을 사용**: `src/services/multiAiService.ts`, `src/services/settingConsistencyService.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/components/workspace/types.ts`
+- **역할**: 회차 탈고 시 수동 1회 트리거 기반 전 카테고리 아카이브 항목(인물·장소·장비/아이템·기술/마법·기타)의 회차 내 핵심 서사 변화 요약(`narrativeSummary`) 반자동 추출 서비스. 단일 회차 복수 사건 분리 지원 및 4중 비용 방어막(최소 100자 검증, 승인 전후 불변 DJB2 본문+과거로그 해시 로컬 캐시, 15초 쿨다운, `multiAiService.ts` Edge Function 폴백 체인) 내장.
+- **어떤 파일을 사용**: `src/services/multiAiService.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/components/workspace/types.ts`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`, `src/components/workspace/writingspace/Modals/CharacterStatusExtractModal.tsx`
-
-#### `src/utils/localConsistencyValidator.ts` & `src/services/settingConsistencyService.ts` & `src/hooks/useConsistencyHighlights.ts`
-- **역할**: **2계층 하이브리드 설정 오류·모순(설붕) 감지 파이프라인.**
-  - `localConsistencyValidator.ts` (Tier 1, 비용 0원): 사망·소멸·완파 엔티티의 능동 대사/행동 감지(회상 문맥 자동 감쇠 및 과거 회차 역오탐 차단 포함), 작중 연도(`storyYear`) 역전 감지, 인물 출생연도 이전 등장 및 본문 나이 숫자 불일치(`±2세 이상`) 즉시 검출.
-  - `settingConsistencyService.ts` (Tier 2, 온디맨드 AI 검증): 현재 회차 본문 실제 등장 엔티티 슬라이싱 + 직전 요약(`resolvePreChapterBaseline`) + 6,000자 본문 스마트 윈도우 + 불변 DJB2 로컬 캐싱 기반 서사 모순(신체 부상, 거점 순간이동, 경지 급변, 파괴 지형·양도 아이템 충돌) 정밀 검출 (`multiAiService.ts` Gemini 3.5 Flash-Lite → 3.6 Flash → Groq GPT-OSS 120B / LLaMA 3.3 백업망 연동).
-  - `useConsistencyHighlights.ts`: 화면 분할 다중 인스턴스 안전 `::highlight(novelflow-consistency-warn)` 무변이 물결 밑줄 렌더링 및 본문 의심 문장 스크롤 포커스 제공.
-- **어떤 파일을 사용**: `src/components/workspace/types.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/services/multiAiService.ts`
-- **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 ---
 
@@ -448,6 +440,8 @@ CREATE TABLE IF NOT EXISTS public.nodes (
   - `supabase/functions/ai-naming` 및 `supabase/functions/ai-character-extract` (`_shared/aiChain.ts` 공유) 배포 완료 (`verify_jwt: true` + `supabase.auth.getUser` 이중 검증, 게스트/비로그인 `401` 차단).
   - 프롬프트 조립 및 4단계 폴백 체인(`Gemini 3.5 Flash Lite → 3.6 Flash → Groq GPT-OSS 120B → LLaMA 3.3 70B`)을 서버로 이전하고, 클라이언트 코드/`dist/` 번들/로컬 `.env`에서 `VITE_GEMINI_API_KEY`, `VITE_GROQ_API_KEY` 및 `localStorage` 개인키 참조 완전 제거(`0`건 검증).
   - 운영 서버 Secrets는 Supabase Edge Function Secrets(`GEMINI_API_KEY`, `GROQ_API_KEY`)에서 관리.
-- **[후속 정리]**: `trash_episodes` 레거시 테이블 `DROP`.
+- **[완료 — 2026-12-18] `trash_episodes` 레거시 테이블 `DROP`**:
+  - 마이그레이션 `drop_legacy_trash_episodes` (`20261218092612`) 적용 완료 (`DROP TABLE IF EXISTS public.trash_episodes;`, `CASCADE` 미사용).
+  - 사전 감사에서 확인된 잔여 1행(`18eea738-27f9-4254-87ad-d2d15181df3f`, 0자)은 `public.episodes`에 동일 ID로 기이관 완료 상태였으며, 외부 의존성(Inbound FK·뷰·함수·트리거·Realtime) 및 `src/`·`supabase/functions/` 코드 참조 모두 `0`건 확인.
 
 이 문서는 개발 및 리팩토링 진행 시 모든 소스 파일의 위치와 상호 의존 관계의 지침서로 활용됩니다.

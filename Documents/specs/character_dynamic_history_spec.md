@@ -605,3 +605,5 @@ export interface CharacterStatusExtractionResponse {
    - `WritingSpace.tsx`의 `[설정 변화 감지]` 실행 시 경량 모델의 인지 과부하를 막기 위해 `extractCharacterStatusChanges(..., includeConsistencyCheck: false)`와 `runTier2ConsistencyCheck(...)`를 단일 목적 프롬프트로 분리해 `Promise.allSettled` 병렬 호출로 전환함.
 3. **복수 카테고리(인물·아이템·장소 등) 전수 추출 프롬프트 강화**
    - `characterHistoryAiService.ts`에서 본문 등장 엔티티에 주의력을 집중(`selectRelevantEntitiesForPrompt`)하고, JSON 스키마 예시에 인물 1건 + 장비/아이템 1건의 복수 카테고리 예시를 배치하여 대표 1건 편향을 해소함 (`v4_anchor_single_` / `v3_anchor_cons::` 캐시 버전 갱신).
+
+> **참고**: 위 §8~§9 변경 이력에 언급된 설정 모순 검증(Tier 1/2, `settingConsistencyService.ts`, `runTier2ConsistencyCheck`, `lifecycleState`)은 2026-11-29 기능 폐기 및 2026-12-18 잔여 타입 제거로 현행 코드에서 모두 삭제되었습니다.
