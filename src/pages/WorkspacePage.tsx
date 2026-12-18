@@ -94,6 +94,10 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     baseStartYear: null,
     ageCountMode: 'standard',
   });
+  const loadedEpisodesProjectIdRef = useRef<string | null>(null);
+  const hydratedEpisodesRef = useRef<Episode[] | null>(null);
+  const loadedForeshadowingsProjectIdRef = useRef<string | null>(null);
+  const hydratedForeshadowingsRef = useRef<Foreshadowing[] | null>(null);
   const loadedArchivesProjectIdRef = useRef<string | null>(null);
   const loadedNodesProjectIdRef = useRef<string | null>(null);
   const loadedHistoryProjectIdRef = useRef<string | null>(null);
@@ -369,6 +373,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   // 프로젝트 선택 시 해당 에피소드(회차) 자동 로드
   useEffect(() => {
     if (!selectedProject) {
+      loadedEpisodesProjectIdRef.current = null;
+      hydratedEpisodesRef.current = null;
+      setEditorSaveStatus('saved');
       setEpisodes([]);
       setLayoutTree(prev => {
         const firstPanelId = findFirstPanelId(prev);
@@ -377,8 +384,13 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       return;
     }
 
+    let isCancelled = false;
+    const projectId = selectedProject.id;
+    loadedEpisodesProjectIdRef.current = null;
+    hydratedEpisodesRef.current = null;
+
     const loadEpisodes = async () => {
-      const epKey = `novelflow_episodes_${selectedProject.id}`;
+      const epKey = `novelflow_episodes_${projectId}`;
       if (!user) return;
 
       // Supabase DB 연동
@@ -386,10 +398,11 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
         const { data, error } = await supabase
           .from('episodes')
           .select('*')
-          .eq('project_id', selectedProject.id)
+          .eq('project_id', projectId)
           .is('deleted_at', null)
           .order('updated_at', { ascending: true });
 
+        if (isCancelled) return;
         if (error) throw error;
 
         if (data && data.length > 0) {
@@ -423,6 +436,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               aiAnalyzedHash: d.ai_analyzed_hash ?? localBackup?.aiAnalyzedHash,
             };
           });
+          hydratedEpisodesRef.current = dbEpisodes;
+          loadedEpisodesProjectIdRef.current = projectId;
           setEpisodes(dbEpisodes);
           const firstDbEp = dbEpisodes.find(e => !e.isFolder) ?? dbEpisodes[0];
           setLayoutTree(prev => {
@@ -435,18 +450,24 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           const saved = localStorage.getItem(epKey);
           if (saved) {
             const parsed = JSON.parse(saved) as Episode[];
+            if (parsed.length > 0) {
+              const upsertData = parsed.map(p => ({
+                id: p.id,
+                project_id: projectId,
+                title: p.title,
+                content: p.content,
+                char_count: p.charCount,
+                is_folder: p.isFolder || false,
+                parent_id: p.parentId || null,
+                updated_at: p.updatedAt,
+              }));
+              const { error: upsertError } = await supabase.from('episodes').upsert(upsertData);
+              if (isCancelled) return;
+              if (upsertError) throw upsertError;
+            }
+            hydratedEpisodesRef.current = parsed;
+            loadedEpisodesProjectIdRef.current = projectId;
             setEpisodes(parsed);
-            const upsertData = parsed.map(p => ({
-              id: p.id,
-              project_id: selectedProject.id,
-              title: p.title,
-              content: p.content,
-              char_count: p.charCount,
-              is_folder: p.isFolder || false,
-              parent_id: p.parentId || null,
-              updated_at: p.updatedAt,
-            }));
-            await supabase.from('episodes').upsert(upsertData);
             if (parsed.length > 0) {
               const firstEp = parsed.find(e => !e.isFolder) ?? parsed[0];
               setLayoutTree(prev => {
@@ -459,17 +480,16 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             const initialEpisodes: Episode[] = [
               {
                 id: crypto.randomUUID(),
-                projectId: selectedProject.id,
+                projectId,
                 title: '새 문서',
                 content: '',
                 charCount: 0,
                 updatedAt: new Date().toISOString(),
               },
             ];
-            setEpisodes(initialEpisodes);
             const upsertData = initialEpisodes.map(p => ({
               id: p.id,
-              project_id: selectedProject.id,
+              project_id: projectId,
               title: p.title,
               content: p.content,
               char_count: p.charCount,
@@ -477,7 +497,12 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               parent_id: null,
               updated_at: p.updatedAt,
             }));
-            await supabase.from('episodes').upsert(upsertData);
+            const { error: upsertError } = await supabase.from('episodes').upsert(upsertData);
+            if (isCancelled) return;
+            if (upsertError) throw upsertError;
+            hydratedEpisodesRef.current = initialEpisodes;
+            loadedEpisodesProjectIdRef.current = projectId;
+            setEpisodes(initialEpisodes);
             setLayoutTree(prev => {
               const firstPanelId = findFirstPanelId(prev);
               return updatePanelState(prev, firstPanelId, { selectedEpisodeId: initialEpisodes[0].id });
@@ -486,6 +511,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           }
         }
       } catch (err) {
+        if (isCancelled) return;
         console.error('Supabase fetch error, fallback to local storage:', err);
         const saved = localStorage.getItem(epKey);
         if (saved) {
@@ -507,22 +533,30 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     };
 
     loadEpisodes();
+    return () => {
+      isCancelled = true;
+    };
   }, [selectedProject, user]);
 
   // 에피소드 변경 시 자동 저장 및 로컬 스토리지 동기화
   useEffect(() => {
-    if (!selectedProject) return;
+    if (!selectedProject || loadedEpisodesProjectIdRef.current !== selectedProject.id) return;
+    if (hydratedEpisodesRef.current === episodes) return;
+
+    let isCancelled = false;
+    const projectId = selectedProject.id;
     setEditorSaveStatus('saving');
     
     const timer = setTimeout(async () => {
-      const epKey = `novelflow_episodes_${selectedProject.id}`;
+      if (isCancelled || loadedEpisodesProjectIdRef.current !== projectId) return;
+      const epKey = `novelflow_episodes_${projectId}`;
       localStorage.setItem(epKey, JSON.stringify(episodes));
       
       if (user) {
         try {
           const baseUpsertData = episodes.map((ep, idx) => ({
             id: ep.id,
-            project_id: selectedProject.id,
+            project_id: projectId,
             title: ep.title,
             content: ep.content,
             char_count: ep.charCount || 0,
@@ -548,7 +582,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             const { error } = await supabase
               .from('episodes')
               .delete()
-              .eq('project_id', selectedProject.id)
+              .eq('project_id', projectId)
               .is('deleted_at', null);
             if (error) throw error;
           }
@@ -556,10 +590,15 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           console.error('Supabase sync save error:', err);
         }
       }
-      setEditorSaveStatus('saved');
+      if (!isCancelled) {
+        setEditorSaveStatus('saved');
+      }
     }, 1000);
     
-    return () => clearTimeout(timer);
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
   }, [episodes, selectedProject, user]);
 
   // 인물 관계도 노드 데이터 로드
@@ -781,12 +820,19 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   // 복선 타임라인 데이터 로드
   useEffect(() => {
     if (!selectedProject) {
+      loadedForeshadowingsProjectIdRef.current = null;
+      hydratedForeshadowingsRef.current = null;
       setForeshadowings([]);
       return;
     }
 
+    let isCancelled = false;
+    const projectId = selectedProject.id;
+    loadedForeshadowingsProjectIdRef.current = null;
+    hydratedForeshadowingsRef.current = null;
+
     const loadForeshadowings = async () => {
-      const fsKey = `novelflow_foreshadowings_${selectedProject.id}`;
+      const fsKey = `novelflow_foreshadowings_${projectId}`;
       if (!user) return;
 
       // Supabase DB 연동
@@ -794,9 +840,10 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
         const { data, error } = await supabase
           .from('foreshadowings')
           .select('*')
-          .eq('project_id', selectedProject.id)
+          .eq('project_id', projectId)
           .order('created_at', { ascending: true });
 
+        if (isCancelled) return;
         if (error) throw error;
 
         if (data && data.length > 0) {
@@ -812,6 +859,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             isResolved: d.is_resolved,
             createdAt: d.created_at
           }));
+          hydratedForeshadowingsRef.current = dbFs;
+          loadedForeshadowingsProjectIdRef.current = projectId;
           setForeshadowings(dbFs);
           localStorage.setItem(fsKey, JSON.stringify(dbFs));
         } else {
@@ -830,12 +879,10 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               ...f,
               id: ensureUUID(f.id)
             }));
-            setForeshadowings(sanitized);
-            localStorage.setItem(fsKey, JSON.stringify(sanitized));
 
             const upsertData = sanitized.map(f => ({
               id: f.id,
-              project_id: selectedProject.id,
+              project_id: projectId,
               title: f.title,
               description: f.description || '',
               created_chapter: f.createdChapter,
@@ -845,12 +892,23 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               is_resolved: f.isResolved,
               created_at: f.createdAt || new Date().toISOString()
             }));
-            await supabase.from('foreshadowings').upsert(upsertData);
+            const { error: upsertError } = await supabase.from('foreshadowings').upsert(upsertData);
+            if (isCancelled) return;
+            if (upsertError) throw upsertError;
+
+            hydratedForeshadowingsRef.current = sanitized;
+            loadedForeshadowingsProjectIdRef.current = projectId;
+            setForeshadowings(sanitized);
+            localStorage.setItem(fsKey, JSON.stringify(sanitized));
           } else {
-            setForeshadowings([]);
+            const emptyFs: Foreshadowing[] = [];
+            hydratedForeshadowingsRef.current = emptyFs;
+            loadedForeshadowingsProjectIdRef.current = projectId;
+            setForeshadowings(emptyFs);
           }
         }
       } catch (err) {
+        if (isCancelled) return;
         console.error('Failed to load foreshadowings from Supabase, fallback:', err);
         const saved = localStorage.getItem(fsKey);
         if (saved) {
@@ -864,13 +922,19 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     };
 
     loadForeshadowings();
+    return () => {
+      isCancelled = true;
+    };
   }, [selectedProject, user]);
 
   // 복선 타임라인 데이터 변경 시 동기화 (로컬스토리지 즉시 동기화 및 Supabase 실시간 백엔드 연동)
   useEffect(() => {
-    if (!selectedProject) return;
+    if (!selectedProject || loadedForeshadowingsProjectIdRef.current !== selectedProject.id) return;
+    if (hydratedForeshadowingsRef.current === foreshadowings) return;
 
-    const fsKey = `novelflow_foreshadowings_${selectedProject.id}`;
+    let isCancelled = false;
+    const projectId = selectedProject.id;
+    const fsKey = `novelflow_foreshadowings_${projectId}`;
     // 1. 로컬스토리지 즉시 동기화 (Alt+Tab, 탭 전환, 화면 이탈 시 데이터 손실 완벽 방지)
     localStorage.setItem(fsKey, JSON.stringify(foreshadowings));
 
@@ -878,11 +942,12 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     if (!user) return;
 
     const timer = setTimeout(async () => {
+      if (isCancelled || loadedForeshadowingsProjectIdRef.current !== projectId) return;
       try {
         if (foreshadowings.length > 0) {
           const upsertData = foreshadowings.map(f => ({
             id: ensureUUID(f.id),
-            project_id: selectedProject.id,
+            project_id: projectId,
             title: f.title,
             description: f.description || '',
             created_chapter: f.createdChapter,
@@ -897,14 +962,16 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             .from('foreshadowings')
             .upsert(upsertData);
           if (upsertError) throw upsertError;
+          if (isCancelled || loadedForeshadowingsProjectIdRef.current !== projectId) return;
 
           // 삭제된 항목 DB 정리
           const validIds = upsertData.map(u => u.id);
           const { data: dbItems } = await supabase
             .from('foreshadowings')
             .select('id')
-            .eq('project_id', selectedProject.id);
+            .eq('project_id', projectId);
 
+          if (isCancelled || loadedForeshadowingsProjectIdRef.current !== projectId) return;
           if (dbItems) {
             const idsToDelete = dbItems.filter(item => !validIds.includes(item.id)).map(item => item.id);
             if (idsToDelete.length > 0) {
@@ -913,14 +980,17 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           }
         } else {
           // 전량 삭제 처리
-          await supabase.from('foreshadowings').delete().eq('project_id', selectedProject.id);
+          await supabase.from('foreshadowings').delete().eq('project_id', projectId);
         }
       } catch (err) {
         console.error('Failed to sync foreshadowings to Supabase:', err);
       }
     }, 400);
 
-    return () => clearTimeout(timer);
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
   }, [foreshadowings, selectedProject, user]);
 
   // 아카이브 데이터 로드 (Supabase DB 연동 + LocalStorage 폴백 및 최초 1회 자동 이관)
