@@ -70,6 +70,7 @@ interface WritingSpaceProps {
   editorSaveStatus: 'saved' | 'saving' | 'error';
   editorSaveError?: string | null;
   onRetryEpisodeSave?: () => void;
+  onEnsureEpisodesPersisted?: (episodeIds?: string[]) => Promise<boolean>;
   relationNodes: Node[];
   isDark: boolean;
   targetWordCount?: number;
@@ -95,6 +96,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     editorSaveStatus,
     editorSaveError,
     onRetryEpisodeSave,
+    onEnsureEpisodesPersisted,
     isDark,
     targetWordCount = 5000,
     foreshadowings,
@@ -111,6 +113,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
   const isFocusedPanelRef = useRef(isFocusedPanel);
   isFocusedPanelRef.current = isFocusedPanel;
+  const onEnsureEpisodesPersistedRef = useRef(onEnsureEpisodesPersisted);
+  onEnsureEpisodesPersistedRef.current = onEnsureEpisodesPersisted;
 
   const { user } = useAuth();
   const { showAlert, showConfirm } = useAlertConfirm();
@@ -917,8 +921,12 @@ export default function WritingSpace(props: WritingSpaceProps) {
             lastTimeSavedTimeRef.current = now;
             lastTimeSavedContentRef.current = currentContent;
 
-            if (userId) {
+            if (userId && selectedEpisodeId) {
               try {
+                const persisted = onEnsureEpisodesPersistedRef.current
+                  ? await onEnsureEpisodesPersistedRef.current([selectedEpisodeId])
+                  : true;
+                if (!persisted) return;
                 const { error } = await supabase
                   .from('episode_versions')
                   .insert({
@@ -1521,11 +1529,21 @@ export default function WritingSpace(props: WritingSpaceProps) {
       setHistorySnapshots(prev => [snapToPrepend, ...prev].slice(0, 50));
     }
 
-    if (user && dbBackupRows.length > 0) {
+    let cloudBackupFailed = false;
+    if (userId && dbBackupRows.length > 0) {
       try {
-        const { error } = await supabase.from('episode_versions').insert(dbBackupRows);
-        if (error) throw error;
+        const targetEpisodeIds = dbBackupRows.map(row => row.episode_id);
+        const persisted = onEnsureEpisodesPersistedRef.current
+          ? await onEnsureEpisodesPersistedRef.current(targetEpisodeIds)
+          : true;
+        if (!persisted) {
+          cloudBackupFailed = true;
+        } else {
+          const { error } = await supabase.from('episode_versions').insert(dbBackupRows);
+          if (error) throw error;
+        }
       } catch (err) {
+        cloudBackupFailed = true;
         console.error('Failed to insert pre-replace backup snapshots to Supabase:', err);
       }
     }
@@ -1556,17 +1574,24 @@ export default function WritingSpace(props: WritingSpaceProps) {
       })
     );
 
-    if (selectedEpisodeId && replacedMap[selectedEpisodeId]) {
+    if (
+      selectedEpisodeId &&
+      replacedMap[selectedEpisodeId] &&
+      activeEpisodeRef.current?.id === selectedEpisodeId
+    ) {
       lastContentChangedTimeRef.current = Date.now();
       if (!isDiffMode && editorRef.current) {
         editorRef.current.innerHTML = sanitizeEditorHtml(replacedMap[selectedEpisodeId].html);
       }
     }
 
+    const backupSuffix = cloudBackupFailed
+      ? ' (백업 스냅샷은 이 기기에만 임시 저장되었으며 클라우드 저장에 실패했습니다.)'
+      : ' (백업 스냅샷 저장됨)';
     showAlert(
       searchScope === 'current'
-        ? `현재 문서에서 총 ${totalReplacedCount}건 일괄 교체가 완료되었습니다. (백업 스냅샷 저장됨)`
-        : `총 ${targetList.length}개 문서에서 ${totalReplacedCount}건 일괄 교체가 완료되었습니다. (백업 스냅샷 저장됨)`
+        ? `현재 문서에서 총 ${totalReplacedCount}건 일괄 교체가 완료되었습니다.${backupSuffix}`
+        : `총 ${targetList.length}개 문서에서 ${totalReplacedCount}건 일괄 교체가 완료되었습니다.${backupSuffix}`
     );
   };
 
@@ -1710,14 +1735,19 @@ export default function WritingSpace(props: WritingSpaceProps) {
       setHistorySnapshots(prev => [newSnap, ...prev].slice(0, 50));
       setLastSnapshotWordCount(charCount);
 
-      if (user && selectedEpisodeId) {
+      if (userId && selectedEpisodeId) {
+        const targetEpisodeId = selectedEpisodeId;
         (async () => {
           try {
+            const persisted = onEnsureEpisodesPersistedRef.current
+              ? await onEnsureEpisodesPersistedRef.current([targetEpisodeId])
+              : true;
+            if (!persisted) return;
             const { error } = await supabase
               .from('episode_versions')
               .insert({
                 id: snapId,
-                episode_id: selectedEpisodeId,
+                episode_id: targetEpisodeId,
                 name: snapName,
                 memo: snapMemo,
                 content: html,
@@ -1750,6 +1780,9 @@ export default function WritingSpace(props: WritingSpaceProps) {
   // 모달 확인 시 스냅샷 실제 저장
   const confirmCreateSnapshot = async () => {
     if (!activeEpisode) return;
+    const targetEpisodeId = selectedEpisodeId;
+    const snapshotContent = activeEpisode.content;
+    const snapshotCharCount = charCountWithSpaces;
     const timestamp = formatSnapshotTimestamp();
     const snapId = crypto.randomUUID();
     const snapName = snapshotInputName.trim() || `스냅샷 (${timestamp})`;
@@ -1760,31 +1793,50 @@ export default function WritingSpace(props: WritingSpaceProps) {
       timestamp,
       name: snapName,
       memo: snapMemo,
-      content: activeEpisode.content,
-      charCount: charCountWithSpaces,
+      content: snapshotContent,
+      charCount: snapshotCharCount,
       type: 'manual',
       createdAt: new Date().toISOString()
     };
     setHistorySnapshots(prev => [newSnap, ...prev]);
-    setLastSnapshotWordCount(charCountWithSpaces);
+    setLastSnapshotWordCount(snapshotCharCount);
     setShowSnapshotInputModal(false);
 
-    if (user && selectedEpisodeId) {
+    if (userId && targetEpisodeId) {
       try {
+        const persisted = onEnsureEpisodesPersistedRef.current
+          ? await onEnsureEpisodesPersistedRef.current([targetEpisodeId])
+          : true;
+        if (!persisted) {
+          showAlert(
+            '스냅샷은 이 기기에 임시 저장되었지만, 회차 클라우드 저장에 실패하여 서버 백업이 보류되었습니다. 네트워크 연결 및 상단 저장 상태를 확인해 주세요.'
+          );
+          return;
+        }
         const { error } = await supabase
           .from('episode_versions')
           .insert({
             id: snapId,
-            episode_id: selectedEpisodeId,
+            episode_id: targetEpisodeId,
             name: snapName,
             memo: snapMemo,
-            content: activeEpisode.content,
-            char_count: charCountWithSpaces,
+            content: snapshotContent,
+            char_count: snapshotCharCount,
             version_type: 'manual'
           });
         if (error) throw error;
       } catch (err) {
         console.error('Failed to insert snapshot to Supabase:', err);
+        const pgCode = (err as { code?: string } | null)?.code;
+        if (pgCode === '23503') {
+          showAlert(
+            '스냅샷은 이 기기에 임시 저장되었지만, 회차가 아직 서버에 반영되지 않아 클라우드 백업에 실패했습니다. 잠시 후 다시 시도해 주세요.'
+          );
+        } else {
+          showAlert(
+            '스냅샷은 이 기기에 임시 저장되었지만, 클라우드 백업에 실패했습니다. 네트워크 연결 또는 로그인 상태를 확인해 주세요.'
+          );
+        }
       }
     }
   };
