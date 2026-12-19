@@ -1,6 +1,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import {
-  corsHeaders,
+  buildCorsHeaders,
+  checkUserRateLimit,
   executeServerMultiAiChain,
   jsonResponse,
   verifyAuthenticatedUser,
@@ -104,11 +105,11 @@ function sanitizeEntities(rawList: unknown): CompactEntityInput[] | null {
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response(null, { status: 204, headers: buildCorsHeaders(req) });
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'POST 요청만 허용됩니다. (405)', code: 'METHOD_NOT_ALLOWED', status: 405 }, 405);
+    return jsonResponse(req, { error: 'POST 요청만 허용됩니다. (405)', code: 'METHOD_NOT_ALLOWED', status: 405 }, 405);
   }
 
   const auth = await verifyAuthenticatedUser(req);
@@ -116,16 +117,22 @@ Deno.serve(async (req: Request) => {
     return auth.response;
   }
 
+  const rateLimit = checkUserRateLimit(req, auth.userId, 'ai-character-extract');
+  if (!rateLimit.ok) {
+    return rateLimit.response;
+  }
+
   let body: ExtractRequestBody;
   try {
     body = (await req.json()) as ExtractRequestBody;
   } catch {
-    return jsonResponse({ error: '잘못된 JSON 요청 형식입니다. (400)', code: 'BAD_REQUEST', status: 400 }, 400);
+    return jsonResponse(req, { error: '잘못된 JSON 요청 형식입니다. (400)', code: 'BAD_REQUEST', status: 400 }, 400);
   }
 
   const compactEntities = sanitizeEntities(body.compactEntities);
   if (!compactEntities) {
     return jsonResponse(
+      req,
       { error: '유효한 아카이브 항목 목록이 전달되지 않았습니다. (400)', code: 'BAD_REQUEST', status: 400 },
       400
     );
@@ -133,6 +140,7 @@ Deno.serve(async (req: Request) => {
 
   if (typeof body.manuscriptSlice !== 'string') {
     return jsonResponse(
+      req,
       { error: '원고 본문 데이터가 누락되었습니다. (400)', code: 'BAD_REQUEST', status: 400 },
       400
     );
@@ -142,6 +150,7 @@ Deno.serve(async (req: Request) => {
   const nonSpaceLen = manuscriptSlice.replace(/\s+/g, '').length;
   if (nonSpaceLen < 50 || manuscriptSlice.length > 60_000) {
     return jsonResponse(
+      req,
       {
         error: '원고 본문 길이가 허용 범위(공백 제외 50자 이상 ~ 최대 60,000자)를 벗어났습니다. (400)',
         code: 'BAD_REQUEST',
@@ -191,12 +200,12 @@ ${manuscriptSlice}
   ]
 }`;
 
-  const aiResult = await executeServerMultiAiChain(userPrompt, EXTRACT_SYSTEM_INSTRUCTION);
+  const aiResult = await executeServerMultiAiChain(req, userPrompt, EXTRACT_SYSTEM_INSTRUCTION);
   if (!aiResult.ok) {
     return aiResult.response;
   }
 
-  return jsonResponse({
+  return jsonResponse(req, {
     rawText: aiResult.rawText,
     providerName: aiResult.providerName,
     isFallbackUsed: aiResult.isFallbackUsed,

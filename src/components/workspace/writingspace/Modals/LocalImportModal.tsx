@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Upload, FolderUp, FileText, Loader2, AlertCircle } from 'lucide-react';
 
@@ -22,6 +22,18 @@ export default function LocalImportModal(props: LocalImportModalProps) {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || loading) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, loading, onClose]);
 
   if (!isOpen || typeof document === 'undefined') return null;
 
@@ -126,6 +138,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
       console.error(err);
       setError('폴더 업로드 중 오류가 발생했습니다.');
     } finally {
+      e.target.value = '';
       setLoading(false);
     }
   };
@@ -163,6 +176,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
       console.error(err);
       setError('파일 업로드 중 오류가 발생했습니다.');
     } finally {
+      e.target.value = '';
       setLoading(false);
     }
   };
@@ -193,7 +207,12 @@ export default function LocalImportModal(props: LocalImportModalProps) {
         className="hidden"
       />
 
-      <div className={`relative w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl border shadow-2xl p-6 md:p-8 flex flex-col ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="로컬 파일/폴더 가져오기"
+        className={`relative w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl border shadow-2xl p-6 md:p-8 flex flex-col ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}
+      >
 
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-gray-500/10 mb-4">

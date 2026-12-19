@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -162,6 +162,24 @@ export default function ForeshadowingListModal({
     return foreshadowings.filter(f => !f.isResolved && f.targetChapter <= currentChapterNumber).length;
   }, [foreshadowings, currentChapterNumber]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      if (editingId) {
+        setEditingId(null);
+        setEditTitle('');
+        setEditDescription('');
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, editingId, onClose]);
+
   if (!isOpen || typeof document === 'undefined') return null;
 
   return createPortal(
@@ -170,6 +188,9 @@ export default function ForeshadowingListModal({
       className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in font-sans"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="복선 목록 관리"
         onClick={e => e.stopPropagation()}
         className={`w-full max-w-3xl rounded-2xl border shadow-2xl transition-all flex flex-col max-h-[88vh] overflow-hidden ${
           isDark
@@ -302,7 +323,7 @@ export default function ForeshadowingListModal({
               <ListOrdered className="w-9 h-9 mb-2 opacity-30 animate-pulse text-[#7480E2]" />
               <p className="text-sm font-semibold">표시할 복선이 없습니다.</p>
               <p className="text-xs mt-1 opacity-70">
-                {searchQuery ? '검색어와 일치하는 복선이 없습니다.' : '상단의 [새 복선 설치] 버튼으로 첫 복선을 심어보세요.'}
+                {searchQuery ? '검색어와 일치하는 복선이 없습니다.' : '상단 툴바의 [복선] 메뉴에서 새 복선을 심어보세요.'}
               </p>
             </div>
           ) : (

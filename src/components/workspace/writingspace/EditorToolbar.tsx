@@ -30,6 +30,7 @@ import {
   Loader2,
   Save,
   Settings,
+  AlertCircle,
 } from 'lucide-react';
 import type { Foreshadowing, Episode } from '../types';
 import { getOrderedDocumentList } from '../utils';
@@ -75,7 +76,9 @@ interface EditorToolbarProps {
   handleOpenAutoSaveModal: () => void;
   setShowHistoryModal: (show: boolean) => void;
   historySnapshotsCount: number;
-  editorSaveStatus: 'saved' | 'saving';
+  editorSaveStatus: 'saved' | 'saving' | 'error';
+  editorSaveError?: string | null;
+  onRetryEpisodeSave?: () => void;
   charCountWithSpaces: number;
   charCountWithoutSpaces: number;
   manuscriptPages?: number;
@@ -144,6 +147,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     setShowHistoryModal,
     historySnapshotsCount,
     editorSaveStatus,
+    editorSaveError,
+    onRetryEpisodeSave,
     charCountWithSpaces,
     charCountWithoutSpaces,
     targetWordCount,
@@ -385,14 +390,21 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   ]);
 
   const handleExportDocument = (format: 'txt' | 'md' | 'docx') => {
-    const editorCanvas = document.querySelector('.novela-editor-content');
+    const scopeRoot: ParentNode = containerRef?.current ?? document;
+    const editorCanvas = scopeRoot.querySelector('.novela-editor-content');
     if (!editorCanvas) {
       showAlert('에디터 내용을 찾을 수 없습니다.');
       return;
     }
     const htmlContent = editorCanvas.innerHTML;
-    const titleInput = document.querySelector('input[placeholder="제목 없음"]') as HTMLInputElement;
+    const titleInput = scopeRoot.querySelector('input[placeholder="제목 없음"]') as HTMLInputElement | null;
     const docTitle = (titleInput?.value || 'Untitled').trim();
+    const escapedDocTitle = docTitle
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
     let blob: Blob;
     let extension = '';
     if (format === 'txt') {
@@ -418,7 +430,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
         <head>
           <meta charset="utf-8">
-          <title>${docTitle}</title>
+          <title>${escapedDocTitle}</title>
           <style>
             body { font-family: 'Nanum Gothic', 'Malgun Gothic', sans-serif; line-height: 1.8; }
             p { margin-bottom: 12px; }
@@ -426,7 +438,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           </style>
         </head>
         <body>
-          <h1>${docTitle}</h1>
+          <h1>${escapedDocTitle}</h1>
           <div class="content">
             ${htmlContent}
           </div>
@@ -436,12 +448,14 @@ export default function EditorToolbar(props: EditorToolbarProps) {
       blob = new Blob([docHtml], { type: 'application/msword;charset=utf-8' });
       extension = 'doc';
     }
+    const objectUrl = URL.createObjectURL(blob);
     const downloadLink = document.createElement('a');
-    downloadLink.href = URL.createObjectURL(blob);
+    downloadLink.href = objectUrl;
     downloadLink.download = `${docTitle}.${extension}`;
     document.body.appendChild(downloadLink);
     downloadLink.click();
     document.body.removeChild(downloadLink);
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     setShowExportDropdown(false);
   };
 
@@ -907,10 +921,22 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 pl-1">
-          <div
-            className={`w-2 h-2 rounded-full shrink-0 transition-colors ${editorSaveStatus === 'saved' ? 'bg-green-500' : 'bg-orange-500 animate-pulse'}`}
-            title={editorSaveStatus === 'saved' ? '저장 완료' : '저장 중...'}
-          />
+          {editorSaveStatus === 'error' ? (
+            <button
+              type="button"
+              onClick={() => onRetryEpisodeSave?.()}
+              title={editorSaveError || '서버 저장에 실패했습니다. 클릭하여 다시 시도하세요.'}
+              className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/15 border border-red-500/40 text-red-400 hover:bg-red-500/25 text-[11px] font-medium shrink-0 transition-colors"
+            >
+              <AlertCircle className="w-3 h-3 shrink-0" />
+              <span>저장 실패 · 재시도</span>
+            </button>
+          ) : (
+            <div
+              className={`w-2 h-2 rounded-full shrink-0 transition-colors ${editorSaveStatus === 'saved' ? 'bg-green-500' : 'bg-orange-500 animate-pulse'}`}
+              title={editorSaveStatus === 'saved' ? '저장 완료' : '저장 중...'}
+            />
+          )}
           <button
             onClick={() => {
               setShowFindReplace(!showFindReplace);

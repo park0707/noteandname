@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Search, ChevronUp, ChevronDown, X, FileText, Files } from 'lucide-react';
 
 export type SearchScope = 'current' | 'all';
@@ -20,6 +21,7 @@ interface FindReplaceBarProps {
   searchScope?: SearchScope;
   setSearchScope?: (scope: SearchScope) => void;
   matchedDocCount?: number;
+  isFocusedPanel?: boolean;
 }
 
 export default function FindReplaceBar(props: FindReplaceBarProps) {
@@ -41,7 +43,28 @@ export default function FindReplaceBar(props: FindReplaceBarProps) {
     searchScope = 'current',
     setSearchScope,
     matchedDocCount = 0,
+    isFocusedPanel = true,
   } = props;
+
+  const closeFindReplaceBar = () => {
+    setShowFindReplace(false);
+    setFindQuery('');
+    setReplaceQuery('');
+  };
+
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (!isFocusedPanel) return;
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      e.preventDefault();
+      setShowFindReplace(false);
+      setFindQuery('');
+      setReplaceQuery('');
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isFocusedPanel, setShowFindReplace, setFindQuery, setReplaceQuery]);
 
   const counterText =
     totalSearchMatches > 0
@@ -102,9 +125,13 @@ export default function FindReplaceBar(props: FindReplaceBarProps) {
               onChange={e => setFindQuery(e.target.value)}
               className={`px-2.5 py-1 rounded text-xs border outline-none w-28 sm:w-44 min-w-[84px] max-w-full flex-1 ${themeStyles.input}`}
               onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   handleFindNext(e.shiftKey);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeFindReplaceBar();
                 }
               }}
               autoFocus
@@ -157,9 +184,13 @@ export default function FindReplaceBar(props: FindReplaceBarProps) {
               onChange={e => setReplaceQuery(e.target.value)}
               className={`px-2.5 py-1 rounded text-xs border outline-none w-24 sm:w-40 min-w-[80px] max-w-full flex-1 ${themeStyles.input}`}
               onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   handleReplaceOne();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeFindReplaceBar();
                 }
               }}
             />
@@ -185,11 +216,7 @@ export default function FindReplaceBar(props: FindReplaceBarProps) {
 
       {/* 닫기 버튼 */}
       <button
-        onClick={() => {
-          setShowFindReplace(false);
-          setFindQuery('');
-          setReplaceQuery('');
-        }}
+        onClick={closeFindReplaceBar}
         className={`p-1 rounded shrink-0 transition-colors ${isDark ? 'hover:bg-white/[0.04] text-gray-400' : 'hover:bg-black/[0.04] text-gray-600'}`}
       >
         <X className="w-4 h-4" />

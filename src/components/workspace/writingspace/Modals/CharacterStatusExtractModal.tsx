@@ -153,6 +153,18 @@ export default function CharacterStatusExtractModal({
     setDrafts(mapped);
   }, [extractionResult, characters, characterHistoryLogs, chapterOrder]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || isLoading) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isLoading, onClose]);
+
   if (!isOpen || typeof document === 'undefined') return null;
 
   const selectedCount = drafts.filter(
@@ -189,10 +201,13 @@ export default function CharacterStatusExtractModal({
 
   return createPortal(
     <div
-      onClick={onClose}
+      onClick={isLoading ? undefined : onClose}
       className="fixed inset-0 z-[9990] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-in fade-in duration-150 font-sans"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`제 ${chapterOrder}화 아카이브 설정·서사 변화 감지 결과`}
         onClick={e => e.stopPropagation()}
         className={`w-full max-w-3xl max-h-[88vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
           isDark
@@ -217,8 +232,9 @@ export default function CharacterStatusExtractModal({
 
           <button
             type="button"
-            onClick={onClose}
-            className={`p-1.5 rounded-lg transition-colors ${
+            disabled={isLoading}
+            onClick={isLoading ? undefined : onClose}
+            className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               isDark ? 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-white' : 'text-[#55555A] hover:bg-black/[0.05] hover:text-black'
             }`}
           >
@@ -228,6 +244,20 @@ export default function CharacterStatusExtractModal({
 
         {/* 본문 영역 */}
         <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
+          {extractionResult?.wasTruncated && !isLoading && !errorMessage && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-start gap-2 ${
+                isDark
+                  ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                10,000자를 초과하는 장문 회차여서 등록된 아카이브 항목이 등장하는 핵심 구간 위주로 발췌 분석했습니다.
+              </span>
+            </div>
+          )}
           {isLoading ? (
             <div className="py-16 flex flex-col items-center justify-center text-center gap-3">
               <Loader2 className="w-8 h-8 text-[#5E6AD2] animate-spin" />
@@ -404,8 +434,9 @@ export default function CharacterStatusExtractModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+              disabled={isLoading}
+              onClick={isLoading ? undefined : onClose}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                 isDark
                   ? 'border-white/[0.08] text-[#A1A1AA] hover:bg-white/[0.04]'
                   : 'border-black/[0.08] text-[#55555A] hover:bg-black/[0.04]'

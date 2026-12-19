@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Bookmark, X } from 'lucide-react';
 
@@ -22,6 +23,18 @@ export default function SnapshotInputModal({
   setSnapshotInputMemo,
   confirmCreateSnapshot
 }: SnapshotInputModalProps) {
+  useEffect(() => {
+    if (!showSnapshotInputModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      setShowSnapshotInputModal(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showSnapshotInputModal, setShowSnapshotInputModal]);
+
   if (!showSnapshotInputModal || typeof document === 'undefined') return null;
 
   return createPortal(
@@ -30,6 +43,9 @@ export default function SnapshotInputModal({
       className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 font-sans"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="버전 스냅샷 저장"
         onClick={e => e.stopPropagation()}
         className={`w-full max-w-sm max-h-[88vh] overflow-y-auto rounded-2xl border p-6 flex flex-col gap-4 shadow-2xl ${
           isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200' : 'bg-white border-black/[0.08] text-gray-800'
@@ -56,6 +72,7 @@ export default function SnapshotInputModal({
               value={snapshotInputName}
               onChange={e => setSnapshotInputName(e.target.value)}
               onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') confirmCreateSnapshot();
                 if (e.key === 'Escape') setShowSnapshotInputModal(false);
               }}
@@ -73,6 +90,7 @@ export default function SnapshotInputModal({
               value={snapshotInputMemo}
               onChange={e => setSnapshotInputMemo(e.target.value)}
               onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') confirmCreateSnapshot();
                 if (e.key === 'Escape') setShowSnapshotInputModal(false);
               }}

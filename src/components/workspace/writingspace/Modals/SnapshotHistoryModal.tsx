@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { History, X, Star, FileText } from 'lucide-react';
 import type { Snapshot } from '../../types';
@@ -48,6 +48,20 @@ export default function SnapshotHistoryModal(props: SnapshotHistoryModalProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [filterBookmarkedOnly, setFilterBookmarkedOnly] = useState(false);
+  const cancelInlineEditRef = useRef(false);
+
+  useEffect(() => {
+    if (!showHistoryModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      if (snapshotNameEditId || snapshotMemoEditId) return;
+      e.preventDefault();
+      setShowHistoryModal(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showHistoryModal, snapshotNameEditId, snapshotMemoEditId, setShowHistoryModal]);
 
   if (!showHistoryModal || typeof document === 'undefined') return null;
 
@@ -83,7 +97,12 @@ export default function SnapshotHistoryModal(props: SnapshotHistoryModalProps) {
   return createPortal(
     <div className="fixed inset-0 z-[9990] flex items-center justify-center p-4 font-sans">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setShowHistoryModal(false)} />
-      <div className={`relative w-full max-w-2xl max-h-[88vh] rounded-2xl border shadow-2xl p-5 md:p-7 flex flex-col gap-3 overflow-hidden ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="버전 이력 (스냅샷 목록)"
+        className={`relative w-full max-w-2xl max-h-[88vh] rounded-2xl border shadow-2xl p-5 md:p-7 flex flex-col gap-3 overflow-hidden ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}
+      >
         <div className="flex items-start justify-between gap-3 shrink-0">
           <div>
             <h3 className={`font-heading font-bold text-lg sm:text-xl flex items-center gap-2 ${isDark ? 'text-white' : 'text-black'}`}>
@@ -189,14 +208,30 @@ export default function SnapshotHistoryModal(props: SnapshotHistoryModalProps) {
                     <input
                       type="text"
                       value={snapshotNameEditValue}
+                      onFocus={() => {
+                        cancelInlineEditRef.current = false;
+                      }}
                       onChange={e => setSnapshotNameEditValue(e.target.value)}
                       onBlur={() => {
+                        if (cancelInlineEditRef.current) {
+                          cancelInlineEditRef.current = false;
+                          return;
+                        }
                         handleUpdateSnapshotInfo(snap.id, { name: snapshotNameEditValue.trim() || snap.name });
                         setSnapshotNameEditId(null);
                       }}
                       onKeyDown={e => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === 'Enter') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelInlineEditRef.current = true;
                           handleUpdateSnapshotInfo(snap.id, { name: snapshotNameEditValue.trim() || snap.name });
+                          setSnapshotNameEditId(null);
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelInlineEditRef.current = true;
                           setSnapshotNameEditId(null);
                         }
                       }}
@@ -206,6 +241,7 @@ export default function SnapshotHistoryModal(props: SnapshotHistoryModalProps) {
                   ) : (
                     <span
                       onClick={() => {
+                        cancelInlineEditRef.current = false;
                         setSnapshotNameEditId(snap.id);
                         setSnapshotNameEditValue(snap.name);
                       }}
@@ -241,14 +277,30 @@ export default function SnapshotHistoryModal(props: SnapshotHistoryModalProps) {
                   <input
                     type="text"
                     value={snapshotMemoEditValue}
+                    onFocus={() => {
+                      cancelInlineEditRef.current = false;
+                    }}
                     onChange={e => setSnapshotMemoEditValue(e.target.value)}
                     onBlur={() => {
-                      handleUpdateSnapshotInfo(snap.id, { memo: snapshotMemoEditValue.trim() || '메모 없음' });
+                      if (cancelInlineEditRef.current) {
+                        cancelInlineEditRef.current = false;
+                        return;
+                      }
+                      handleUpdateSnapshotInfo(snap.id, { memo: snapshotMemoEditValue.trim() });
                       setSnapshotMemoEditId(null);
                     }}
                     onKeyDown={e => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter') {
-                        handleUpdateSnapshotInfo(snap.id, { memo: snapshotMemoEditValue.trim() || '메모 없음' });
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelInlineEditRef.current = true;
+                        handleUpdateSnapshotInfo(snap.id, { memo: snapshotMemoEditValue.trim() });
+                        setSnapshotMemoEditId(null);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelInlineEditRef.current = true;
                         setSnapshotMemoEditId(null);
                       }
                     }}
@@ -258,6 +310,7 @@ export default function SnapshotHistoryModal(props: SnapshotHistoryModalProps) {
                 ) : (
                   <span
                     onClick={() => {
+                      cancelInlineEditRef.current = false;
                       setSnapshotMemoEditId(snap.id);
                       setSnapshotMemoEditValue(snap.memo || '');
                     }}

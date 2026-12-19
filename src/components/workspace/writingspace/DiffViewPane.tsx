@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Episode, Snapshot } from '../types';
 import { diffWords } from '../utils';
+import { sanitizeEditorHtml } from '../../../lib/htmlSanitizer';
 
 interface DiffViewPaneProps {
   isDark: boolean;
@@ -25,6 +26,16 @@ export default function DiffViewPane(props: DiffViewPaneProps) {
 
   const paneRef = useRef<HTMLDivElement | null>(null);
   const [isStacked, setIsStacked] = useState(false);
+
+  const diffChanges = useMemo(
+    () => diffWords(diffTargetSnapshot.content, activeEpisode.content || ''),
+    [diffTargetSnapshot.content, activeEpisode.content]
+  );
+
+  const sanitizedSnapshotHtml = useMemo(
+    () => sanitizeEditorHtml(diffTargetSnapshot.content || ''),
+    [diffTargetSnapshot.content]
+  );
 
   useEffect(() => {
     const el = paneRef.current;
@@ -78,7 +89,7 @@ export default function DiffViewPane(props: DiffViewPaneProps) {
           <div className={`w-full flex flex-col rounded-2xl border shadow-lg p-4 sm:p-6 font-serif leading-relaxed text-sm ${themeStyles.paper}`}>
             <h4 className="text-xs font-bold text-gray-400 mb-3 border-b border-gray-500/10 pb-2">현재 원고 상태 (변경점 표시)</h4>
             <div className="whitespace-pre-wrap break-words select-text">
-              {diffWords(diffTargetSnapshot.content, activeEpisode.content || '').map((change, idx) => {
+              {diffChanges.map((change, idx) => {
                 if (change.type === 'added') {
                   return (
                     <span key={idx} className="bg-green-500/20 text-green-500 font-semibold px-0.5 rounded">
@@ -102,7 +113,7 @@ export default function DiffViewPane(props: DiffViewPaneProps) {
             <h4 className="text-xs font-bold text-gray-400 mb-3 border-b border-gray-500/10 pb-2">선택한 스냅샷 원고 상태</h4>
             <div
               className="whitespace-pre-wrap break-words select-text opacity-85"
-              dangerouslySetInnerHTML={{ __html: diffTargetSnapshot.content }}
+              dangerouslySetInnerHTML={{ __html: sanitizedSnapshotHtml }}
             />
           </div>
         </div>
@@ -113,7 +124,7 @@ export default function DiffViewPane(props: DiffViewPaneProps) {
             <div className={`w-full max-w-2xl flex flex-col rounded-2xl border shadow-lg p-5 lg:p-8 font-serif leading-relaxed text-sm overflow-y-auto ${themeStyles.paper}`}>
               <h4 className="text-xs font-bold text-gray-400 mb-4 border-b border-gray-500/10 pb-2">현재 원고 상태 (변경점 표시)</h4>
               <div className="whitespace-pre-wrap break-words select-text">
-                {diffWords(diffTargetSnapshot.content, activeEpisode.content || '').map((change, idx) => {
+                {diffChanges.map((change, idx) => {
                   if (change.type === 'added') {
                     return (
                       <span key={idx} className="bg-green-500/20 text-green-500 font-semibold px-0.5 rounded">
@@ -140,7 +151,7 @@ export default function DiffViewPane(props: DiffViewPaneProps) {
               <h4 className="text-xs font-bold text-gray-400 mb-4 border-b border-gray-500/10 pb-2">선택한 스냅샷 원고 상태</h4>
               <div
                 className="whitespace-pre-wrap break-words select-text opacity-85"
-                dangerouslySetInnerHTML={{ __html: diffTargetSnapshot.content }}
+                dangerouslySetInnerHTML={{ __html: sanitizedSnapshotHtml }}
               />
             </div>
           </div>

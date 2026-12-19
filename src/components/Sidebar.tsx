@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import MyPageModal from './MyPageModal';
@@ -32,6 +32,7 @@ interface SidebarProps {
   selectedProject: Project | null;
   onBackToProjects: () => void;
   onOpenProjectSettings?: () => void;
+  onBeforeSignOut?: () => Promise<boolean>;
 }
 
 export default function Sidebar({
@@ -40,12 +41,30 @@ export default function Sidebar({
   onFeatureSelect,
   selectedProject,
   onBackToProjects,
-  onOpenProjectSettings
+  onOpenProjectSettings,
+  onBeforeSignOut
 }: SidebarProps) {
   const { user } = useAuth();
   const isDark = themeMode === 'dark';
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
   const [showMyPage, setShowMyPage] = useState(false);
+  const wasMobileViewportRef = useRef(
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+
+  useEffect(() => {
+    const handleResize = () => {
+      const isMobile = window.innerWidth < 768;
+      if (isMobile && !wasMobileViewportRef.current) {
+        setCollapsed(true);
+      }
+      wasMobileViewportRef.current = isMobile;
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const navItems = [
     ...(!selectedProject ? [{ id: 'projects', icon: LayoutDashboard, label: '내 프로젝트' }] : []),
@@ -290,6 +309,7 @@ export default function Sidebar({
         <MyPageModal
           themeMode={themeMode}
           onClose={() => setShowMyPage(false)}
+          onBeforeSignOut={onBeforeSignOut}
         />
       )}
     </aside>

@@ -1,4 +1,5 @@
 // --- WritingSpace 및 EditorToolbar용 공통 유틸리티 함수 집합 ---
+import { sanitizeEditorHtml } from '../../../lib/htmlSanitizer';
 
 /**
  * 스냅샷 저장을 위한 타임스탬프 문자열 포맷터 (YYYY-MM-DD-HH-Min)
@@ -253,8 +254,51 @@ export const findTextRangesInElement = (container: HTMLElement, query: string): 
   return ranges;
 };
 
+const editorHtmlParser = typeof window !== 'undefined' ? new DOMParser() : null;
+
+function parseInertHtmlBody(html: string): HTMLElement {
+  const safeHtml = sanitizeEditorHtml(html);
+  if (editorHtmlParser) {
+    return editorHtmlParser.parseFromString(safeHtml, 'text/html').body;
+  }
+  const fallbackDiv = document.createElement('div');
+  fallbackDiv.innerHTML = safeHtml;
+  return fallbackDiv;
+}
+
 /**
- * HTML 문자열을 메모리상 분리된 요소에 파싱해 순수 텍스트 노드 기준 일치 개수를 정확히 반환합니다.
+ * 에디터 HTML에서 실제 표시 텍스트 기준 공백 포함/제외 글자수를 정확히 계산합니다.
+ * (&amp;, &lt;, &gt;, &nbsp; 등의 HTML 엔티티를 1자로 디코딩하고, 내부 커서 유지용 \u200B는 제외)
+ */
+export const getPlainTextCountsFromHtml = (
+  html: string
+): { withSpaces: number; withoutSpaces: number } => {
+  if (!html) return { withSpaces: 0, withoutSpaces: 0 };
+
+  let plainText: string;
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const tempBody = parseInertHtmlBody(html);
+    plainText = (tempBody.textContent || '').replace(/\u200B/g, '');
+  } else {
+    plainText = html
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#0?39;/gi, "'")
+      .replace(/&amp;/gi, '&')
+      .replace(/\u200B/g, '');
+  }
+
+  return {
+    withSpaces: plainText.length,
+    withoutSpaces: plainText.replace(/\s/g, '').length,
+  };
+};
+
+/**
+ * HTML 문자열을 불활성 DOMParser 문서로 안전하게 파싱해 순수 텍스트 노드 기준 일치 개수를 정확히 반환합니다.
  */
 export const countTextMatchesInHtml = (html: string, query: string): number => {
   if (!html || !query) return 0;
@@ -262,10 +306,9 @@ export const countTextMatchesInHtml = (html: string, query: string): number => {
     return 0;
   }
 
-  const tempDiv = document.createElement('div');
-  tempDiv.innerHTML = html;
+  const tempBody = parseInertHtmlBody(html);
   const regex = new RegExp(escapeRegExp(query), 'gi');
-  const walker = document.createTreeWalker(tempDiv, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(tempBody, NodeFilter.SHOW_TEXT);
   let count = 0;
   let node = walker.nextNode();
 
@@ -300,14 +343,13 @@ export const replaceAllTextInHtml = (
     return {
       html,
       count: 0,
-      plainTextLength: html.replace(/<[^>]*>/g, '').length,
+      plainTextLength: getPlainTextCountsFromHtml(html).withSpaces,
     };
   }
 
-  const tempDiv = document.createElement('div');
-  tempDiv.innerHTML = html;
+  const tempBody = parseInertHtmlBody(html);
   const regex = new RegExp(escapeRegExp(query), 'gi');
-  const walker = document.createTreeWalker(tempDiv, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(tempBody, NodeFilter.SHOW_TEXT);
   const textNodes: Text[] = [];
   let node = walker.nextNode();
 
@@ -332,9 +374,9 @@ export const replaceAllTextInHtml = (
     }
   });
 
-  const plainTextLength = (tempDiv.textContent || '').length;
+  const plainTextLength = (tempBody.textContent || '').replace(/\u200B/g, '').length;
   return {
-    html: tempDiv.innerHTML,
+    html: tempBody.innerHTML,
     count: totalReplaced,
     plainTextLength,
   };

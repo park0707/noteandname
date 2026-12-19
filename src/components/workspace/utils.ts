@@ -1,3 +1,4 @@
+import { diffLines, diffWordsWithSpace } from 'diff';
 import type { Episode } from './types';
 
 // 한글 자모 상수 모듈 스코프 추출
@@ -214,7 +215,7 @@ export function calculateSimilarity(name1: string, name2: string): number {
 // DOMParser 인스턴스 싱글톤 유지
 const domParser = typeof window !== 'undefined' ? new DOMParser() : null;
 
-// 단어 단위 LCS Diff 알고리즘 (unshift 호출 O(N^2) 제거 및 DOMParser 싱글톤화 최적화)
+// 단어 단위 고속 Myers Diff 알고리즘 (jsdiff 기반 O((N+M)D) + 대용량 최악 케이스 maxEditLength/라인 폴백)
 export function diffWords(oldStr: string, newStr: string): { type: 'added' | 'removed' | 'common'; value: string }[] {
   const cleanHtml = (html: string) => {
     if (!domParser) return html.replace(/<[^>]*>/g, '');
@@ -225,49 +226,67 @@ export function diffWords(oldStr: string, newStr: string): { type: 'added' | 're
   const oldClean = cleanHtml(oldStr);
   const newClean = cleanHtml(newStr);
 
-  const oldWords = oldClean.split(/(\s+)/);
-  const newWords = newClean.split(/(\s+)/);
-
-  const dp: number[][] = Array(oldWords.length + 1).fill(0).map(() => Array(newWords.length + 1).fill(0));
-
-  for (let i = 1; i <= oldWords.length; i++) {
-    for (let j = 1; j <= newWords.length; j++) {
-      if (oldWords[i - 1] === newWords[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
-    }
+  if (oldClean === newClean) {
+    return oldClean ? [{ type: 'common', value: oldClean }] : [];
   }
 
-  const result: { type: 'added' | 'removed' | 'common'; value: string }[] = [];
-  let i = oldWords.length;
-  let j = newWords.length;
+  // 장문에서 편집 거리가 극단적으로 큰 최악 케이스(완전 이질 문서 5만 자 등)의 UI 동결 방지 상한
+  const wordChanges = diffWordsWithSpace(oldClean, newClean, { maxEditLength: 4000 });
+  const resolvedChanges = wordChanges ?? diffLines(oldClean, newClean, { maxEditLength: 4000 });
 
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldWords[i - 1] === newWords[j - 1]) {
-      result.push({ type: 'common', value: oldWords[i - 1] });
-      i--;
-      j--;
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      result.push({ type: 'added', value: newWords[j - 1] });
-      j--;
-    } else {
-      result.push({ type: 'removed', value: oldWords[i - 1] });
-      i--;
-    }
+  if (!resolvedChanges) {
+    const fallback: { type: 'added' | 'removed' | 'common'; value: string }[] = [];
+    if (oldClean) fallback.push({ type: 'removed', value: oldClean });
+    if (newClean) fallback.push({ type: 'added', value: newClean });
+    return fallback;
   }
 
-  return result.reverse();
+  return resolvedChanges.map(part => ({
+    type: part.added ? 'added' : part.removed ? 'removed' : 'common',
+    value: part.value,
+  }));
 }
 
-// 트리 구조에서 특정 폴더 하위의 모든 에피소드를 재귀적으로 찾는 유틸 함수 (코드 중복 제거)
-export function getRecursiveDescendants(parentId: string, items: Episode[]): Episode[] {
-  const children = items.filter(item => item.parentId === parentId);
-  let all = [...children];
+// candidateId가 ancestorId 자기 자신이거나 하위(자손) 계층에 속하는지 순환 방어와 함께 판별
+export function isDescendantFolder(
+  ancestorId: string,
+  candidateId: string | null | undefined,
+  items: Episode[]
+): boolean {
+  if (!ancestorId || !candidateId) return false;
+  if (ancestorId === candidateId) return true;
+
+  const itemById: { [id: string]: Episode } = {};
+  items.forEach(item => {
+    itemById[item.id] = item;
+  });
+
+  const visited = new Set<string>();
+  let cursorId: string | null | undefined = candidateId;
+
+  while (cursorId && !visited.has(cursorId)) {
+    if (cursorId === ancestorId) return true;
+    visited.add(cursorId);
+    cursorId = itemById[cursorId]?.parentId;
+  }
+
+  return false;
+}
+
+// 트리 구조에서 특정 폴더 하위의 모든 에피소드를 재귀적으로 찾는 유틸 함수 (순환 데이터 무한 재귀 방어)
+export function getRecursiveDescendants(
+  parentId: string,
+  items: Episode[],
+  visited: Set<string> = new Set<string>()
+): Episode[] {
+  if (visited.has(parentId)) return [];
+  visited.add(parentId);
+
+  const children = items.filter(item => item.parentId === parentId && !visited.has(item.id));
+  let all: Episode[] = [...children];
   children.forEach(c => {
     if (c.isFolder) {
-      all = [...all, ...getRecursiveDescendants(c.id, items)];
+      all = [...all, ...getRecursiveDescendants(c.id, items, visited)];
     }
   });
   return all;
@@ -275,7 +294,14 @@ export function getRecursiveDescendants(parentId: string, items: Episode[]): Epi
 
 // 트리 구조에서 폴더를 제외하고 순서대로 정렬된 순수 에피소드 문서 리스트를 반환하는 유틸 함수
 export function getOrderedDocumentList(episodes: Episode[]): Episode[] {
+  const visitedFolders = new Set<string>();
+
   const getSubTreeDocs = (parentId: string | null = null): Episode[] => {
+    if (parentId !== null) {
+      if (visitedFolders.has(parentId)) return [];
+      visitedFolders.add(parentId);
+    }
+
     const currentItems = episodes.filter(ep => (parentId === null ? !ep.parentId : ep.parentId === parentId));
     const sorted = [...currentItems].sort((a, b) => {
       if (a.isFolder && !b.isFolder) return -1;
@@ -289,7 +315,9 @@ export function getOrderedDocumentList(episodes: Episode[]): Episode[] {
     let result: Episode[] = [];
     sorted.forEach(item => {
       if (item.isFolder) {
-        result = result.concat(getSubTreeDocs(item.id));
+        if (!visitedFolders.has(item.id)) {
+          result = result.concat(getSubTreeDocs(item.id));
+        }
       } else {
         result.push(item);
       }

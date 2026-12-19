@@ -1,6 +1,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import {
-  corsHeaders,
+  buildCorsHeaders,
+  checkUserRateLimit,
   executeServerMultiAiChain,
   jsonResponse,
   verifyAuthenticatedUser,
@@ -113,11 +114,11 @@ ${languageGuideline}
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response(null, { status: 204, headers: buildCorsHeaders(req) });
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'POST 요청만 허용됩니다. (405)', code: 'METHOD_NOT_ALLOWED', status: 405 }, 405);
+    return jsonResponse(req, { error: 'POST 요청만 허용됩니다. (405)', code: 'METHOD_NOT_ALLOWED', status: 405 }, 405);
   }
 
   const auth = await verifyAuthenticatedUser(req);
@@ -125,11 +126,16 @@ Deno.serve(async (req: Request) => {
     return auth.response;
   }
 
+  const rateLimit = checkUserRateLimit(req, auth.userId, 'ai-naming');
+  if (!rateLimit.ok) {
+    return rateLimit.response;
+  }
+
   let body: { resolvedContext?: NamingResolvedContextInput; count?: unknown };
   try {
     body = (await req.json()) as { resolvedContext?: NamingResolvedContextInput; count?: unknown };
   } catch {
-    return jsonResponse({ error: '잘못된 JSON 요청 형식입니다. (400)', code: 'BAD_REQUEST', status: 400 }, 400);
+    return jsonResponse(req, { error: '잘못된 JSON 요청 형식입니다. (400)', code: 'BAD_REQUEST', status: 400 }, 400);
   }
 
   const resolvedContext = body?.resolvedContext;
@@ -140,6 +146,7 @@ Deno.serve(async (req: Request) => {
     !ALLOWED_CATEGORIES.has(resolvedContext.targetCategory)
   ) {
     return jsonResponse(
+      req,
       { error: '유효하지 않은 작명 카테고리 요청입니다. (400)', code: 'BAD_REQUEST', status: 400 },
       400
     );
@@ -148,12 +155,12 @@ Deno.serve(async (req: Request) => {
   const safeCount = Math.min(10, Math.max(1, Math.floor(Number(body.count) || 8)));
   const prompt = buildPipelinePrompt(resolvedContext, safeCount);
 
-  const aiResult = await executeServerMultiAiChain(prompt, NAMING_SYSTEM_INSTRUCTION);
+  const aiResult = await executeServerMultiAiChain(req, prompt, NAMING_SYSTEM_INSTRUCTION);
   if (!aiResult.ok) {
     return aiResult.response;
   }
 
-  return jsonResponse({
+  return jsonResponse(req, {
     rawText: aiResult.rawText,
     providerName: aiResult.providerName,
     isFallbackUsed: aiResult.isFallbackUsed,

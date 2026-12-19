@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { safeSetItem } from '../lib/safeStorage';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
 import CreateProjectModal from '../components/CreateProjectModal';
 import ProjectSettingsModal from '../components/ProjectSettingsModal';
-import { Plus, FolderOpen, Trash2, AlertCircle, RefreshCw } from 'lucide-react';
+import { Plus, FolderOpen, Trash2, AlertCircle, RefreshCw, X } from 'lucide-react';
 import InfoPage from './InfoPage';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 
@@ -48,8 +49,47 @@ function formatDate(iso: string) {
   return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function buildEpisodeFingerprint(ep: Episode, orderIdx: number): string {
+  return JSON.stringify([
+    ep.title,
+    ep.content,
+    ep.charCount || 0,
+    ep.isFolder || false,
+    ep.parentId || null,
+    ep.orderIndex !== undefined ? ep.orderIndex : orderIdx,
+    ep.storyYear ?? null,
+    ep.storyTimeLabel || null,
+    ep.aiAnalyzedHash || null,
+  ]);
+}
+
+function classifySupabaseSaveError(err: unknown): string {
+  const record = err && typeof err === 'object' ? (err as { status?: number; code?: string; message?: string }) : {};
+  const msg = typeof record.message === 'string' ? record.message : err instanceof Error ? err.message : '';
+  const status = record.status;
+  const code = record.code;
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    code === '42501' ||
+    code === 'PGRST301' ||
+    /jwt|token|expired|unauthorized|auth/i.test(msg)
+  ) {
+    return '로그인 세션이 만료되었거나 권한이 없습니다. 다시 로그인 후 시도해 주세요.';
+  }
+  if (
+    (typeof navigator !== 'undefined' && !navigator.onLine) ||
+    /failed to fetch|network|offline|load failed/i.test(msg)
+  ) {
+    return '오프라인 상태이거나 네트워크 오류로 서버 저장에 실패했습니다. (로컬 임시 보관 중)';
+  }
+  return '서버 저장 중 오류가 발생했습니다. 클릭하여 다시 시도해 주세요.';
+}
+
 export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   const { user } = useAuth();
+  const userId = user?.id ?? null;
   const { showConfirm } = useAlertConfirm();
   const isDark = themeMode === 'dark';
 
@@ -76,7 +116,12 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
   // 2. 집필실 (Writing Editor) 에피소드 공유 상태
   const [episodes, setEpisodes] = useState<Episode[]>([]);
-  const [editorSaveStatus, setEditorSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [editorSaveStatus, setEditorSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [editorSaveError, setEditorSaveError] = useState<string | null>(null);
+  const [episodesReloadTick, setEpisodesReloadTick] = useState(0);
+  const [foreshadowingsReloadTick, setForeshadowingsReloadTick] = useState(0);
+  const [remoteRefreshTick, setRemoteRefreshTick] = useState(0);
+  const [remoteTabUpdatedNotice, setRemoteTabUpdatedNotice] = useState(false);
 
   // 3. 프로젝트별 목표 글자수 (WritingSpace 공유)
   const [targetWordCount, setTargetWordCount] = useState(5000);
@@ -96,66 +141,141 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   });
   const loadedEpisodesProjectIdRef = useRef<string | null>(null);
   const hydratedEpisodesRef = useRef<Episode[] | null>(null);
+  const loadFailedEpisodesProjectIdRef = useRef<string | null>(null);
+  const offlineDirtyEpisodesRef = useRef<boolean>(false);
+  const pendingEpisodesSaveRef = useRef<boolean>(false);
+  const episodesSaveSeqRef = useRef<number>(0);
+  const episodesDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedForeshadowingsProjectIdRef = useRef<string | null>(null);
   const hydratedForeshadowingsRef = useRef<Foreshadowing[] | null>(null);
+  const loadFailedForeshadowingsProjectIdRef = useRef<string | null>(null);
   const loadedArchivesProjectIdRef = useRef<string | null>(null);
+  const hydratedArchivesRef = useRef<ArchiveItem[] | null>(null);
   const loadedNodesProjectIdRef = useRef<string | null>(null);
+  const hydratedNodesRef = useRef<Node[] | null>(null);
   const loadedHistoryProjectIdRef = useRef<string | null>(null);
+  const hydratedHistoryRef = useRef<CharacterHistoryLog[] | null>(null);
   const loadedSettingsProjectIdRef = useRef<string | null>(null);
+  const tabIdRef = useRef<string>(crypto.randomUUID());
+  const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
+  const syncedEpisodeFingerprintsRef = useRef<{ [id: string]: string }>({});
+  const syncedForeshadowingIdsRef = useRef<{ [id: string]: true }>({});
+  const syncedArchiveIdsRef = useRef<{ [id: string]: true }>({});
+  const syncedNodeIdsRef = useRef<{ [id: string]: true }>({});
+  const syncedHistoryIdsRef = useRef<{ [id: string]: true }>({});
+  const selectedProjectRef = useRef<Project | null>(selectedProject);
+  selectedProjectRef.current = selectedProject;
+  const userIdRef = useRef<string | null>(userId);
+  userIdRef.current = userId;
+  const editorSaveStatusRef = useRef<'saved' | 'saving' | 'error'>(editorSaveStatus);
+  editorSaveStatusRef.current = editorSaveStatus;
   const episodesRef = useRef<Episode[]>(episodes);
   episodesRef.current = episodes;
   const archiveItemsRef = useRef<ArchiveItem[]>(archiveItems);
   archiveItemsRef.current = archiveItems;
   const archiveSyncPromiseRef = useRef<Promise<void> | null>(null);
 
+  const notifyOtherTabsSaved = useCallback((projectId: string) => {
+    try {
+      broadcastChannelRef.current?.postMessage({
+        type: 'REMOTE_TAB_SAVED',
+        projectId,
+        tabId: tabIdRef.current,
+        timestamp: Date.now(),
+      });
+    } catch {
+      // BroadcastChannel 미지원 또는 닫힌 상태 무시
+    }
+  }, []);
+
+  // 동일 프로젝트 다중 탭 변경 감지 (BroadcastChannel)
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('novelflow_workspace_sync');
+    broadcastChannelRef.current = channel;
+
+    channel.onmessage = (event: MessageEvent) => {
+      const msg = event.data as { type?: string; projectId?: string; tabId?: string } | null;
+      if (
+        msg?.type === 'REMOTE_TAB_SAVED' &&
+        msg.tabId &&
+        msg.tabId !== tabIdRef.current &&
+        msg.projectId &&
+        selectedProjectRef.current?.id === msg.projectId
+      ) {
+        setRemoteTabUpdatedNotice(true);
+      }
+    };
+
+    return () => {
+      if (broadcastChannelRef.current === channel) {
+        broadcastChannelRef.current = null;
+      }
+      channel.close();
+    };
+  }, []);
+
+  // 프로젝트 변경·해제 시 타 탭 갱신 배너 초기화
+  useEffect(() => {
+    setRemoteTabUpdatedNotice(false);
+  }, [selectedProject?.id]);
+
   const runArchiveDbSync = useCallback((projectId: string, items: ArchiveItem[]): Promise<void> => {
     const task = (async () => {
+      let didWrite = false;
+      const currentIdSet = new Set<string>();
+
       if (items.length > 0) {
-        const upsertData = items.map(a => ({
-          id: ensureUUID(a.id),
-          project_id: projectId,
-          name: a.name,
-          category: a.category,
-          summary: a.summary || '',
-          description: a.description || '',
-          tags: Array.isArray(a.tags) ? a.tags : [],
-          attributes: Array.isArray(a.attributes) ? a.attributes : [],
-          character_meta:
-            a.characterMeta && typeof a.characterMeta === 'object' ? a.characterMeta : {},
-          created_at: a.createdAt || new Date().toISOString(),
-          updated_at: a.updatedAt || new Date().toISOString(),
-        }));
+        const upsertData = items.map(a => {
+          const id = ensureUUID(a.id);
+          currentIdSet.add(id);
+          return {
+            id,
+            project_id: projectId,
+            name: a.name,
+            category: a.category,
+            summary: a.summary || '',
+            description: a.description || '',
+            tags: Array.isArray(a.tags) ? a.tags : [],
+            attributes: Array.isArray(a.attributes) ? a.attributes : [],
+            character_meta:
+              a.characterMeta && typeof a.characterMeta === 'object' ? a.characterMeta : {},
+            created_at: a.createdAt || new Date().toISOString(),
+            updated_at: a.updatedAt || new Date().toISOString(),
+          };
+        });
 
         const { error: upsertErr } = await supabase.from('archives').upsert(upsertData);
         if (upsertErr) throw upsertErr;
-
-        const validIds = upsertData.map(u => u.id);
-        const { data: dbRows } = await supabase
-          .from('archives')
-          .select('id')
-          .eq('project_id', projectId);
-
-        if (dbRows) {
-          const idsToDelete = dbRows
-            .filter(r => !validIds.includes(r.id))
-            .map(r => r.id);
-          if (idsToDelete.length > 0) {
-            const { error: delErr } = await supabase
-              .from('archives')
-              .delete()
-              .in('id', idsToDelete);
-            if (delErr) throw delErr;
-          }
-        }
-      } else {
-        const { error: delAllErr } = await supabase
-          .from('archives')
-          .delete()
-          .eq('project_id', projectId);
-        if (delAllErr) throw delAllErr;
+        if (selectedProjectRef.current?.id !== projectId) return;
+        upsertData.forEach(u => {
+          syncedArchiveIdsRef.current[u.id] = true;
+        });
+        didWrite = true;
       }
 
-      localStorage.setItem(`novelflow_archives_db_synced_${projectId}`, '1');
+      if (selectedProjectRef.current?.id !== projectId) return;
+
+      // 다중 탭 보호: 이 탭이 알고 있던 ID 중 명시적으로 제거된 항목만 정밀 삭제
+      const idsToDelete = Object.keys(syncedArchiveIdsRef.current).filter(id => !currentIdSet.has(id));
+      if (idsToDelete.length > 0) {
+        const { error: delErr } = await supabase
+          .from('archives')
+          .delete()
+          .eq('project_id', projectId)
+          .in('id', idsToDelete);
+        if (delErr) throw delErr;
+        if (selectedProjectRef.current?.id !== projectId) return;
+        idsToDelete.forEach(id => {
+          delete syncedArchiveIdsRef.current[id];
+        });
+        didWrite = true;
+      }
+
+      safeSetItem(`novelflow_archives_db_synced_${projectId}`, '1');
+      if (didWrite && selectedProjectRef.current?.id === projectId) {
+        notifyOtherTabsSaved(projectId);
+      }
     })();
 
     const tracked = task.finally(() => {
@@ -165,7 +285,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     });
     archiveSyncPromiseRef.current = tracked;
     return tracked;
-  }, []);
+  }, [notifyOtherTabsSaved]);
 
 
   // 프로젝트 목록 불러오기
@@ -173,7 +293,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     setLoadingProjects(true);
     setProjectsFetchError(null);
 
-    if (!user) {
+    if (!userId) {
       setProjects([]);
       setLoadingProjects(false);
       return;
@@ -199,7 +319,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     } finally {
       setLoadingProjects(false);
     }
-  }, [user]);
+  }, [userId]);
 
   useEffect(() => {
     fetchProjects();
@@ -244,7 +364,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     setTargetWordCount(localWordCount);
     setChronologyConfig(localChronology);
 
-    if (!user) return;
+    if (!userId) return;
 
     const syncProjectSettingsFromDb = async () => {
       try {
@@ -271,7 +391,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
         setTargetWordCount(resolvedWordCount);
         setChronologyConfig(resolvedChronology);
 
-        localStorage.setItem(
+        safeSetItem(
           settingsKey,
           JSON.stringify({
             ...existingSettingsObj,
@@ -300,7 +420,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedProject, user]);
+  }, [selectedProject, userId]);
 
   // 목표 글자 수·작중 연대표 변경 시 로컬스토리지 & Supabase projects 동기화
   useEffect(() => {
@@ -309,7 +429,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const settingsKey = `novelflow_project_settings_${selectedProject.id}`;
     try {
       const existing = JSON.parse(localStorage.getItem(settingsKey) || '{}');
-      localStorage.setItem(
+      safeSetItem(
         settingsKey,
         JSON.stringify({
           ...existing,
@@ -321,7 +441,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       console.error('Failed to save project settings locally:', e);
     }
 
-    if (!user) return;
+    if (!userId) return;
 
     const timer = setTimeout(async () => {
       try {
@@ -339,7 +459,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     }, 400);
 
     return () => clearTimeout(timer);
-  }, [targetWordCount, chronologyConfig, selectedProject, user]);
+  }, [targetWordCount, chronologyConfig, selectedProject, userId]);
 
   const handleChronologyConfigChange = useCallback(
     (nextConfig: ProjectChronologyConfig) => {
@@ -370,12 +490,300 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     }
   }, [selectedProject]);
 
+  // 에피소드 배열을 Supabase DB에 영속화하는 공용 헬퍼 (Dirty 회차만 정밀 Upsert + 빈 배열 오삭제·요청 시퀀스 가드 포함)
+  const persistEpisodesToDb = useCallback(
+    async (projectId: string, targetEpisodes: Episode[]): Promise<boolean> => {
+      if (!userIdRef.current) return false;
+      const reqSeq = ++episodesSaveSeqRef.current;
+
+      try {
+        if (targetEpisodes.length > 0) {
+          const currentIdSet = new Set<string>();
+          const dirtyEntries: Array<{
+            row: {
+              id: string;
+              project_id: string;
+              title: string;
+              content: string;
+              char_count: number;
+              is_folder: boolean;
+              parent_id: string | null;
+              order_index: number;
+              updated_at: string;
+              story_year: number | null;
+              story_time_label: string | null;
+              ai_analyzed_hash: string | null;
+            };
+            fingerprint: string;
+          }> = [];
+
+          targetEpisodes.forEach((ep, idx) => {
+            currentIdSet.add(ep.id);
+            const fp = buildEpisodeFingerprint(ep, idx);
+            if (syncedEpisodeFingerprintsRef.current[ep.id] !== fp) {
+              dirtyEntries.push({
+                fingerprint: fp,
+                row: {
+                  id: ep.id,
+                  project_id: projectId,
+                  title: ep.title,
+                  content: ep.content,
+                  char_count: ep.charCount || 0,
+                  is_folder: ep.isFolder || false,
+                  parent_id: ep.parentId || null,
+                  order_index: ep.orderIndex !== undefined ? ep.orderIndex : idx,
+                  updated_at: ep.updatedAt || new Date().toISOString(),
+                  story_year: ep.storyYear ?? null,
+                  story_time_label: ep.storyTimeLabel || null,
+                  ai_analyzed_hash: ep.aiAnalyzedHash || null,
+                },
+              });
+            }
+          });
+
+          if (dirtyEntries.length > 0) {
+            const { error } = await supabase
+              .from('episodes')
+              .upsert(dirtyEntries.map(entry => entry.row));
+            if (error) throw error;
+
+            if (
+              selectedProjectRef.current?.id === projectId &&
+              episodesSaveSeqRef.current === reqSeq
+            ) {
+              dirtyEntries.forEach(entry => {
+                syncedEpisodeFingerprintsRef.current[entry.row.id] = entry.fingerprint;
+              });
+              notifyOtherTabsSaved(projectId);
+            }
+          }
+
+          // 휴지통 이동 등으로 로컬 활성 목록에서 빠진 ID는 추적 맵에서 정리 (동일 프로젝트·최신 요청 시에만)
+          if (
+            selectedProjectRef.current?.id === projectId &&
+            episodesSaveSeqRef.current === reqSeq
+          ) {
+            Object.keys(syncedEpisodeFingerprintsRef.current).forEach(knownId => {
+              if (!currentIdSet.has(knownId)) {
+                delete syncedEpisodeFingerprintsRef.current[knownId];
+              }
+            });
+          }
+        } else {
+          // 초기 로드 실패 폴백 상태에서 빈 배열로 DB를 오삭제하는 사고 원천 차단
+          if (loadedEpisodesProjectIdRef.current !== projectId) return false;
+          // 다중 탭 보호: 이 탭이 알고 있던 활성 회차 ID만 정리하여 타 탭 신규 회차 오삭제 방지
+          const knownIds = Object.keys(syncedEpisodeFingerprintsRef.current);
+          if (knownIds.length > 0) {
+            const { error } = await supabase
+              .from('episodes')
+              .delete()
+              .eq('project_id', projectId)
+              .in('id', knownIds)
+              .is('deleted_at', null);
+            if (error) throw error;
+            if (
+              selectedProjectRef.current?.id === projectId &&
+              episodesSaveSeqRef.current === reqSeq
+            ) {
+              syncedEpisodeFingerprintsRef.current = {};
+              notifyOtherTabsSaved(projectId);
+            }
+          }
+        }
+        return true;
+      } catch (err) {
+        console.error('Supabase sync save error:', err);
+        if (
+          selectedProjectRef.current?.id === projectId &&
+          episodesSaveSeqRef.current === reqSeq
+        ) {
+          setEditorSaveStatus('error');
+          setEditorSaveError(classifySupabaseSaveError(err));
+        }
+        return false;
+      }
+    },
+    [notifyOtherTabsSaved]
+  );
+
+  // 대기 중인 에피소드 디바운스 저장을 즉시 서버로 플러시 (동시 편집 재플러시 및 오프라인 폴백 보호 포함)
+  const flushPendingEpisodes = useCallback(
+    async (options?: { reloadAfterOfflineFlush?: boolean }): Promise<boolean> => {
+      const reloadAfterOfflineFlush = options?.reloadAfterOfflineFlush ?? false;
+
+      if (episodesDebounceTimerRef.current) {
+        clearTimeout(episodesDebounceTimerRef.current);
+        episodesDebounceTimerRef.current = null;
+      }
+
+      const projectId = selectedProjectRef.current?.id;
+      if (!projectId || !pendingEpisodesSaveRef.current) {
+        return true;
+      }
+      if (!userIdRef.current) {
+        return false;
+      }
+
+      const canFlushLoaded = loadedEpisodesProjectIdRef.current === projectId;
+      const canFlushOfflineDirty =
+        loadFailedEpisodesProjectIdRef.current === projectId &&
+        offlineDirtyEpisodesRef.current &&
+        episodesRef.current.length > 0;
+
+      if (!canFlushLoaded && !canFlushOfflineDirty) {
+        return false;
+      }
+
+      const wasOfflineFallback = !canFlushLoaded && canFlushOfflineDirty;
+      setEditorSaveStatus('saving');
+      setEditorSaveError(null);
+
+      // 플러시 진행 중 새 입력이 들어온 경우 최신 스냅샷까지 이어서 저장 (최대 3회)
+      let ok = false;
+      let flushedSnapshot: Episode[] = episodesRef.current;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        flushedSnapshot = episodesRef.current;
+        if (wasOfflineFallback && flushedSnapshot.length === 0) {
+          return false;
+        }
+        ok = await persistEpisodesToDb(projectId, flushedSnapshot);
+        if (!ok || selectedProjectRef.current?.id !== projectId) {
+          return false;
+        }
+        if (episodesRef.current === flushedSnapshot) {
+          break;
+        }
+      }
+
+      if (selectedProjectRef.current?.id !== projectId) {
+        return ok;
+      }
+
+      // 3회 시도 후에도 추가 편집이 남아 있으면 완료로 오표시하지 않고 대기 유지
+      if (episodesRef.current !== flushedSnapshot) {
+        return false;
+      }
+
+      pendingEpisodesSaveRef.current = false;
+
+      if (wasOfflineFallback) {
+        // 오프라인 폴백 업서트 직후에는 서버 전체 목록을 아직 불러오지 않았으므로
+        // loadedEpisodesProjectIdRef를 직접 승격하지 않고(빈 배열 DELETE 차단),
+        // 프로젝트 유지 중이면 권위 있는 서버 목록을 재로드하여 정상 잠금 해제
+        offlineDirtyEpisodesRef.current = false;
+        if (reloadAfterOfflineFlush) {
+          setEpisodesReloadTick(t => t + 1);
+        } else {
+          setEditorSaveStatus('saved');
+          setEditorSaveError(null);
+        }
+      } else {
+        setEditorSaveStatus('saved');
+        setEditorSaveError(null);
+      }
+
+      return true;
+    },
+    [persistEpisodesToDb]
+  );
+
+  // 툴바 재시도 버튼 및 'online' 복구 이벤트 공용 핸들러
+  const handleRetryEpisodeSave = useCallback(async () => {
+    const projectId = selectedProjectRef.current?.id;
+    if (!projectId || !userIdRef.current) return;
+
+    if (loadFailedEpisodesProjectIdRef.current === projectId) {
+      if (offlineDirtyEpisodesRef.current && episodesRef.current.length > 0) {
+        pendingEpisodesSaveRef.current = true;
+        await flushPendingEpisodes({ reloadAfterOfflineFlush: true });
+      } else {
+        setEditorSaveStatus('saving');
+        setEditorSaveError(null);
+        setEpisodesReloadTick(t => t + 1);
+      }
+      return;
+    }
+
+    pendingEpisodesSaveRef.current = true;
+    await flushPendingEpisodes();
+  }, [flushPendingEpisodes]);
+
+  // 목록 이동·로그아웃 직전 미저장 원고 플러시 및 실패 시 사용자 확인 가드
+  const handleFlushBeforeLeave = useCallback(
+    async (actionLabel: string): Promise<boolean> => {
+      if (!pendingEpisodesSaveRef.current && editorSaveStatusRef.current === 'saved') {
+        return true;
+      }
+      const ok = await flushPendingEpisodes({ reloadAfterOfflineFlush: false });
+      if (ok) return true;
+      return showConfirm(
+        `아직 서버에 저장되지 않은 원고가 있습니다. 그래도 ${actionLabel}하시겠습니까?`
+      );
+    },
+    [flushPendingEpisodes, showConfirm]
+  );
+
+  // 미저장 상태 이탈 경고(beforeunload), 탭 백그라운드 플러시(visibilitychange), 온라인 복구(online)
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (
+        pendingEpisodesSaveRef.current ||
+        editorSaveStatusRef.current === 'saving' ||
+        editorSaveStatusRef.current === 'error'
+      ) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && pendingEpisodesSaveRef.current) {
+        void flushPendingEpisodes();
+      }
+    };
+
+    const handleOnline = () => {
+      const projectId = selectedProjectRef.current?.id;
+      if (!projectId || !userIdRef.current) return;
+
+      if (
+        loadFailedEpisodesProjectIdRef.current === projectId ||
+        editorSaveStatusRef.current === 'error'
+      ) {
+        void handleRetryEpisodeSave();
+      }
+      if (loadFailedForeshadowingsProjectIdRef.current === projectId) {
+        setForeshadowingsReloadTick(t => t + 1);
+      }
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [flushPendingEpisodes, handleRetryEpisodeSave]);
+
   // 프로젝트 선택 시 해당 에피소드(회차) 자동 로드
   useEffect(() => {
+    if (episodesDebounceTimerRef.current) {
+      clearTimeout(episodesDebounceTimerRef.current);
+      episodesDebounceTimerRef.current = null;
+    }
+
     if (!selectedProject) {
       loadedEpisodesProjectIdRef.current = null;
       hydratedEpisodesRef.current = null;
+      loadFailedEpisodesProjectIdRef.current = null;
+      offlineDirtyEpisodesRef.current = false;
+      pendingEpisodesSaveRef.current = false;
+      syncedEpisodeFingerprintsRef.current = {};
       setEditorSaveStatus('saved');
+      setEditorSaveError(null);
       setEpisodes([]);
       setLayoutTree(prev => {
         const firstPanelId = findFirstPanelId(prev);
@@ -386,12 +794,17 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
     let isCancelled = false;
     const projectId = selectedProject.id;
+    episodesSaveSeqRef.current += 1;
     loadedEpisodesProjectIdRef.current = null;
     hydratedEpisodesRef.current = null;
+    loadFailedEpisodesProjectIdRef.current = null;
+    offlineDirtyEpisodesRef.current = false;
+    pendingEpisodesSaveRef.current = false;
+    syncedEpisodeFingerprintsRef.current = {};
 
     const loadEpisodes = async () => {
       const epKey = `novelflow_episodes_${projectId}`;
-      if (!user) return;
+      if (!userId) return;
 
       // Supabase DB 연동
       try {
@@ -438,13 +851,27 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           });
           hydratedEpisodesRef.current = dbEpisodes;
           loadedEpisodesProjectIdRef.current = projectId;
+          loadFailedEpisodesProjectIdRef.current = null;
+          const nextFingerprints: { [id: string]: string } = {};
+          dbEpisodes.forEach((ep, idx) => {
+            nextFingerprints[ep.id] = buildEpisodeFingerprint(ep, idx);
+          });
+          syncedEpisodeFingerprintsRef.current = nextFingerprints;
+          setEditorSaveStatus('saved');
+          setEditorSaveError(null);
           setEpisodes(dbEpisodes);
           const firstDbEp = dbEpisodes.find(e => !e.isFolder) ?? dbEpisodes[0];
           setLayoutTree(prev => {
             const firstPanelId = findFirstPanelId(prev);
-            return updatePanelState(prev, firstPanelId, { selectedEpisodeId: firstDbEp.id });
+            const currentSelectedId = findPanel(prev, firstPanelId)?.selectedEpisodeId;
+            const stillExists =
+              currentSelectedId &&
+              dbEpisodes.some(ep => ep.id === currentSelectedId && !ep.isFolder);
+            return updatePanelState(prev, firstPanelId, {
+              selectedEpisodeId: stillExists ? currentSelectedId : firstDbEp.id,
+            });
           });
-          localStorage.setItem(epKey, JSON.stringify(dbEpisodes));
+          safeSetItem(epKey, JSON.stringify(dbEpisodes));
         } else {
           // DB가 비어있는 경우 로컬스토리지 복구 시도
           const saved = localStorage.getItem(epKey);
@@ -467,6 +894,14 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             }
             hydratedEpisodesRef.current = parsed;
             loadedEpisodesProjectIdRef.current = projectId;
+            loadFailedEpisodesProjectIdRef.current = null;
+            const nextFingerprints: { [id: string]: string } = {};
+            parsed.forEach((ep, idx) => {
+              nextFingerprints[ep.id] = buildEpisodeFingerprint(ep, idx);
+            });
+            syncedEpisodeFingerprintsRef.current = nextFingerprints;
+            setEditorSaveStatus('saved');
+            setEditorSaveError(null);
             setEpisodes(parsed);
             if (parsed.length > 0) {
               const firstEp = parsed.find(e => !e.isFolder) ?? parsed[0];
@@ -502,21 +937,33 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             if (upsertError) throw upsertError;
             hydratedEpisodesRef.current = initialEpisodes;
             loadedEpisodesProjectIdRef.current = projectId;
+            loadFailedEpisodesProjectIdRef.current = null;
+            const nextFingerprints: { [id: string]: string } = {};
+            initialEpisodes.forEach((ep, idx) => {
+              nextFingerprints[ep.id] = buildEpisodeFingerprint(ep, idx);
+            });
+            syncedEpisodeFingerprintsRef.current = nextFingerprints;
+            setEditorSaveStatus('saved');
+            setEditorSaveError(null);
             setEpisodes(initialEpisodes);
             setLayoutTree(prev => {
               const firstPanelId = findFirstPanelId(prev);
               return updatePanelState(prev, firstPanelId, { selectedEpisodeId: initialEpisodes[0].id });
             });
-            localStorage.setItem(epKey, JSON.stringify(initialEpisodes));
+            safeSetItem(epKey, JSON.stringify(initialEpisodes));
           }
         }
       } catch (err) {
         if (isCancelled) return;
         console.error('Supabase fetch error, fallback to local storage:', err);
+        loadFailedEpisodesProjectIdRef.current = projectId;
+        setEditorSaveStatus('error');
+        setEditorSaveError(classifySupabaseSaveError(err));
         const saved = localStorage.getItem(epKey);
         if (saved) {
           try {
             const parsed = JSON.parse(saved) as Episode[];
+            hydratedEpisodesRef.current = parsed;
             setEpisodes(parsed);
             if (parsed.length > 0) {
               const firstEp = parsed.find(e => !e.isFolder) ?? parsed[0];
@@ -536,86 +983,76 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedProject, user]);
+  }, [selectedProject, userId, episodesReloadTick, remoteRefreshTick]);
 
   // 에피소드 변경 시 자동 저장 및 로컬 스토리지 동기화
   useEffect(() => {
-    if (!selectedProject || loadedEpisodesProjectIdRef.current !== selectedProject.id) return;
+    if (!selectedProject) return;
     if (hydratedEpisodesRef.current === episodes) return;
 
-    let isCancelled = false;
     const projectId = selectedProject.id;
-    setEditorSaveStatus('saving');
-    
-    const timer = setTimeout(async () => {
-      if (isCancelled || loadedEpisodesProjectIdRef.current !== projectId) return;
-      const epKey = `novelflow_episodes_${projectId}`;
-      localStorage.setItem(epKey, JSON.stringify(episodes));
-      
-      if (user) {
-        try {
-          const baseUpsertData = episodes.map((ep, idx) => ({
-            id: ep.id,
-            project_id: projectId,
-            title: ep.title,
-            content: ep.content,
-            char_count: ep.charCount || 0,
-            is_folder: ep.isFolder || false,
-            parent_id: ep.parentId || null,
-            order_index: ep.orderIndex !== undefined ? ep.orderIndex : idx,
-            updated_at: ep.updatedAt || new Date().toISOString()
-          }));
+    const epKey = `novelflow_episodes_${projectId}`;
 
-          if (baseUpsertData.length > 0) {
-            const extendedUpsertData = episodes.map((ep, idx) => ({
-              ...baseUpsertData[idx],
-              story_year: ep.storyYear ?? null,
-              story_time_label: ep.storyTimeLabel || null,
-              ai_analyzed_hash: ep.aiAnalyzedHash || null,
-            }));
-
-            const { error } = await supabase
-              .from('episodes')
-              .upsert(extendedUpsertData);
-            if (error) throw error;
-          } else {
-            const { error } = await supabase
-              .from('episodes')
-              .delete()
-              .eq('project_id', projectId)
-              .is('deleted_at', null);
-            if (error) throw error;
-          }
-        } catch (err) {
-          console.error('Supabase sync save error:', err);
-        }
+    // 초기 DB 로드 실패 폴백 상태에서 사용자가 로컬 원고를 편집한 경우: 로컬 임시 보관 + 재동기화 대기
+    if (loadedEpisodesProjectIdRef.current !== projectId) {
+      if (loadFailedEpisodesProjectIdRef.current === projectId && episodes.length > 0) {
+        offlineDirtyEpisodesRef.current = true;
+        pendingEpisodesSaveRef.current = true;
+        safeSetItem(epKey, JSON.stringify(episodes));
+        setEditorSaveStatus('error');
+        setEditorSaveError('오프라인/초기 로드 실패 상태에서 편집 중입니다. 로컬에 임시 보관되었으며 연결 복구 시 자동 동기화됩니다.');
       }
-      if (!isCancelled) {
+      return;
+    }
+
+    let isCancelled = false;
+    // 1. 로컬스토리지 즉시 선반영 (1초 디바운스 내 탭 닫기/새로고침 시 로컬 손실 최소화)
+    safeSetItem(epKey, JSON.stringify(episodes));
+    pendingEpisodesSaveRef.current = true;
+    setEditorSaveStatus('saving');
+    setEditorSaveError(null);
+
+    const timer = setTimeout(async () => {
+      episodesDebounceTimerRef.current = null;
+      if (isCancelled || loadedEpisodesProjectIdRef.current !== projectId) return;
+
+      const ok = await persistEpisodesToDb(projectId, episodes);
+      if (!isCancelled && ok && episodesRef.current === episodes) {
+        pendingEpisodesSaveRef.current = false;
         setEditorSaveStatus('saved');
+        setEditorSaveError(null);
       }
     }, 1000);
-    
+    episodesDebounceTimerRef.current = timer;
+
     return () => {
       isCancelled = true;
       clearTimeout(timer);
+      if (episodesDebounceTimerRef.current === timer) {
+        episodesDebounceTimerRef.current = null;
+      }
     };
-  }, [episodes, selectedProject, user]);
+  }, [episodes, selectedProject, userId, persistEpisodesToDb]);
 
   // 인물 관계도 노드 데이터 로드
   useEffect(() => {
     if (!selectedProject) {
       loadedNodesProjectIdRef.current = null;
+      hydratedNodesRef.current = null;
+      syncedNodeIdsRef.current = {};
       setRelationNodes([]);
       return;
     }
 
     let isCancelled = false;
     loadedNodesProjectIdRef.current = null;
+    hydratedNodesRef.current = null;
+    syncedNodeIdsRef.current = {};
 
     const loadNodes = async () => {
       const nodesKey = `novelflow_nodes_${selectedProject.id}`;
       const nodesSyncedKey = `novelflow_nodes_db_synced_${selectedProject.id}`;
-      if (!user) return;
+      if (!userId) return;
 
       // Supabase DB 연동
       try {
@@ -653,14 +1090,22 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               archiveItemId: d.archive_item_id || localBackup?.archiveItemId || undefined,
             };
           });
+          const nextNodeIds: { [id: string]: true } = {};
+          dbNodes.forEach(n => {
+            nextNodeIds[n.id] = true;
+          });
+          syncedNodeIdsRef.current = nextNodeIds;
+          hydratedNodesRef.current = dbNodes;
           setRelationNodes(dbNodes);
-          localStorage.setItem(nodesKey, JSON.stringify(dbNodes));
-          localStorage.setItem(nodesSyncedKey, '1');
+          safeSetItem(nodesKey, JSON.stringify(dbNodes));
+          safeSetItem(nodesSyncedKey, '1');
         } else {
           const alreadySynced = localStorage.getItem(nodesSyncedKey) === '1';
           if (alreadySynced) {
-            setRelationNodes([]);
-            localStorage.setItem(nodesKey, '[]');
+            const emptyNodes: Node[] = [];
+            hydratedNodesRef.current = emptyNodes;
+            setRelationNodes(emptyNodes);
+            safeSetItem(nodesKey, '[]');
           } else {
             // 최초 1회: 로컬스토리지 복구(비UUID ID 정규화 포함), 없으면 빈 배열
             const saved = localStorage.getItem(nodesKey);
@@ -694,7 +1139,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                       from: l.from && nodeIdRemap[l.from] ? nodeIdRemap[l.from] : l.from,
                       to: l.to && nodeIdRemap[l.to] ? nodeIdRemap[l.to] : l.to,
                     }));
-                    localStorage.setItem(linksKey, JSON.stringify(remappedLinks));
+                    safeSetItem(linksKey, JSON.stringify(remappedLinks));
                   }
                 }
               } catch (e) {
@@ -702,8 +1147,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               }
             }
 
+            hydratedNodesRef.current = normalizedNodes;
             setRelationNodes(normalizedNodes);
-            localStorage.setItem(nodesKey, JSON.stringify(normalizedNodes));
+            safeSetItem(nodesKey, JSON.stringify(normalizedNodes));
 
             if (normalizedNodes.length > 0) {
               if (archiveSyncPromiseRef.current) {
@@ -724,9 +1170,16 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                     ? n.archiveItemId
                     : null,
               }));
-              await supabase.from('nodes').upsert(upsertData);
+              const { error: initNodeErr } = await supabase.from('nodes').upsert(upsertData);
+              if (!initNodeErr) {
+                const nextNodeIds: { [id: string]: true } = {};
+                upsertData.forEach(n => {
+                  nextNodeIds[n.id] = true;
+                });
+                syncedNodeIdsRef.current = nextNodeIds;
+              }
             }
-            localStorage.setItem(nodesSyncedKey, '1');
+            safeSetItem(nodesSyncedKey, '1');
           }
         }
       } catch (err) {
@@ -754,74 +1207,99 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedProject, user]);
+  }, [selectedProject, userId, remoteRefreshTick]);
 
-  // 인물 관계도 노드 데이터 변경 시 자동 저장 (로컬 즉시 + Supabase 디바운스 Upsert & 차집합/전량 Delete)
+  // 인물 관계도 노드 데이터 변경 시 자동 저장 (로컬 즉시 + Supabase 디바운스 Upsert & 명시적 삭제 ID 정밀 Delete)
   useEffect(() => {
     if (!selectedProject || loadedNodesProjectIdRef.current !== selectedProject.id) return;
+    if (hydratedNodesRef.current === relationNodes) return;
 
-    const nodesKey = `novelflow_nodes_${selectedProject.id}`;
-    localStorage.setItem(nodesKey, JSON.stringify(relationNodes));
+    let isCancelled = false;
+    const projectId = selectedProject.id;
+    const nodesKey = `novelflow_nodes_${projectId}`;
+    safeSetItem(nodesKey, JSON.stringify(relationNodes));
 
-    if (!user) return;
+    if (!userId) return;
 
     const timer = setTimeout(async () => {
+      if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedNodesProjectIdRef.current !== projectId) return;
       try {
         if (archiveSyncPromiseRef.current) {
           await archiveSyncPromiseRef.current.catch(() => {});
         }
+        if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedNodesProjectIdRef.current !== projectId) return;
+
+        let didWrite = false;
+        const currentIdSet = new Set<string>();
 
         if (relationNodes.length > 0) {
           const validArchiveIds = new Set(
             archiveItemsRef.current.filter(a => isValidUUID(a.id)).map(a => a.id)
           );
-          const upsertData = relationNodes.map(n => ({
-            id: ensureUUID(n.id),
-            project_id: selectedProject.id,
-            name: n.name,
-            x: Math.round(n.x),
-            y: Math.round(n.y),
-            color: n.color,
-            archive_item_id:
-              n.archiveItemId && validArchiveIds.has(n.archiveItemId)
-                ? n.archiveItemId
-                : null,
-          }));
+          const upsertData = relationNodes.map(n => {
+            const id = ensureUUID(n.id);
+            currentIdSet.add(id);
+            return {
+              id,
+              project_id: projectId,
+              name: n.name,
+              x: Math.round(n.x),
+              y: Math.round(n.y),
+              color: n.color,
+              archive_item_id:
+                n.archiveItemId && validArchiveIds.has(n.archiveItemId)
+                  ? n.archiveItemId
+                  : null,
+            };
+          });
 
           const { error } = await supabase.from('nodes').upsert(upsertData);
           if (error) throw error;
-
-          const validIds = upsertData.map(u => u.id);
-          const { data: dbNodes } = await supabase
-            .from('nodes')
-            .select('id')
-            .eq('project_id', selectedProject.id);
-
-          if (dbNodes) {
-            const idsToDelete = dbNodes
-              .filter(r => !validIds.includes(r.id))
-              .map(r => r.id);
-            if (idsToDelete.length > 0) {
-              await supabase.from('nodes').delete().in('id', idsToDelete);
-            }
-          }
-        } else {
-          await supabase.from('nodes').delete().eq('project_id', selectedProject.id);
+          if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedNodesProjectIdRef.current !== projectId) return;
+          upsertData.forEach(u => {
+            syncedNodeIdsRef.current[u.id] = true;
+          });
+          didWrite = true;
         }
-        localStorage.setItem(`novelflow_nodes_db_synced_${selectedProject.id}`, '1');
+
+        // 다중 탭 보호: 이 탭이 알고 있던 노드 중 명시적으로 삭제된 ID만 정밀 삭제
+        const idsToDelete = Object.keys(syncedNodeIdsRef.current).filter(id => !currentIdSet.has(id));
+        if (idsToDelete.length > 0) {
+          const { error: delErr } = await supabase
+            .from('nodes')
+            .delete()
+            .eq('project_id', projectId)
+            .in('id', idsToDelete);
+          if (delErr) throw delErr;
+          if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedNodesProjectIdRef.current !== projectId) return;
+          idsToDelete.forEach(id => {
+            delete syncedNodeIdsRef.current[id];
+          });
+          didWrite = true;
+        }
+
+        safeSetItem(`novelflow_nodes_db_synced_${projectId}`, '1');
+        if (didWrite) {
+          notifyOtherTabsSaved(projectId);
+        }
       } catch (err) {
         console.error('Failed to sync nodes to Supabase:', err);
       }
     }, 600);
 
-    return () => clearTimeout(timer);
-  }, [relationNodes, selectedProject, user]);
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
+  }, [relationNodes, selectedProject, userId, notifyOtherTabsSaved]);
 
   // 복선 타임라인 데이터 로드
   useEffect(() => {
     if (!selectedProject) {
       loadedForeshadowingsProjectIdRef.current = null;
       hydratedForeshadowingsRef.current = null;
+      loadFailedForeshadowingsProjectIdRef.current = null;
+      syncedForeshadowingIdsRef.current = {};
       setForeshadowings([]);
       return;
     }
@@ -830,10 +1308,12 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const projectId = selectedProject.id;
     loadedForeshadowingsProjectIdRef.current = null;
     hydratedForeshadowingsRef.current = null;
+    loadFailedForeshadowingsProjectIdRef.current = null;
+    syncedForeshadowingIdsRef.current = {};
 
     const loadForeshadowings = async () => {
       const fsKey = `novelflow_foreshadowings_${projectId}`;
-      if (!user) return;
+      if (!userId) return;
 
       // Supabase DB 연동
       try {
@@ -861,8 +1341,14 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           }));
           hydratedForeshadowingsRef.current = dbFs;
           loadedForeshadowingsProjectIdRef.current = projectId;
+          loadFailedForeshadowingsProjectIdRef.current = null;
+          const nextFsIds: { [id: string]: true } = {};
+          dbFs.forEach(f => {
+            nextFsIds[f.id] = true;
+          });
+          syncedForeshadowingIdsRef.current = nextFsIds;
           setForeshadowings(dbFs);
-          localStorage.setItem(fsKey, JSON.stringify(dbFs));
+          safeSetItem(fsKey, JSON.stringify(dbFs));
         } else {
           // DB가 비어있는 경우 로컬스토리지 복구 시도
           const saved = localStorage.getItem(fsKey);
@@ -898,18 +1384,27 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
             hydratedForeshadowingsRef.current = sanitized;
             loadedForeshadowingsProjectIdRef.current = projectId;
+            loadFailedForeshadowingsProjectIdRef.current = null;
+            const nextFsIds: { [id: string]: true } = {};
+            sanitized.forEach(f => {
+              nextFsIds[f.id] = true;
+            });
+            syncedForeshadowingIdsRef.current = nextFsIds;
             setForeshadowings(sanitized);
-            localStorage.setItem(fsKey, JSON.stringify(sanitized));
+            safeSetItem(fsKey, JSON.stringify(sanitized));
           } else {
             const emptyFs: Foreshadowing[] = [];
             hydratedForeshadowingsRef.current = emptyFs;
             loadedForeshadowingsProjectIdRef.current = projectId;
+            loadFailedForeshadowingsProjectIdRef.current = null;
+            syncedForeshadowingIdsRef.current = {};
             setForeshadowings(emptyFs);
           }
         }
       } catch (err) {
         if (isCancelled) return;
         console.error('Failed to load foreshadowings from Supabase, fallback:', err);
+        loadFailedForeshadowingsProjectIdRef.current = projectId;
         const saved = localStorage.getItem(fsKey);
         if (saved) {
           try {
@@ -925,9 +1420,9 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedProject, user]);
+  }, [selectedProject, userId, foreshadowingsReloadTick, remoteRefreshTick]);
 
-  // 복선 타임라인 데이터 변경 시 동기화 (로컬스토리지 즉시 동기화 및 Supabase 실시간 백엔드 연동)
+  // 복선 타임라인 데이터 변경 시 동기화 (로컬스토리지 즉시 동기화 및 Supabase 명시적 삭제 ID 정밀 연동)
   useEffect(() => {
     if (!selectedProject || loadedForeshadowingsProjectIdRef.current !== selectedProject.id) return;
     if (hydratedForeshadowingsRef.current === foreshadowings) return;
@@ -936,51 +1431,66 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     const projectId = selectedProject.id;
     const fsKey = `novelflow_foreshadowings_${projectId}`;
     // 1. 로컬스토리지 즉시 동기화 (Alt+Tab, 탭 전환, 화면 이탈 시 데이터 손실 완벽 방지)
-    localStorage.setItem(fsKey, JSON.stringify(foreshadowings));
+    safeSetItem(fsKey, JSON.stringify(foreshadowings));
 
     // 2. Supabase DB 백엔드 동기화
-    if (!user) return;
+    if (!userId) return;
 
     const timer = setTimeout(async () => {
       if (isCancelled || loadedForeshadowingsProjectIdRef.current !== projectId) return;
       try {
+        let didWrite = false;
+        const currentIdSet = new Set<string>();
+
         if (foreshadowings.length > 0) {
-          const upsertData = foreshadowings.map(f => ({
-            id: ensureUUID(f.id),
-            project_id: projectId,
-            title: f.title,
-            description: f.description || '',
-            created_chapter: f.createdChapter,
-            target_chapter: f.targetChapter,
-            created_episode_id: f.createdEpisodeId || null,
-            created_episode_title: f.createdEpisodeTitle || null,
-            is_resolved: f.isResolved,
-            created_at: f.createdAt || new Date().toISOString()
-          }));
+          const upsertData = foreshadowings.map(f => {
+            const id = ensureUUID(f.id);
+            currentIdSet.add(id);
+            return {
+              id,
+              project_id: projectId,
+              title: f.title,
+              description: f.description || '',
+              created_chapter: f.createdChapter,
+              target_chapter: f.targetChapter,
+              created_episode_id: f.createdEpisodeId || null,
+              created_episode_title: f.createdEpisodeTitle || null,
+              is_resolved: f.isResolved,
+              created_at: f.createdAt || new Date().toISOString()
+            };
+          });
 
           const { error: upsertError } = await supabase
             .from('foreshadowings')
             .upsert(upsertData);
           if (upsertError) throw upsertError;
-          if (isCancelled || loadedForeshadowingsProjectIdRef.current !== projectId) return;
+          if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedForeshadowingsProjectIdRef.current !== projectId) return;
+          upsertData.forEach(u => {
+            syncedForeshadowingIdsRef.current[u.id] = true;
+          });
+          didWrite = true;
+        }
 
-          // 삭제된 항목 DB 정리
-          const validIds = upsertData.map(u => u.id);
-          const { data: dbItems } = await supabase
+        // 다중 탭 보호: 이 탭이 알고 있던 복선 중 명시적으로 삭제된 ID만 정밀 삭제 (타 탭 신규 복선 보존)
+        const idsToDelete = Object.keys(syncedForeshadowingIdsRef.current).filter(
+          id => !currentIdSet.has(id)
+        );
+        if (idsToDelete.length > 0) {
+          const { error: delError } = await supabase
             .from('foreshadowings')
-            .select('id')
-            .eq('project_id', projectId);
+            .delete()
+            .eq('project_id', projectId)
+            .in('id', idsToDelete);
+          if (delError) throw delError;
+          if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedForeshadowingsProjectIdRef.current !== projectId) return;
+          idsToDelete.forEach(id => {
+            delete syncedForeshadowingIdsRef.current[id];
+          });
+          didWrite = true;
+        }
 
-          if (isCancelled || loadedForeshadowingsProjectIdRef.current !== projectId) return;
-          if (dbItems) {
-            const idsToDelete = dbItems.filter(item => !validIds.includes(item.id)).map(item => item.id);
-            if (idsToDelete.length > 0) {
-              await supabase.from('foreshadowings').delete().in('id', idsToDelete);
-            }
-          }
-        } else {
-          // 전량 삭제 처리
-          await supabase.from('foreshadowings').delete().eq('project_id', projectId);
+        if (didWrite) {
+          notifyOtherTabsSaved(projectId);
         }
       } catch (err) {
         console.error('Failed to sync foreshadowings to Supabase:', err);
@@ -991,23 +1501,27 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       isCancelled = true;
       clearTimeout(timer);
     };
-  }, [foreshadowings, selectedProject, user]);
+  }, [foreshadowings, selectedProject, userId, notifyOtherTabsSaved]);
 
   // 아카이브 데이터 로드 (Supabase DB 연동 + LocalStorage 폴백 및 최초 1회 자동 이관)
   useEffect(() => {
     if (!selectedProject) {
       loadedArchivesProjectIdRef.current = null;
+      hydratedArchivesRef.current = null;
+      syncedArchiveIdsRef.current = {};
       setArchiveItems([]);
       return;
     }
 
     let isCancelled = false;
     loadedArchivesProjectIdRef.current = null;
+    hydratedArchivesRef.current = null;
+    syncedArchiveIdsRef.current = {};
 
     const loadArchives = async () => {
       const archiveKey = `novelflow_archives_${selectedProject.id}`;
       const archiveSyncedKey = `novelflow_archives_db_synced_${selectedProject.id}`;
-      if (!user) return;
+      if (!userId) return;
 
       // Supabase DB 연동
       try {
@@ -1054,10 +1568,16 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               updatedAt: d.updated_at,
             };
           });
+          const nextArchiveIds: { [id: string]: true } = {};
+          dbArchives.forEach(a => {
+            nextArchiveIds[a.id] = true;
+          });
+          syncedArchiveIdsRef.current = nextArchiveIds;
+          hydratedArchivesRef.current = dbArchives;
           archiveItemsRef.current = dbArchives;
           setArchiveItems(dbArchives);
-          localStorage.setItem(archiveKey, JSON.stringify(dbArchives));
-          localStorage.setItem(archiveSyncedKey, '1');
+          safeSetItem(archiveKey, JSON.stringify(dbArchives));
+          safeSetItem(archiveSyncedKey, '1');
         } else {
           const alreadySynced = localStorage.getItem(archiveSyncedKey) === '1';
           const saved = localStorage.getItem(archiveKey);
@@ -1096,7 +1616,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                         ? { ...l, characterId: archIdRemap[l.characterId] }
                         : l
                     );
-                    localStorage.setItem(historyKey, JSON.stringify(remappedHist));
+                    safeSetItem(historyKey, JSON.stringify(remappedHist));
                     setCharacterHistoryLogs(prev =>
                       prev.map(l =>
                         archIdRemap[l.characterId]
@@ -1121,7 +1641,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                         ? { ...n, archiveItemId: archIdRemap[n.archiveItemId] }
                         : n
                     );
-                    localStorage.setItem(nodesKey, JSON.stringify(remappedNodes));
+                    safeSetItem(nodesKey, JSON.stringify(remappedNodes));
                     setRelationNodes(prev =>
                       prev.map(n =>
                         n.archiveItemId && archIdRemap[n.archiveItemId]
@@ -1147,7 +1667,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                       const [a, b] = parts;
                       return [archIdRemap[a] || a, archIdRemap[b] || b].sort().join('__');
                     });
-                    localStorage.setItem(ignoredSimKey, JSON.stringify(remappedPairs));
+                    safeSetItem(ignoredSimKey, JSON.stringify(remappedPairs));
                   }
                 }
               } catch (e) {
@@ -1155,15 +1675,18 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               }
             }
 
+            hydratedArchivesRef.current = normalizedItems;
             archiveItemsRef.current = normalizedItems;
             setArchiveItems(normalizedItems);
-            localStorage.setItem(archiveKey, JSON.stringify(normalizedItems));
+            safeSetItem(archiveKey, JSON.stringify(normalizedItems));
             await runArchiveDbSync(selectedProject.id, normalizedItems);
           } else {
-            archiveItemsRef.current = [];
-            setArchiveItems([]);
-            localStorage.setItem(archiveKey, '[]');
-            localStorage.setItem(archiveSyncedKey, '1');
+            const emptyArchives: ArchiveItem[] = [];
+            hydratedArchivesRef.current = emptyArchives;
+            archiveItemsRef.current = emptyArchives;
+            setArchiveItems(emptyArchives);
+            safeSetItem(archiveKey, '[]');
+            safeSetItem(archiveSyncedKey, '1');
           }
         }
       } catch (err) {
@@ -1195,41 +1718,48 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedProject, user, runArchiveDbSync]);
+  }, [selectedProject, userId, runArchiveDbSync, remoteRefreshTick]);
 
-  // 아카이브 데이터 변경 시 자동 저장 (로컬 즉시 + Supabase 디바운스 Upsert & 차집합/전량 Delete)
+  // 아카이브 데이터 변경 시 자동 저장 (로컬 즉시 + Supabase 디바운스 Upsert & 명시적 삭제 ID 정밀 Delete)
   useEffect(() => {
     if (!selectedProject || loadedArchivesProjectIdRef.current !== selectedProject.id) return;
+    if (hydratedArchivesRef.current === archiveItems) return;
 
-    const archiveKey = `novelflow_archives_${selectedProject.id}`;
-    localStorage.setItem(archiveKey, JSON.stringify(archiveItems));
+    const projectId = selectedProject.id;
+    const archiveKey = `novelflow_archives_${projectId}`;
+    safeSetItem(archiveKey, JSON.stringify(archiveItems));
 
-    if (!user) return;
+    if (!userId) return;
 
     const timer = setTimeout(() => {
-      runArchiveDbSync(selectedProject.id, archiveItems).catch(err => {
+      if (selectedProjectRef.current?.id !== projectId || loadedArchivesProjectIdRef.current !== projectId) return;
+      runArchiveDbSync(projectId, archiveItems).catch(err => {
         console.error('Failed to sync archives to Supabase:', err);
       });
     }, 400);
 
     return () => clearTimeout(timer);
-  }, [archiveItems, selectedProject, user, runArchiveDbSync]);
+  }, [archiveItems, selectedProject, userId, runArchiveDbSync]);
 
   // 캐릭터 활동 연대기(히스토리) 데이터 로드 (Supabase DB + LocalStorage 폴백)
   useEffect(() => {
     if (!selectedProject) {
       loadedHistoryProjectIdRef.current = null;
+      hydratedHistoryRef.current = null;
+      syncedHistoryIdsRef.current = {};
       setCharacterHistoryLogs([]);
       return;
     }
 
     loadedHistoryProjectIdRef.current = null;
+    hydratedHistoryRef.current = null;
+    syncedHistoryIdsRef.current = {};
     const historyKey = `novelflow_char_history_${selectedProject.id}`;
 
     let isCancelled = false;
 
     const loadCharacterHistory = async () => {
-      if (!user) return;
+      if (!userId) return;
 
       try {
         const historySyncedKey = `novelflow_char_history_db_synced_${selectedProject.id}`;
@@ -1261,9 +1791,15 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
             createdAt: d.created_at,
             updatedAt: d.updated_at,
           }));
+          const nextHistIds: { [id: string]: true } = {};
+          dbLogs.forEach(l => {
+            nextHistIds[l.id] = true;
+          });
+          syncedHistoryIdsRef.current = nextHistIds;
+          hydratedHistoryRef.current = dbLogs;
           setCharacterHistoryLogs(dbLogs);
-          localStorage.setItem(historyKey, JSON.stringify(dbLogs));
-          localStorage.setItem(historySyncedKey, '1');
+          safeSetItem(historyKey, JSON.stringify(dbLogs));
+          safeSetItem(historySyncedKey, '1');
         } else {
           if (archiveSyncPromiseRef.current) {
             await archiveSyncPromiseRef.current.catch(() => {});
@@ -1275,16 +1811,21 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           if (!alreadySynced && saved) {
             const parsed = JSON.parse(saved);
             if (Array.isArray(parsed) && parsed.length > 0) {
+              // 최초 1회 로컬→DB 이관 대상이므로 hydratedHistoryRef를 설정하지 않아 저장 이펙트가 1회 이관 실행
               setCharacterHistoryLogs(parsed);
             } else {
-              setCharacterHistoryLogs([]);
-              localStorage.setItem(historyKey, '[]');
-              localStorage.setItem(historySyncedKey, '1');
+              const emptyLogs: CharacterHistoryLog[] = [];
+              hydratedHistoryRef.current = emptyLogs;
+              setCharacterHistoryLogs(emptyLogs);
+              safeSetItem(historyKey, '[]');
+              safeSetItem(historySyncedKey, '1');
             }
           } else {
-            setCharacterHistoryLogs([]);
-            localStorage.setItem(historyKey, '[]');
-            localStorage.setItem(historySyncedKey, '1');
+            const emptyLogs: CharacterHistoryLog[] = [];
+            hydratedHistoryRef.current = emptyLogs;
+            setCharacterHistoryLogs(emptyLogs);
+            safeSetItem(historyKey, '[]');
+            safeSetItem(historySyncedKey, '1');
           }
         }
       } catch {
@@ -1311,22 +1852,27 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedProject, user]);
+  }, [selectedProject, userId, remoteRefreshTick]);
 
   // 캐릭터 활동 연대기 변경 시 로컬스토리지 즉시 저장 + 부모 아카이브 보장 후 Supabase 디바운스 동기화
   useEffect(() => {
     if (!selectedProject || loadedHistoryProjectIdRef.current !== selectedProject.id) return;
+    if (hydratedHistoryRef.current === characterHistoryLogs) return;
 
-    const historyKey = `novelflow_char_history_${selectedProject.id}`;
-    localStorage.setItem(historyKey, JSON.stringify(characterHistoryLogs));
+    let isCancelled = false;
+    const projectId = selectedProject.id;
+    const historyKey = `novelflow_char_history_${projectId}`;
+    safeSetItem(historyKey, JSON.stringify(characterHistoryLogs));
 
-    if (!user) return;
+    if (!userId) return;
 
     const timer = setTimeout(async () => {
+      if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedHistoryProjectIdRef.current !== projectId) return;
       try {
         if (archiveSyncPromiseRef.current) {
           await archiveSyncPromiseRef.current.catch(() => {});
         }
+        if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedHistoryProjectIdRef.current !== projectId) return;
 
         const validArchiveIdSet = new Set(
           archiveItemsRef.current.filter(a => isValidUUID(a.id)).map(a => a.id)
@@ -1335,63 +1881,86 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
           log => isValidUUID(log.characterId) && validArchiveIdSet.has(log.characterId)
         );
 
+        let didWrite = false;
+        const currentIdSet = new Set<string>();
+
         if (syncableLogs.length > 0) {
           const validEpisodeIdSet = new Set(episodesRef.current.map(ep => ep.id));
-          const upsertData = syncableLogs.map(log => ({
-            id: ensureUUID(log.id),
-            project_id: selectedProject.id,
-            character_id: log.characterId,
-            episode_id: log.episodeId && validEpisodeIdSet.has(log.episodeId) ? log.episodeId : null,
-            chapter_order: log.chapterOrder,
-            episode_title_snapshot: log.episodeTitleSnapshot || null,
-            story_year: log.storyYear ?? null,
-            event_title: log.eventTitle,
-            description: log.description || '',
-            status_after: log.statusAfter || null,
-            title_after: log.titleAfter || null,
-            location_after: log.locationAfter || null,
-            quote_snippet: log.quoteSnippet || null,
-            source: log.source,
-            created_at: log.createdAt || new Date().toISOString(),
-            updated_at: log.updatedAt || new Date().toISOString(),
-          }));
+          const upsertData = syncableLogs.map(log => {
+            const id = ensureUUID(log.id);
+            currentIdSet.add(id);
+            return {
+              id,
+              project_id: projectId,
+              character_id: log.characterId,
+              episode_id: log.episodeId && validEpisodeIdSet.has(log.episodeId) ? log.episodeId : null,
+              chapter_order: log.chapterOrder,
+              episode_title_snapshot: log.episodeTitleSnapshot || null,
+              story_year: log.storyYear ?? null,
+              event_title: log.eventTitle,
+              description: log.description || '',
+              status_after: log.statusAfter || null,
+              title_after: log.titleAfter || null,
+              location_after: log.locationAfter || null,
+              quote_snippet: log.quoteSnippet || null,
+              source: log.source,
+              created_at: log.createdAt || new Date().toISOString(),
+              updated_at: log.updatedAt || new Date().toISOString(),
+            };
+          });
 
           const { error: upsertErr } = await supabase
             .from('character_history_logs')
             .upsert(upsertData);
           if (upsertErr) throw upsertErr;
-
-          const validIds = upsertData.map(u => u.id);
-          const { data: dbRows } = await supabase
-            .from('character_history_logs')
-            .select('id')
-            .eq('project_id', selectedProject.id);
-
-          if (dbRows) {
-            const idsToDelete = dbRows.filter(r => !validIds.includes(r.id)).map(r => r.id);
-            if (idsToDelete.length > 0) {
-              await supabase.from('character_history_logs').delete().in('id', idsToDelete);
-            }
-          }
-        } else {
-          await supabase.from('character_history_logs').delete().eq('project_id', selectedProject.id);
+          if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedHistoryProjectIdRef.current !== projectId) return;
+          upsertData.forEach(u => {
+            syncedHistoryIdsRef.current[u.id] = true;
+          });
+          didWrite = true;
         }
-        localStorage.setItem(`novelflow_char_history_db_synced_${selectedProject.id}`, '1');
+
+        // 다중 탭 보호: 이 탭이 알고 있던 연대기 로그 중 명시적으로 제거된 ID만 정밀 삭제
+        // (아카이브가 아직 비어있어 syncableLogs가 비었을 때 원격 로그를 오삭제하는 경합도 함께 차단)
+        const idsToDelete = Object.keys(syncedHistoryIdsRef.current).filter(
+          id => !currentIdSet.has(id) && (validArchiveIdSet.size > 0 || characterHistoryLogs.length === 0)
+        );
+        if (idsToDelete.length > 0) {
+          const { error: delErr } = await supabase
+            .from('character_history_logs')
+            .delete()
+            .eq('project_id', projectId)
+            .in('id', idsToDelete);
+          if (delErr) throw delErr;
+          if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedHistoryProjectIdRef.current !== projectId) return;
+          idsToDelete.forEach(id => {
+            delete syncedHistoryIdsRef.current[id];
+          });
+          didWrite = true;
+        }
+
+        safeSetItem(`novelflow_char_history_db_synced_${projectId}`, '1');
+        if (didWrite) {
+          notifyOtherTabsSaved(projectId);
+        }
       } catch {
         // 네트워크/동기화 일시 오류 시에도 로컬스토리지 보존으로 에러 전파 차단
       }
     }, 700);
 
-    return () => clearTimeout(timer);
-  }, [characterHistoryLogs, selectedProject, user]);
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
+  }, [characterHistoryLogs, selectedProject, userId, notifyOtherTabsSaved]);
 
 
   // 프로젝트 생성
   const handleCreateProject = async (name: string, description: string) => {
-    if (!user) return;
+    if (!userId) return;
 
     const { error } = await supabase.from('projects').insert({
-      user_id: user.id,
+      user_id: userId,
       name,
       description,
       target_word_count: 5000,
@@ -1489,6 +2058,17 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     }));
   };
 
+  const handleReloadFromRemoteTab = useCallback(async () => {
+    if (pendingEpisodesSaveRef.current || editorSaveStatusRef.current !== 'saved') {
+      const proceed = await showConfirm(
+        '현재 탭에 아직 서버에 반영되지 않은 변경사항이 있을 수 있습니다. 다른 탭의 최신 데이터를 불러오시겠습니까?'
+      );
+      if (!proceed) return;
+    }
+    setRemoteTabUpdatedNotice(false);
+    setRemoteRefreshTick(t => t + 1);
+  }, [showConfirm]);
+
   return (
     <div className={`w-full h-screen flex overflow-hidden ${isDark ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'}`}>
       <Sidebar
@@ -1496,13 +2076,55 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
         activeFeature={activeFeature}
         onFeatureSelect={handleFeatureSelect}
         selectedProject={selectedProject}
-        onBackToProjects={() => { setSelectedProject(null); handleFeatureSelect('projects'); }}
+        onBackToProjects={() => {
+          void (async () => {
+            const canLeave = await handleFlushBeforeLeave('프로젝트 목록으로 이동');
+            if (!canLeave) return;
+            setSelectedProject(null);
+            handleFeatureSelect('projects');
+          })();
+        }}
+        onBeforeSignOut={() => handleFlushBeforeLeave('로그아웃')}
         onOpenProjectSettings={() => setShowProjectSettingsModal(true)}
       />
       <main className="flex-1 flex flex-col overflow-hidden">
         <div className="flex-1 flex flex-col overflow-hidden">
           {selectedProject ? (
             <div className="flex-1 flex flex-col overflow-hidden">
+              {remoteTabUpdatedNotice && (
+                <div
+                  className={`px-4 py-2 border-b flex items-center justify-between gap-3 text-xs shrink-0 ${
+                    isDark
+                      ? 'bg-[#5E6AD2]/15 border-[#5E6AD2]/30 text-[#E0E7FF]'
+                      : 'bg-[#5E6AD2]/10 border-[#5E6AD2]/25 text-[#312E81]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertCircle className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0" />
+                    <span className="truncate">
+                      다른 탭에서 이 프로젝트가 수정되었습니다. 최신 내용을 반영하려면 다시 불러오세요.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => { void handleReloadFromRemoteTab(); }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#5E6AD2] hover:bg-[#7480E2] text-white font-semibold transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3 shrink-0" />
+                      <span>최신 내용 불러오기</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRemoteTabUpdatedNotice(false)}
+                      title="알림 닫기"
+                      className="p-1 rounded-lg opacity-70 hover:opacity-100 transition-opacity"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="flex-1 flex overflow-hidden">
                 <WorkspaceLayoutManager
                   layoutTree={layoutTree}
@@ -1517,6 +2139,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
                   episodes={episodes}
                   setEpisodes={setEpisodes}
                   editorSaveStatus={editorSaveStatus}
+                  editorSaveError={editorSaveError}
+                  onRetryEpisodeSave={() => { void handleRetryEpisodeSave(); }}
                   relationNodes={relationNodes}
                   setRelationNodes={setRelationNodes}
                   foreshadowings={foreshadowings}

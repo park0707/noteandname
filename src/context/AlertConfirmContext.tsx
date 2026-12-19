@@ -45,6 +45,20 @@ export function AlertConfirmProvider({ children }: { children: React.ReactNode }
     if (resolveRef) resolveRef(false);
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsOpen(false);
+        if (resolveRef) resolveRef(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, resolveRef]);
+
   // Check dark mode class on document
   const [isDark, setIsDark] = useState(false);
   useEffect(() => {
@@ -70,7 +84,11 @@ export function AlertConfirmProvider({ children }: { children: React.ReactNode }
       {isOpen && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center font-sans">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={isConfirm ? undefined : handleCancel} />
-          <div className={`relative w-full max-w-sm mx-4 rounded-2xl border p-6 flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-150 shadow-2xl ${
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={title || '알림'}
+            className={`relative w-full max-w-sm mx-4 rounded-2xl border p-6 flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-150 shadow-2xl ${
             isDark
               ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200 shadow-black/80'
               : 'bg-white border-black/[0.08] text-gray-800 shadow-black/10'

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, CheckCircle2, Circle, AlertCircle, Flame, Clock } from 'lucide-react';
 import type { Foreshadowing } from '../../types';
@@ -19,6 +20,18 @@ export default function ResolveForeshadowingModal({
   onResolve,
   currentChapterNumber = 1
 }: ResolveForeshadowingModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || typeof document === 'undefined') return null;
 
   const unresolvedList = foreshadowings.filter(f => !f.isResolved);
@@ -40,6 +53,9 @@ export default function ResolveForeshadowingModal({
       className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in font-sans"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="복선 회수 관리"
         onClick={e => e.stopPropagation()}
         className={`w-full max-w-xl max-h-[88vh] rounded-2xl border p-5 sm:p-6 shadow-2xl transition-all flex flex-col overflow-hidden ${
           isDark

@@ -34,7 +34,9 @@ interface WorkspaceLayoutManagerProps {
   setSelectedProject: (p: Project | null) => void;
   episodes: Episode[];
   setEpisodes: React.Dispatch<React.SetStateAction<Episode[]>>;
-  editorSaveStatus: 'saved' | 'saving';
+  editorSaveStatus: 'saved' | 'saving' | 'error';
+  editorSaveError?: string | null;
+  onRetryEpisodeSave?: () => void;
   relationNodes: Node[];
   setRelationNodes: React.Dispatch<React.SetStateAction<Node[]>>;
   foreshadowings: Foreshadowing[];
@@ -144,6 +146,8 @@ function PanelRenderer(props: PanelRendererProps) {
     episodes,
     setEpisodes,
     editorSaveStatus,
+    editorSaveError,
+    onRetryEpisodeSave,
     relationNodes,
     setRelationNodes,
     foreshadowings,
@@ -392,6 +396,8 @@ function PanelRenderer(props: PanelRendererProps) {
             selectedEpisodeId={panel.selectedEpisodeId}
             setSelectedEpisodeId={handleSetSelectedEpisodeId}
             editorSaveStatus={editorSaveStatus}
+            editorSaveError={editorSaveError}
+            onRetryEpisodeSave={onRetryEpisodeSave}
             relationNodes={relationNodes}
             isDark={isDark}
             targetWordCount={targetWordCount}
@@ -407,6 +413,7 @@ function PanelRenderer(props: PanelRendererProps) {
               setCharacterJumpTarget({ characterId: charId, tab: 'timeline' });
               handleSetActiveFeature('archive');
             }}
+            isFocusedPanel={isFocused}
           />
         )}
         {(panel.activeFeature === 'archive' || panel.activeFeature === 'history') && (

@@ -41,6 +41,7 @@ export interface CharacterExtractionResult {
   isFromCache: boolean;
   contentHash: string;
   analyzedAt: string;
+  wasTruncated?: boolean;
 }
 
 interface CachedExtractionEntry {
@@ -48,6 +49,7 @@ interface CachedExtractionEntry {
   changes: ExtractedCharacterChange[];
   providerName: string;
   analyzedAt: string;
+  wasTruncated?: boolean;
 }
 
 const COOLDOWN_MS = 15_000;
@@ -320,6 +322,7 @@ export async function extractCharacterStatusChanges(params: {
             isFromCache: true,
             contentHash,
             analyzedAt: parsedCache.analyzedAt,
+            wasTruncated: parsedCache.wasTruncated ?? plainText.length > 10_000,
           };
         }
       }
@@ -370,6 +373,7 @@ export async function extractCharacterStatusChanges(params: {
       plainText,
       matchedEntities.length > 0 ? matchedEntities : targetEntities
     );
+    const wasTruncated = manuscriptSlice !== plainText;
 
     const entityLookupById: { [id: string]: ArchiveItem } = {};
     targetEntities.forEach(e => {
@@ -481,6 +485,7 @@ export async function extractCharacterStatusChanges(params: {
       changes: aiRes.data,
       providerName: aiRes.providerName,
       analyzedAt,
+      wasTruncated,
     };
 
     try {
@@ -495,6 +500,7 @@ export async function extractCharacterStatusChanges(params: {
       isFromCache: false,
       contentHash,
       analyzedAt,
+      wasTruncated,
     };
   } finally {
     delete inFlightByEpisode[episodeId];

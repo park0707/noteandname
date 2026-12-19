@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
-import type { RefObject } from 'react';
+import type { RefObject, ClipboardEvent } from 'react';
 import { Calendar, Edit3, Check } from 'lucide-react';
 import type { Episode } from '../types';
+import { sanitizeEditorHtml } from '../../../lib/htmlSanitizer';
 
 interface MainEditorCanvasProps {
   isDark: boolean;
@@ -70,6 +71,46 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
     const trimmed = eraNameDraft.trim();
     if (onUpdateCalendarEraName && trimmed !== (calendarEraName || '').trim()) {
       onUpdateCalendarEraName(trimmed);
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
+    const pastedHtml = e.clipboardData?.getData('text/html') || '';
+    const pastedText = e.clipboardData?.getData('text/plain') || '';
+    if (!pastedHtml && !pastedText) return;
+
+    // 순수 악성 HTML이 빈 문자열로 살균되고 text/plain도 비어 있는 경우에도 브라우저 기본 붙여넣기(XSS 우회)를 원천 차단
+    e.preventDefault();
+    const cleanHtml = pastedHtml ? sanitizeEditorHtml(pastedHtml) : '';
+
+    if (cleanHtml.trim().length > 0) {
+      const inserted = document.execCommand('insertHTML', false, cleanHtml);
+      if (!inserted) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const frag = range.createContextualFragment(cleanHtml);
+          range.insertNode(frag);
+          range.collapse(false);
+        }
+        handleContentInput();
+      }
+      return;
+    }
+
+    if (pastedText) {
+      const inserted = document.execCommand('insertText', false, pastedText);
+      if (!inserted) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          range.insertNode(document.createTextNode(pastedText));
+          range.collapse(false);
+        }
+        handleContentInput();
+      }
     }
   };
 
@@ -241,7 +282,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
           )}
         </div>
 
-        <div className="flex-1 px-2 sm:px-4 pb-10 h-auto min-w-0">
+        <div className="flex-1 px-2 sm:px-4 pb-10 h-auto min-w-0 novela-editor-paper">
           <style>{`
             .novela-editor-content p, .novela-editor-content div {
               margin-bottom: 0;
@@ -290,6 +331,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
             spellCheck={true}
             data-placeholder="내용을 입력하세요..."
             onInput={handleContentInput}
+            onPaste={handlePaste}
             onBlur={saveSelection}
             onMouseUp={saveSelection}
             onKeyUp={saveSelection}

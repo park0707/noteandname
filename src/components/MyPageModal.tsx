@@ -6,9 +6,10 @@ import { X, Folder, LogOut, Mail } from 'lucide-react';
 interface MyPageModalProps {
   themeMode: 'dark' | 'light';
   onClose: () => void;
+  onBeforeSignOut?: () => Promise<boolean>;
 }
 
-export default function MyPageModal({ themeMode, onClose }: MyPageModalProps) {
+export default function MyPageModal({ themeMode, onClose, onBeforeSignOut }: MyPageModalProps) {
   const { user, signOut } = useAuth();
   const isDark = themeMode === 'dark';
   const [projectCount, setProjectCount] = useState<number | null>(null);
@@ -70,6 +71,10 @@ export default function MyPageModal({ themeMode, onClose }: MyPageModalProps) {
   };
 
   const handleSignOutClick = async () => {
+    if (onBeforeSignOut) {
+      const canProceed = await onBeforeSignOut();
+      if (!canProceed) return;
+    }
     onClose();
     await signOut();
   };

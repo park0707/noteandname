@@ -13,6 +13,8 @@ import type {
 } from './types';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
+import { safeSetItem } from '../../lib/safeStorage';
+import { sanitizeEditorHtml } from '../../lib/htmlSanitizer';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 
 // Import custom hooks
@@ -53,6 +55,7 @@ import {
   syncSearchCssHighlights,
   clearSearchCssHighlights,
   scrollRangeIntoEditorView,
+  getPlainTextCountsFromHtml,
 } from './writingspace/editorUtils';
 import { getOrderedDocumentList } from './utils';
 
@@ -64,7 +67,9 @@ interface WritingSpaceProps {
   setEpisodes: Dispatch<SetStateAction<Episode[]>>;
   selectedEpisodeId: string | null;
   setSelectedEpisodeId: (id: string | null) => void;
-  editorSaveStatus: 'saved' | 'saving';
+  editorSaveStatus: 'saved' | 'saving' | 'error';
+  editorSaveError?: string | null;
+  onRetryEpisodeSave?: () => void;
   relationNodes: Node[];
   isDark: boolean;
   targetWordCount?: number;
@@ -77,6 +82,7 @@ interface WritingSpaceProps {
   chronologyConfig?: ProjectChronologyConfig;
   onChronologyConfigChange?: (config: ProjectChronologyConfig) => void;
   onOpenCharacterTimeline?: (characterId: string) => void;
+  isFocusedPanel?: boolean;
 }
 
 export default function WritingSpace(props: WritingSpaceProps) {
@@ -87,6 +93,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
     selectedEpisodeId,
     setSelectedEpisodeId,
     editorSaveStatus,
+    editorSaveError,
+    onRetryEpisodeSave,
     isDark,
     targetWordCount = 5000,
     foreshadowings,
@@ -98,7 +106,11 @@ export default function WritingSpace(props: WritingSpaceProps) {
     chronologyConfig,
     onChronologyConfigChange,
     onOpenCharacterTimeline,
+    isFocusedPanel = true,
   } = props;
+
+  const isFocusedPanelRef = useRef(isFocusedPanel);
+  isFocusedPanelRef.current = isFocusedPanel;
 
   const { user } = useAuth();
   const { showAlert, showConfirm } = useAlertConfirm();
@@ -209,7 +221,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     (nextVal: boolean) => {
       setCharacterTooltipEnabled(nextVal);
       if (selectedProject.id) {
-        localStorage.setItem(`novelflow_char_tooltip_enabled_${selectedProject.id}`, String(nextVal));
+        safeSetItem(`novelflow_char_tooltip_enabled_${selectedProject.id}`, String(nextVal));
       }
     },
     [selectedProject.id]
@@ -327,6 +339,19 @@ export default function WritingSpace(props: WritingSpaceProps) {
     chronologyConfig,
   });
 
+  const extractRequestSeqRef = useRef(0);
+  const extractTargetEpisodeIdRef = useRef<string | null>(null);
+
+  // 회차 전환 시 이전 회차 AI 분석 모달/결과가 타 회차에 오염 승인되지 않도록 무효화
+  useEffect(() => {
+    extractRequestSeqRef.current += 1;
+    extractTargetEpisodeIdRef.current = null;
+    setShowCharacterExtractModal(false);
+    setIsExtractingCharacters(false);
+    setExtractionResult(null);
+    setExtractErrorMessage(null);
+  }, [selectedEpisodeId]);
+
   // AI 재분석 쿨다운 타이머 동기화
   useEffect(() => {
     if (!showCharacterExtractModal || !selectedEpisodeId) return;
@@ -351,6 +376,10 @@ export default function WritingSpace(props: WritingSpaceProps) {
         return;
       }
 
+      const reqSeq = ++extractRequestSeqRef.current;
+      const reqEpisodeId = selectedEpisodeId;
+      extractTargetEpisodeIdRef.current = reqEpisodeId;
+
       dismissTooltipImmediately();
       setShowCharacterExtractModal(true);
       setIsExtractingCharacters(true);
@@ -358,7 +387,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
       try {
         const res = await extractCharacterStatusChanges({
-          episodeId: selectedEpisodeId,
+          episodeId: reqEpisodeId,
           episodeTitle: activeEpisode.title,
           chapterOrder: activeEpisodeIndex,
           rawHtmlContent: liveHtml,
@@ -366,14 +395,22 @@ export default function WritingSpace(props: WritingSpaceProps) {
           characterHistoryLogs,
           forceRefresh,
         });
+        if (extractRequestSeqRef.current !== reqSeq || activeEpisodeRef.current?.id !== reqEpisodeId) {
+          return;
+        }
         setExtractionResult(res);
-        setExtractCooldownSec(getRemainingExtractCooldownSec(selectedEpisodeId));
+        setExtractCooldownSec(getRemainingExtractCooldownSec(reqEpisodeId));
       } catch (err) {
+        if (extractRequestSeqRef.current !== reqSeq || activeEpisodeRef.current?.id !== reqEpisodeId) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : '캐릭터 상태 분석 중 알 수 없는 오류가 발생했습니다.';
         setExtractErrorMessage(msg);
-        setExtractCooldownSec(getRemainingExtractCooldownSec(selectedEpisodeId));
+        setExtractCooldownSec(getRemainingExtractCooldownSec(reqEpisodeId));
       } finally {
-        setIsExtractingCharacters(false);
+        if (extractRequestSeqRef.current === reqSeq) {
+          setIsExtractingCharacters(false);
+        }
       }
     },
     [
@@ -391,6 +428,9 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const handleApproveCharacterChanges = useCallback(
     (approvedDrafts: ApprovedCharacterChangeDraft[]) => {
       if (!activeEpisode || !selectedEpisodeId || approvedDrafts.length === 0) return;
+      if (extractTargetEpisodeIdRef.current && extractTargetEpisodeIdRef.current !== selectedEpisodeId) {
+        return;
+      }
 
       const nowIso = new Date().toISOString();
 
@@ -616,8 +656,12 @@ export default function WritingSpace(props: WritingSpaceProps) {
   // Sync editorRef.innerHTML when selectedEpisodeId, activeEpisode.content, or diff mode changes
   useEffect(() => {
     if (!isDiffMode && editorRef.current && activeEpisode) {
-      if (editorRef.current.innerHTML !== activeEpisode.content) {
-        editorRef.current.innerHTML = activeEpisode.content || '';
+      const rawContent = activeEpisode.content || '';
+      // 로컬 타이핑/서식 직후 이미 DOM과 일치하면 재대입을 건너뛰어 커서·네이티브 Undo 스택 보호
+      if (editorRef.current.innerHTML === rawContent) return;
+      const safeHtml = sanitizeEditorHtml(rawContent);
+      if (editorRef.current.innerHTML !== safeHtml) {
+        editorRef.current.innerHTML = safeHtml;
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -673,14 +717,14 @@ export default function WritingSpace(props: WritingSpaceProps) {
           }));
 
           const filtered = dbSnaps.filter(s => {
-            if (!s.createdAt) return true;
+            if (s.isBookmarked || !s.createdAt) return true;
             return new Date(s.createdAt) >= thirtyDaysAgo;
           });
 
           setHistorySnapshots(filtered);
-          localStorage.setItem(snapKey, JSON.stringify(filtered));
+          safeSetItem(snapKey, JSON.stringify(filtered));
 
-          // Background cleanup: Delete versions older than 30 days from database for this episode
+          // Background cleanup: Delete non-bookmarked versions older than 30 days from database for this episode
           const cleanupDateString = thirtyDaysAgo.toISOString();
           (async () => {
             try {
@@ -689,6 +733,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
                 .from('episode_versions')
                 .delete()
                 .eq('episode_id', selectedEpisodeId)
+                .not('is_bookmarked', 'is', true)
                 .lt('created_at', cleanupDateString);
             } catch (err) {
               console.error('Failed to clean up old snapshots in Supabase:', err);
@@ -704,7 +749,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
           try {
             const parsed: Snapshot[] = JSON.parse(savedSnaps);
             const filtered = parsed.filter(s => {
-              if (!s.createdAt) return true;
+              if (s.isBookmarked || !s.createdAt) return true;
               return new Date(s.createdAt) >= thirtyDaysAgo;
             });
             setHistorySnapshots(filtered);
@@ -714,8 +759,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
         }
       } finally {
         if (!isCancelled) {
-          const cleanText = (activeEpisodeRef.current?.content || '').replace(/<[^>]*>/g, '');
-          setLastSnapshotWordCount(cleanText.length);
+          const initialCounts = getPlainTextCountsFromHtml(activeEpisodeRef.current?.content || '');
+          setLastSnapshotWordCount(initialCounts.withSpaces);
           loadedEpisodeIdRef.current = selectedEpisodeId;
         }
       }
@@ -731,7 +776,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
   useEffect(() => {
     if (selectedEpisodeId && loadedEpisodeIdRef.current === selectedEpisodeId) {
       const snapKey = `novelflow_snapshots_${selectedProject.id}_${selectedEpisodeId}`;
-      localStorage.setItem(snapKey, JSON.stringify(historySnapshots));
+      safeSetItem(snapKey, JSON.stringify(historySnapshots));
     }
   }, [historySnapshots, selectedEpisodeId, selectedProject.id]);
 
@@ -768,7 +813,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setAutoSaveTimeEnabled(localCfg.timeEnabled);
     setAutoSaveTimeInterval(localCfg.timeInterval);
 
-    if (!user) return;
+    if (!userId) return;
 
     const syncAutosaveConfig = async () => {
       try {
@@ -792,7 +837,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
           setAutoSaveWordsThreshold(resolved.wordsThreshold);
           setAutoSaveTimeEnabled(resolved.timeEnabled);
           setAutoSaveTimeInterval(resolved.timeInterval);
-          localStorage.setItem(configKey, JSON.stringify(resolved));
+          safeSetItem(configKey, JSON.stringify(resolved));
         } else {
           await supabase
             .from('projects')
@@ -808,7 +853,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedProject.id, user]);
+  }, [selectedProject.id, userId]);
 
   // Sync temporary states when opening the auto-save config modal
   useEffect(() => {
@@ -838,6 +883,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     const intervalMs = autoSaveTimeInterval * 60 * 1000;
 
     const checkTimer = setInterval(async () => {
+      if (!isFocusedPanelRef.current) return;
       const now = Date.now();
       const timeSinceLastSave = now - lastTimeSavedTimeRef.current;
       const timeSinceLastChange = now - lastContentChangedTimeRef.current;
@@ -847,7 +893,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
         if (currentContent !== lastTimeSavedContentRef.current) {
           const oneHourMs = 60 * 60 * 1000;
           if (timeSinceLastChange < oneHourMs) {
-            const text = editorRef.current?.innerText || '';
+            const text = (editorRef.current?.textContent || '').replace(/\u200B/g, '');
             const charCount = text.length;
             const timestamp = formatSnapshotTimestamp();
             const snapId = crypto.randomUUID();
@@ -907,15 +953,25 @@ export default function WritingSpace(props: WritingSpaceProps) {
     return () => window.removeEventListener('click', handleClosePickers);
   }, [showColorPicker, showBgColorPicker, setShowColorPicker, setShowBgColorPicker]);
 
-  // Calculations
-  const charCountWithSpaces = activeEpisode ? activeEpisode.content.replace(/<[^>]*>/g, '').length : 0;
-  const charCountWithoutSpaces = activeEpisode ? activeEpisode.content.replace(/<[^>]*>/g, '').replace(/\s/g, '').length : 0;
+  // Calculations (HTML 엔티티 디코딩 및 내부 \u200B 제외 정확 글자수)
+  const { withSpaces: charCountWithSpaces, withoutSpaces: charCountWithoutSpaces } = useMemo(
+    () => getPlainTextCountsFromHtml(activeEpisode?.content || ''),
+    [activeEpisode?.content]
+  );
   const progressPercent = Math.min(100, Math.round((charCountWithSpaces / targetWordCount) * 100)) || 0;
   const manuscriptPages = Math.ceil(charCountWithSpaces / 200) || 0;
 
-  // Ctrl+F / Ctrl+H / Ctrl+Z / Ctrl+Y 글로벌 단축키 핸들러
+  // 최신 handleContentInput / undo / redo 참조 유지 (글로벌 단축키 스테일 클로저 방지)
+  const handleContentInputRef = useRef<() => void>(() => {});
+  const undoRef = useRef(undo);
+  undoRef.current = undo;
+  const redoRef = useRef(redo);
+  redoRef.current = redo;
+
+  // Ctrl+F / Ctrl+H / Ctrl+Z / Cmd+Shift+Z / Ctrl+Y 글로벌 단축키 핸들러 (포커스 패널 스코프)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isFocusedPanelRef.current) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setShowFindReplace(true);
@@ -928,17 +984,20 @@ export default function WritingSpace(props: WritingSpaceProps) {
         const isInputElement = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
         if (isInputElement) return;
         e.preventDefault();
-        undo(handleContentInput);
+        if (e.shiftKey) {
+          redoRef.current(() => handleContentInputRef.current());
+        } else {
+          undoRef.current(() => handleContentInputRef.current());
+        }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         const isInputElement = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
         if (isInputElement) return;
         e.preventDefault();
-        redo(handleContentInput);
+        redoRef.current(() => handleContentInputRef.current());
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 언마운트 시 검색 CSS.highlights 정리
@@ -1420,7 +1479,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     let activeEpisodeBackupSnap: Snapshot | null = null;
 
     targetList.forEach(({ episode, originalHtml }) => {
-      const origCharCount = originalHtml.replace(/<[^>]*>/g, '').length;
+      const origCharCount = getPlainTextCountsFromHtml(originalHtml).withSpaces;
       const snapId = crypto.randomUUID();
       const backupSnap: Snapshot = {
         id: snapId,
@@ -1441,9 +1500,9 @@ export default function WritingSpace(props: WritingSpaceProps) {
       try {
         const savedRaw = localStorage.getItem(snapKey);
         const existing: Snapshot[] = savedRaw ? JSON.parse(savedRaw) : [];
-        localStorage.setItem(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
+        safeSetItem(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
       } catch {
-        localStorage.setItem(snapKey, JSON.stringify([backupSnap]));
+        safeSetItem(snapKey, JSON.stringify([backupSnap]));
       }
 
       dbBackupRows.push({
@@ -1500,7 +1559,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     if (selectedEpisodeId && replacedMap[selectedEpisodeId]) {
       lastContentChangedTimeRef.current = Date.now();
       if (!isDiffMode && editorRef.current) {
-        editorRef.current.innerHTML = replacedMap[selectedEpisodeId].html;
+        editorRef.current.innerHTML = sanitizeEditorHtml(replacedMap[selectedEpisodeId].html);
       }
     }
 
@@ -1588,7 +1647,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
     if (selectedProject.id) {
       const configKey = `novelflow_autosave_config_${selectedProject.id}`;
-      localStorage.setItem(configKey, JSON.stringify(nextCfg));
+      safeSetItem(configKey, JSON.stringify(nextCfg));
 
       if (user) {
         supabase
@@ -1613,7 +1672,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const handleContentInput = () => {
     if (!editorRef.current || !selectedEpisodeId) return;
     const html = editorRef.current.innerHTML;
-    const text = editorRef.current.innerText || '';
+    const text = (editorRef.current.textContent || '').replace(/\u200B/g, '');
     const charCount = text.length;
 
     // Update content change time ref for time-based auto-save checks
@@ -1677,6 +1736,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       centerTypewriterCaret();
     }
   };
+  handleContentInputRef.current = handleContentInput;
 
   const handleCreateSnapshot = () => {
     if (!activeEpisode) return;
@@ -1732,13 +1792,13 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const handleRestoreSnapshot = (content: string) => {
     if (!activeEpisode) return;
 
-    const cleanText = content.replace(/<[^>]*>/g, '');
-    const charCount = cleanText.length;
+    const safeContent = sanitizeEditorHtml(content);
+    const charCount = getPlainTextCountsFromHtml(safeContent).withSpaces;
 
     setEpisodes(prev =>
       prev.map(ep =>
         ep.id === selectedEpisodeId
-          ? { ...ep, content: content, charCount: charCount, updatedAt: new Date().toISOString() }
+          ? { ...ep, content: safeContent, charCount: charCount, updatedAt: new Date().toISOString() }
           : ep
       )
     );
@@ -1746,7 +1806,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setLastSnapshotWordCount(charCount);
 
     if (editorRef.current) {
-      editorRef.current.innerHTML = content;
+      editorRef.current.innerHTML = safeContent;
       requestAnimationFrame(() => {
         if (editorRef.current) {
           editorRef.current.focus();
@@ -1875,6 +1935,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
           foreshadowings={foreshadowings}
           isCompactOverlay={isCompactPanel}
           containerRef={writingContainerRef}
+          projectId={selectedProject.id}
         />
       </div>
 
@@ -1912,6 +1973,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
               setShowHistoryModal={setShowHistoryModal}
               historySnapshotsCount={historySnapshots.length}
               editorSaveStatus={editorSaveStatus}
+              editorSaveError={editorSaveError}
+              onRetryEpisodeSave={onRetryEpisodeSave}
               charCountWithSpaces={charCountWithSpaces}
               charCountWithoutSpaces={charCountWithoutSpaces}
               manuscriptPages={manuscriptPages}
@@ -1961,6 +2024,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
                 searchScope={searchScope}
                 setSearchScope={setSearchScope}
                 matchedDocCount={allDocsMatchInfo.matchedDocCount}
+                isFocusedPanel={isFocusedPanel}
               />
             )}
 

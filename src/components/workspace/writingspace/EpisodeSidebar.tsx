@@ -14,7 +14,7 @@ import {
   GitCommit
 } from 'lucide-react';
 import type { Episode, Foreshadowing } from '../types';
-import { getOrderedDocumentList } from '../utils';
+import { getOrderedDocumentList, isDescendantFolder } from '../utils';
 import { computeClampedPopoverPosition, type ClampedPopoverPosition } from './editorUtils';
 import LocalImportModal from './Modals/LocalImportModal';
 import type { FileEntry } from './Modals/LocalImportModal';
@@ -45,6 +45,7 @@ interface EpisodeSidebarProps {
   foreshadowings?: Foreshadowing[];
   isCompactOverlay?: boolean;
   containerRef?: RefObject<HTMLElement | null>;
+  projectId?: string;
 }
 
 export default function EpisodeSidebar(props: EpisodeSidebarProps) {
@@ -72,6 +73,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
     foreshadowings = [],
     isCompactOverlay = false,
     containerRef,
+    projectId,
   } = props;
 
   const { showAlert } = useAlertConfirm();
@@ -82,6 +84,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
   const addButtonRef = useRef<HTMLButtonElement | null>(null);
   const addMenuPortalRef = useRef<HTMLDivElement | null>(null);
   const contextMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const skipNextRenameBlurRef = useRef(false);
 
   useEffect(() => {
     if (!showAddMenu && !contextMenuId) return;
@@ -120,6 +123,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
   // External Import States
   const [showLocalImportModal, setShowLocalImportModal] = useState(false);
+  const [importTargetParentId, setImportTargetParentId] = useState<string | null>(null);
 
   // Drag and Drop States
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -151,6 +155,15 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
       pos = 'after';
     }
 
+    const draggedItem = episodes.find(ep => ep.id === draggedId);
+    const nextParentId = pos === 'inside' && item.isFolder ? item.id : item.parentId || null;
+    if (draggedItem?.isFolder && nextParentId && isDescendantFolder(draggedId, nextParentId, episodes)) {
+      e.dataTransfer.dropEffect = 'none';
+      setDragOverId(null);
+      setDropPosition(null);
+      return;
+    }
+
     setDragOverId(item.id);
     setDropPosition(pos);
   };
@@ -174,6 +187,20 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
     const draggedItem = episodes.find(ep => ep.id === draggedId);
     if (!draggedItem) return;
+
+    // 폴더를 자기 자신 또는 하위(자손) 폴더 내부/경로로 이동하는 순환 계층 생성 차단
+    const candidateParentId =
+      dropPosition === 'inside' && targetItem.isFolder ? targetItem.id : targetItem.parentId || null;
+    if (
+      draggedItem.isFolder &&
+      candidateParentId &&
+      isDescendantFolder(draggedItem.id, candidateParentId, episodes)
+    ) {
+      setDraggedId(null);
+      setDragOverId(null);
+      setDropPosition(null);
+      return;
+    }
 
     let updated = [...episodes];
 
@@ -258,22 +285,28 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
     const rootFolderName = `로컬 가져오기 (${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
 
+    const resolvedProjectId =
+      projectId ||
+      (episodes.length > 0 ? episodes[0].projectId : '') ||
+      (selectedEpisodeId ? episodes.find(e => e.id === selectedEpisodeId)?.projectId || '' : '');
+
+    const validTargetParentId =
+      importTargetParentId && episodes.some(ep => ep.id === importTargetParentId && ep.isFolder)
+        ? importTargetParentId
+        : null;
+
     // 1. Create top-level import folder
     const rootFolderId = crypto.randomUUID();
     const rootFolder: Episode = {
       id: rootFolderId,
-      projectId: episodes.length > 0 ? episodes[0].projectId : '',
+      projectId: resolvedProjectId,
       title: rootFolderName,
       content: '',
       charCount: 0,
       updatedAt: new Date().toISOString(),
       isFolder: true,
-      parentId: null
+      parentId: validTargetParentId
     };
-
-    if (!rootFolder.projectId && selectedEpisodeId) {
-      rootFolder.projectId = episodes.find(e => e.id === selectedEpisodeId)?.projectId || '';
-    }
 
     const newEpisodesList = [...episodes, rootFolder];
     const folderCache: Record<string, string> = {};
@@ -333,8 +366,14 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
     // Update state
     props.setEpisodes(newEpisodesList);
 
-    // Expand root folder
-    setExpandedFolderIds(prev => prev.includes(rootFolderId) ? prev : [...prev, rootFolderId]);
+    // Expand target parent folder (if any) and root folder
+    setExpandedFolderIds(prev => {
+      const next = new Set(prev);
+      if (validTargetParentId) next.add(validTargetParentId);
+      next.add(rootFolderId);
+      return Array.from(next);
+    });
+    setImportTargetParentId(null);
 
     // Select first imported file
     if (createdEpisodeIds.length > 0) {
@@ -425,12 +464,31 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                   value={renamingValue}
                   autoFocus
                   onClick={e => e.stopPropagation()}
+                  onFocus={() => {
+                    skipNextRenameBlurRef.current = false;
+                  }}
                   onChange={e => setRenamingValue(e.target.value)}
                   onKeyDown={e => {
-                    if (e.key === 'Enter') handleRenameSave(ep.id);
-                    if (e.key === 'Escape') setRenamingId(null);
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      skipNextRenameBlurRef.current = true;
+                      handleRenameSave(ep.id);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      skipNextRenameBlurRef.current = true;
+                      setRenamingId(null);
+                    }
                   }}
-                  onBlur={() => handleRenameSave(ep.id)}
+                  onBlur={() => {
+                    if (skipNextRenameBlurRef.current) {
+                      skipNextRenameBlurRef.current = false;
+                      return;
+                    }
+                    handleRenameSave(ep.id);
+                  }}
                   className={`w-full px-1 py-0.5 rounded text-xs outline-none border ${isDark ? 'bg-[#1E2023] border-white/[0.1] text-white' : 'bg-white border-black/[0.1] text-[#121316]'
                     }`}
                 />
@@ -488,7 +546,9 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                     }
                   }}
                   className={`${
-                    contextMenuId === ep.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    contextMenuId === ep.id
+                      ? 'opacity-100'
+                      : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'
                   } p-0.5 rounded text-gray-400 hover:text-white hover:bg-white/[0.08] transition-all`}
                 >
                   <MoreVertical className="w-3.5 h-3.5" />
@@ -558,6 +618,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
+                              setImportTargetParentId(ep.id);
                               setShowLocalImportModal(true);
                               setContextMenuId(null);
                             }}
@@ -628,8 +689,31 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                 value={renamingValue}
                 autoFocus
                 onClick={e => e.stopPropagation()}
+                onFocus={() => {
+                  skipNextRenameBlurRef.current = false;
+                }}
                 onChange={e => setRenamingValue(e.target.value)}
-                onBlur={() => handleRenameSave(ep.id)}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    skipNextRenameBlurRef.current = true;
+                    handleRenameSave(ep.id);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    skipNextRenameBlurRef.current = true;
+                    setRenamingId(null);
+                  }
+                }}
+                onBlur={() => {
+                  if (skipNextRenameBlurRef.current) {
+                    skipNextRenameBlurRef.current = false;
+                    return;
+                  }
+                  handleRenameSave(ep.id);
+                }}
                 className={`w-full px-1 py-0.5 rounded text-xs outline-none border ${isDark ? 'bg-[#1E2023] border-white/[0.1] text-white' : 'bg-white border-black/[0.1] text-[#121316]'
                   }`}
               />
@@ -743,6 +827,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                         <div className={`border-t my-1 ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`} />
                         <button
                           onClick={() => {
+                            setImportTargetParentId(null);
                             setShowLocalImportModal(true);
                             setShowAddMenu(false);
                           }}
@@ -795,7 +880,10 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
       <LocalImportModal
         isDark={isDark}
         isOpen={showLocalImportModal}
-        onClose={() => setShowLocalImportModal(false)}
+        onClose={() => {
+          setShowLocalImportModal(false);
+          setImportTargetParentId(null);
+        }}
         onImport={handleLocalImport}
       />
     </>

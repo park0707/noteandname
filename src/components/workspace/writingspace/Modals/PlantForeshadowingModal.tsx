@@ -56,6 +56,18 @@ export default function PlantForeshadowingModal({
     }
   }, [isOpen, selectedEpisodeId, orderedDocs]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || typeof document === 'undefined') return null;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -84,6 +96,9 @@ export default function PlantForeshadowingModal({
       className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in font-sans"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="새 복선 설치"
         onClick={e => e.stopPropagation()}
         className={`w-full max-w-lg max-h-[88vh] rounded-2xl border p-5 sm:p-6 shadow-2xl transition-all flex flex-col overflow-hidden ${
           isDark

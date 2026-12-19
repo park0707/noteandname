@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2, X } from 'lucide-react';
 import type { Episode } from '../../types';
@@ -21,12 +22,29 @@ export default function TrashModal(props: TrashModalProps) {
     handleSidebarPermanentlyDeleteEpisode,
   } = props;
 
+  useEffect(() => {
+    if (!showTrashModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      setShowTrashModal(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showTrashModal, setShowTrashModal]);
+
   if (!showTrashModal || typeof document === 'undefined') return null;
 
   return createPortal(
     <div className="fixed inset-0 z-[9990] flex items-center justify-center p-4 font-sans">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setShowTrashModal(false)} />
-      <div className={`relative w-full max-w-md max-h-[88vh] rounded-2xl border shadow-2xl p-6 flex flex-col overflow-hidden ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="휴지통"
+        className={`relative w-full max-w-md max-h-[88vh] rounded-2xl border shadow-2xl p-6 flex flex-col overflow-hidden ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}
+      >
         <div className="flex items-center justify-between pb-3 border-b border-gray-500/10 mb-3 shrink-0">
           <h3 className={`font-heading font-bold text-base flex items-center gap-2 ${isDark ? 'text-white' : 'text-black'}`}>
             <Trash2 className="w-4 h-4 text-[#5E6AD2] shrink-0" />

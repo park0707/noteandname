@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import type { FontOption } from '../lib/fonts';
 import { DEFAULT_FONTS } from '../lib/fonts';
+import { safeSetItem } from '../lib/safeStorage';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 
 export function useEditorFormat() {
@@ -8,7 +9,8 @@ export function useEditorFormat() {
   // 1. 글꼴 크기 (localStorage 연동)
   const [editorFontSize, setEditorFontSize] = useState<number>(() => {
     const saved = localStorage.getItem('novelflow_editor_fontsize');
-    return saved ? parseInt(saved, 10) : 16;
+    const parsed = saved ? parseInt(saved, 10) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
   });
 
   // 2. 글꼴 패밀리 (localStorage 연동)
@@ -203,31 +205,31 @@ export function useEditorFormat() {
 
   // localStorage 저장을 위한 useEffect들
   useEffect(() => {
-    localStorage.setItem('novelflow_editor_fontsize', editorFontSize.toString());
+    safeSetItem('novelflow_editor_fontsize', editorFontSize.toString());
   }, [editorFontSize]);
 
   useEffect(() => {
-    localStorage.setItem('novelflow_editor_fontfamily', editorFontFamily);
+    safeSetItem('novelflow_editor_fontfamily', editorFontFamily);
   }, [editorFontFamily]);
 
   useEffect(() => {
-    localStorage.setItem('novelflow_editor_lineheight', lineHeight);
+    safeSetItem('novelflow_editor_lineheight', lineHeight);
   }, [lineHeight]);
 
   useEffect(() => {
-    localStorage.setItem('novelflow_editor_width', editorWidth);
+    safeSetItem('novelflow_editor_width', editorWidth);
   }, [editorWidth]);
 
   useEffect(() => {
-    localStorage.setItem('novelflow_editor_themeoverride', editorThemeOverride);
+    safeSetItem('novelflow_editor_themeoverride', editorThemeOverride);
   }, [editorThemeOverride]);
 
   useEffect(() => {
-    localStorage.setItem('novelflow_editor_typewritermode', typewriterMode.toString());
+    safeSetItem('novelflow_editor_typewritermode', typewriterMode.toString());
   }, [typewriterMode]);
 
   useEffect(() => {
-    localStorage.setItem('novelflow_recent_fonts', JSON.stringify(recentFontIds));
+    safeSetItem('novelflow_recent_fonts', JSON.stringify(recentFontIds));
   }, [recentFontIds]);
 
   // 커스텀 폰트 로드 (arrayBuffer 기반 복원)
@@ -297,7 +299,7 @@ export function useEditorFormat() {
 
       const saved = JSON.parse(localStorage.getItem('novelflow_uploaded_fonts') || '[]');
       const nextSaved = [...saved, { id: fontId, label: family, family, dataUrl }];
-      localStorage.setItem('novelflow_uploaded_fonts', JSON.stringify(nextSaved));
+      const persisted = safeSetItem('novelflow_uploaded_fonts', JSON.stringify(nextSaved));
 
       const newFont: FontOption = {
         id: fontId,
@@ -310,6 +312,10 @@ export function useEditorFormat() {
       setUploadedFonts(prev => [...prev, newFont]);
       setEditorFontFamily(family);
       recordRecentFont(fontId);
+
+      if (!persisted) {
+        showAlert('브라우저 로컬 저장 용량이 가득 차 업로드한 폰트가 영구 저장되지 않을 수 있습니다. (현재 세션에서는 정상 사용 가능)');
+      }
     } catch (error) {
       console.error(error);
       showAlert('폰트 업로드에 실패했습니다. ttf, otf, woff, woff2 파일인지 확인해 주세요.');
@@ -323,6 +329,36 @@ export function useEditorFormat() {
     const range = sel.getRangeAt(0);
 
     if (range.collapsed) {
+      const startNode = range.startContainer;
+      const existingSpan =
+        startNode.nodeType === Node.TEXT_NODE
+          ? startNode.parentElement
+          : startNode instanceof HTMLElement
+          ? startNode
+          : null;
+
+      // 커서가 이미 \u200B 전용 <span> 안에 있으면 중첩 생성 대신 제자리 갱신
+      if (
+        existingSpan &&
+        existingSpan.tagName === 'SPAN' &&
+        existingSpan.textContent === '\u200B' &&
+        editorRef.current?.contains(existingSpan)
+      ) {
+        if (styleName === 'fontSize') {
+          existingSpan.style.fontSize = `${styleValue}px`;
+        } else {
+          existingSpan.style.fontFamily = styleValue;
+        }
+        const textNode = existingSpan.firstChild;
+        if (textNode) {
+          range.setStartAfter(textNode);
+          range.setEndAfter(textNode);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        return;
+      }
+
       const span = document.createElement('span');
       if (styleName === 'fontSize') {
         span.style.fontSize = `${styleValue}px`;

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Settings, X } from 'lucide-react';
 
@@ -30,6 +31,18 @@ export default function AutoSaveModal({
   setTempTimeInterval,
   saveAutoSaveConfig
 }: AutoSaveModalProps) {
+  useEffect(() => {
+    if (!showAutoSaveModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      setShowAutoSaveModal(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showAutoSaveModal, setShowAutoSaveModal]);
+
   if (!showAutoSaveModal || typeof document === 'undefined') return null;
 
   return createPortal(
@@ -38,6 +51,9 @@ export default function AutoSaveModal({
       className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 font-sans"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="자동 저장 설정"
         onClick={e => e.stopPropagation()}
         className={`w-full max-w-sm max-h-[88vh] overflow-y-auto rounded-2xl border p-6 flex flex-col gap-4 shadow-2xl ${
           isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200' : 'bg-white border-black/[0.08] text-gray-800'
