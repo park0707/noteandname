@@ -120,11 +120,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-w-0">
       {/* 1. 상단 고정 제목 · 회차별 작중 연도 헤더 (타이프라이터 본문 스크롤과 완전 분리) */}
-      <div
-        className={`shrink-0 px-3 sm:px-6 pt-3 sm:pt-5 pb-2.5 flex justify-center border-b ${
-          isLightTheme ? 'border-black/[0.06]' : 'border-white/[0.06]'
-        }`}
-      >
+      <div className="shrink-0 px-3 sm:px-6 pt-3 sm:pt-5 pb-2 flex justify-center">
         <div
           className={`w-full min-w-0 px-2 sm:px-4 ${
             editorWidth === 'narrow' ? 'max-w-xl' : editorWidth === 'wide' ? 'max-w-5xl' : 'max-w-3xl'

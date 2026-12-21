@@ -500,30 +500,40 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               showPrimaryRightScroll ? 'pr-6' : 'pr-2'
             } ${showPrimaryLeftScroll ? 'pl-5' : ''}`}
           >
-          {/* 커스텀 폰트 선택 드롭다운 */}
+          {/* 커스텀 폰트 선택 드롭다운 (고정 폭 + 말줄임표로 툴바 좌우 흔들림 차단) */}
           <div className="relative shrink-0 font-sans" ref={fontDropdownRef}>
-            <button
-              onClick={() => {
-                if (!showFontDropdown && fontDropdownRef.current) {
-                  const rect = fontDropdownRef.current.getBoundingClientRect();
-                  setFontDropdownCoords(
-                    computeClampedPopoverPosition(rect, 256, 340, {
-                      align: 'left',
-                      gap: 4,
-                      boundaryRect: getBoundaryRect(),
-                    })
-                  );
-                }
-                setShowFontDropdown(!showFontDropdown);
-              }}
-              onMouseDown={e => e.preventDefault()}
-              className={`px-3 py-1.5 rounded border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${themeStyles.input}`}
-            >
-              <span className="truncate max-w-[120px]">
-                {currentFontFamily === 'mixed' ? '여러 폰트' : (allFonts.find(f => f.family === currentFontFamily)?.label || currentFontFamily)}
-              </span>
-              <ChevronDown className="w-3 h-3 text-gray-500" />
-            </button>
+            {(() => {
+              const displayFontLabel =
+                currentFontFamily === 'mixed'
+                  ? '여러 폰트'
+                  : allFonts.find(f => f.family === currentFontFamily)?.label || currentFontFamily;
+              return (
+                <button
+                  type="button"
+                  title={displayFontLabel}
+                  onClick={() => {
+                    if (!showFontDropdown && fontDropdownRef.current) {
+                      const rect = fontDropdownRef.current.getBoundingClientRect();
+                      setFontDropdownCoords(
+                        computeClampedPopoverPosition(rect, 256, 340, {
+                          align: 'left',
+                          gap: 4,
+                          boundaryRect: getBoundaryRect(),
+                        })
+                      );
+                    }
+                    setShowFontDropdown(!showFontDropdown);
+                  }}
+                  onMouseDown={e => e.preventDefault()}
+                  className={`w-[136px] px-2.5 py-1.5 rounded border text-xs font-semibold flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${themeStyles.input}`}
+                >
+                  <span className="truncate text-left flex-1 min-w-0">
+                    {displayFontLabel}
+                  </span>
+                  <ChevronDown className="w-3 h-3 text-gray-500 shrink-0" />
+                </button>
+              );
+            })()}
 
             {showFontDropdown &&
               fontDropdownCoords &&
@@ -672,7 +682,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     setFontSizeInput(currentFontSize.toString());
                   }
                 }}
-                className={`w-10 py-1 px-1.5 text-center text-xs font-bold bg-transparent outline-none border-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${isDark ? 'text-white' : 'text-black'}`}
+                className={`w-11 py-1 px-1.5 text-center text-xs font-bold tabular-nums bg-transparent outline-none border-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${isDark ? 'text-white' : 'text-black'}`}
               />
               <div className={`flex flex-col border-l shrink-0 ${isDark ? 'border-white/[0.08]' : 'border-black/[0.08]'}`}>
                 <button
