@@ -217,38 +217,172 @@ export const clearSearchCssHighlights = (instanceId: string): void => {
 export const escapeRegExp = (str: string): string =>
   str.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
 
+const SEARCH_BLOCK_TAGS = new Set([
+  'P',
+  'DIV',
+  'BR',
+  'LI',
+  'BLOCKQUOTE',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'HR',
+  'TR',
+  'TD',
+  'TH',
+]);
+
+interface TextSegmentRun {
+  node: Text;
+  start: number;
+  end: number;
+  charOffsets?: number[];
+}
+
+interface BlockTextSegment {
+  text: string;
+  runs: TextSegmentRun[];
+}
+
+function getRunLocalStartOffset(run: TextSegmentRun, virtualIndex: number): number {
+  const rel = virtualIndex - run.start;
+  if (run.charOffsets) {
+    return run.charOffsets[rel] ?? (run.node.nodeValue?.length ?? 0);
+  }
+  return rel;
+}
+
+function getRunLocalEndOffset(run: TextSegmentRun, virtualEndIndex: number): number {
+  const relEnd = virtualEndIndex - run.start;
+  if (run.charOffsets) {
+    if (relEnd <= 0) return run.charOffsets[0] ?? 0;
+    const lastCharIdx = run.charOffsets[relEnd - 1];
+    return lastCharIdx !== undefined ? lastCharIdx + 1 : (run.node.nodeValue?.length ?? 0);
+  }
+  return relEnd;
+}
+
 /**
- * 컨테이너 내부 순수 텍스트 노드(NodeFilter.SHOW_TEXT)에서 검색어와 일치하는 모든 Range를 수집합니다.
+ * 블록 태그 경계(P, DIV, BR 등)는 분리하되, 동일 블록 내 인라인 태그(<b>주</b>인공 등)로
+ * 분절된 텍스트 노드는 하나의 가상 문자열과 원본 오프셋 맵으로 연결합니다. (\u200B 제외)
+ */
+function collectBlockTextSegments(root: HTMLElement): BlockTextSegment[] {
+  const segments: BlockTextSegment[] = [];
+  let currentText = '';
+  let currentRuns: TextSegmentRun[] = [];
+
+  const flushSegment = () => {
+    if (currentText.length > 0 && currentRuns.length > 0) {
+      segments.push({ text: currentText, runs: currentRuns });
+    }
+    currentText = '';
+    currentRuns = [];
+  };
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const textNode = node as Text;
+      const raw = textNode.nodeValue || '';
+      if (!raw) return;
+
+      if (raw.includes('\u200B')) {
+        let filtered = '';
+        const charOffsets: number[] = [];
+        for (let i = 0; i < raw.length; i++) {
+          if (raw[i] !== '\u200B') {
+            filtered += raw[i];
+            charOffsets.push(i);
+          }
+        }
+        if (filtered.length > 0) {
+          const start = currentText.length;
+          currentText += filtered;
+          currentRuns.push({
+            node: textNode,
+            start,
+            end: currentText.length,
+            charOffsets,
+          });
+        }
+      } else {
+        const start = currentText.length;
+        currentText += raw;
+        currentRuns.push({
+          node: textNode,
+          start,
+          end: currentText.length,
+        });
+      }
+      return;
+    }
+
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as Element;
+      const isBlock = SEARCH_BLOCK_TAGS.has(el.tagName);
+      if (isBlock) flushSegment();
+      for (let child = el.firstChild; child; child = child.nextSibling) {
+        walk(child);
+      }
+      if (isBlock) flushSegment();
+    }
+  };
+
+  for (let child = root.firstChild; child; child = child.nextSibling) {
+    walk(child);
+  }
+  flushSegment();
+
+  return segments;
+}
+
+/**
+ * 컨테이너 내부에서 인라인 태그로 분절된 텍스트(<b>주</b>인공 등)까지 포함해
+ * 검색어와 일치하는 모든 Range를 수집합니다. (문단/블록 경계 교차 매칭은 방지)
  */
 export const findTextRangesInElement = (container: HTMLElement, query: string): Range[] => {
   if (!query) return [];
   const ranges: Range[] = [];
   const regex = new RegExp(escapeRegExp(query), 'gi');
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-  let node = walker.nextNode();
+  const segments = collectBlockTextSegments(container);
 
-  while (node) {
-    const textNode = node as Text;
-    const text = textNode.nodeValue || '';
-    if (text.length > 0) {
-      regex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = regex.exec(text)) !== null) {
-        if (match[0].length === 0) {
-          regex.lastIndex += 1;
-          continue;
+  for (const seg of segments) {
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(seg.text)) !== null) {
+      if (match[0].length === 0) {
+        regex.lastIndex += 1;
+        continue;
+      }
+      const matchStart = match.index;
+      const matchEnd = matchStart + match[0].length;
+
+      let startRun: TextSegmentRun | null = null;
+      let endRun: TextSegmentRun | null = null;
+      for (let i = 0; i < seg.runs.length; i++) {
+        const run = seg.runs[i];
+        if (!startRun && run.end > matchStart && run.start <= matchStart) {
+          startRun = run;
         }
+        if (run.start < matchEnd && run.end >= matchEnd) {
+          endRun = run;
+          break;
+        }
+      }
+
+      if (startRun && endRun) {
         try {
           const range = document.createRange();
-          range.setStart(textNode, match.index);
-          range.setEnd(textNode, match.index + match[0].length);
+          range.setStart(startRun.node, getRunLocalStartOffset(startRun, matchStart));
+          range.setEnd(endRun.node, getRunLocalEndOffset(endRun, matchEnd));
           ranges.push(range);
         } catch {
           // 오프셋 예외 방어
         }
       }
     }
-    node = walker.nextNode();
   }
 
   return ranges;
@@ -264,6 +398,46 @@ function parseInertHtmlBody(html: string): HTMLElement {
   const fallbackDiv = document.createElement('div');
   fallbackDiv.innerHTML = safeHtml;
   return fallbackDiv;
+}
+
+const MAX_BLOCK_TEXT_CACHE = 200;
+const blockTextCache: { [html: string]: string[] } = Object.create(null);
+const blockTextCacheKeys: string[] = [];
+
+function extractBlockTextsFallback(html: string): string[] {
+  const blockSeparated = html
+    .replace(/<\/?(?:p|div|br|li|blockquote|h[1-6]|hr|tr|td|th)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/\u200B/g, '');
+  return blockSeparated.split('\n').filter(Boolean);
+}
+
+function getCachedBlockTextsFromHtml(html: string): string[] {
+  if (Object.prototype.hasOwnProperty.call(blockTextCache, html)) {
+    return blockTextCache[html];
+  }
+
+  const texts =
+    typeof window !== 'undefined' && typeof document !== 'undefined'
+      ? collectBlockTextSegments(parseInertHtmlBody(html)).map(seg => seg.text)
+      : extractBlockTextsFallback(html);
+
+  if (blockTextCacheKeys.length >= MAX_BLOCK_TEXT_CACHE) {
+    const oldest = blockTextCacheKeys.shift();
+    if (oldest !== undefined) {
+      delete blockTextCache[oldest];
+    }
+  }
+  blockTextCache[html] = texts;
+  blockTextCacheKeys.push(html);
+
+  return texts;
 }
 
 /**
@@ -298,41 +472,37 @@ export const getPlainTextCountsFromHtml = (
 };
 
 /**
- * HTML 문자열을 불활성 DOMParser 문서로 안전하게 파싱해 순수 텍스트 노드 기준 일치 개수를 정확히 반환합니다.
+ * HTML 문자열의 블록 평문 캐시를 활용해 인라인 태그 분할 단어(<b>주</b>인공)까지 포함하여
+ * 검색어 일치 개수를 고속으로 반환합니다.
  */
 export const countTextMatchesInHtml = (html: string, query: string): number => {
   if (!html || !query) return 0;
-  if (!/[&<>"'\s]/.test(query) && !html.toLowerCase().includes(query.toLowerCase())) {
-    return 0;
-  }
 
-  const tempBody = parseInertHtmlBody(html);
+  const segments = getCachedBlockTextsFromHtml(html);
+  if (segments.length === 0) return 0;
+
   const regex = new RegExp(escapeRegExp(query), 'gi');
-  const walker = document.createTreeWalker(tempBody, NodeFilter.SHOW_TEXT);
   let count = 0;
-  let node = walker.nextNode();
 
-  while (node) {
-    const text = node.nodeValue || '';
-    if (text.length > 0) {
-      regex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = regex.exec(text)) !== null) {
-        if (match[0].length === 0) {
-          regex.lastIndex += 1;
-          continue;
-        }
-        count += 1;
+  for (let i = 0; i < segments.length; i++) {
+    const text = segments[i];
+    if (text.length < query.length) continue;
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      if (match[0].length === 0) {
+        regex.lastIndex += 1;
+        continue;
       }
+      count += 1;
     }
-    node = walker.nextNode();
   }
 
   return count;
 };
 
 /**
- * HTML 태그·속성을 100% 보존하면서 순수 텍스트 노드만 안전하게 일괄 치환합니다.
+ * HTML 태그·속성을 보존하면서 인라인 태그로 분절된 텍스트까지 포함해 안전하게 일괄 치환합니다.
  */
 export const replaceAllTextInHtml = (
   html: string,
@@ -349,30 +519,49 @@ export const replaceAllTextInHtml = (
 
   const tempBody = parseInertHtmlBody(html);
   const regex = new RegExp(escapeRegExp(query), 'gi');
-  const walker = document.createTreeWalker(tempBody, NodeFilter.SHOW_TEXT);
-  const textNodes: Text[] = [];
-  let node = walker.nextNode();
-
-  while (node) {
-    textNodes.push(node as Text);
-    node = walker.nextNode();
-  }
+  const segments = collectBlockTextSegments(tempBody);
 
   let totalReplaced = 0;
-  textNodes.forEach(textNode => {
-    const text = textNode.nodeValue || '';
-    if (!text) return;
+
+  for (const seg of segments) {
+    const matches: Array<{ start: number; end: number }> = [];
     regex.lastIndex = 0;
-    let nodeCount = 0;
-    const nextText = text.replace(regex, () => {
-      nodeCount += 1;
-      return replacement;
-    });
-    if (nodeCount > 0) {
-      totalReplaced += nodeCount;
-      textNode.nodeValue = nextText;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(seg.text)) !== null) {
+      if (match[0].length === 0) {
+        regex.lastIndex += 1;
+        continue;
+      }
+      matches.push({ start: match.index, end: match.index + match[0].length });
     }
-  });
+
+    if (matches.length === 0) continue;
+    totalReplaced += matches.length;
+
+    // 뒤에서 앞으로 치환하여 동일 텍스트 노드 내 선행 오프셋 무결성 유지
+    for (let mIdx = matches.length - 1; mIdx >= 0; mIdx--) {
+      const { start: matchStart, end: matchEnd } = matches[mIdx];
+      const overlappingRuns: TextSegmentRun[] = [];
+      for (let rIdx = 0; rIdx < seg.runs.length; rIdx++) {
+        const run = seg.runs[rIdx];
+        if (run.end > matchStart && run.start < matchEnd) {
+          overlappingRuns.push(run);
+        }
+      }
+
+      for (let oIdx = overlappingRuns.length - 1; oIdx >= 0; oIdx--) {
+        const run = overlappingRuns[oIdx];
+        const overlapStart = Math.max(matchStart, run.start);
+        const overlapEnd = Math.min(matchEnd, run.end);
+        const localStart = getRunLocalStartOffset(run, overlapStart);
+        const localEnd = getRunLocalEndOffset(run, overlapEnd);
+        const currentVal = run.node.nodeValue || '';
+        const insertStr = oIdx === 0 ? replacement : '';
+        run.node.nodeValue =
+          currentVal.slice(0, localStart) + insertStr + currentVal.slice(localEnd);
+      }
+    }
+  }
 
   const plainTextLength = (tempBody.textContent || '').replace(/\u200B/g, '').length;
   return {

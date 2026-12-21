@@ -28,12 +28,7 @@ export function useEditorFormat() {
     return (localStorage.getItem('novelflow_editor_width') as any) || 'normal';
   });
 
-  // 7. 에디터 전용 테마 오버라이드 (localStorage 연동)
-  const [editorThemeOverride, setEditorThemeOverride] = useState<'system' | 'light' | 'dark' | 'sepia' | 'gray'>(() => {
-    return (localStorage.getItem('novelflow_editor_themeoverride') as any) || 'system';
-  });
-
-  // 8. 타이프라이터 모드 (localStorage 연동)
+  // 6. 타이프라이터 모드 (localStorage 연동)
   const [typewriterMode, setTypewriterMode] = useState<boolean>(() => {
     return localStorage.getItem('novelflow_editor_typewritermode') === 'true';
   });
@@ -221,10 +216,6 @@ export function useEditorFormat() {
   }, [editorWidth]);
 
   useEffect(() => {
-    safeSetItem('novelflow_editor_themeoverride', editorThemeOverride);
-  }, [editorThemeOverride]);
-
-  useEffect(() => {
     safeSetItem('novelflow_editor_typewritermode', typewriterMode.toString());
   }, [typewriterMode]);
 
@@ -323,10 +314,11 @@ export function useEditorFormat() {
   };
 
   const applyStyleToSelection = (styleName: 'fontSize' | 'fontFamily', styleValue: string) => {
-    pushHistory();
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return;
+    if (!sel || sel.rangeCount === 0 || !editorRef.current) return;
     const range = sel.getRangeAt(0);
+    if (!editorRef.current.contains(range.commonAncestorContainer)) return;
+    pushHistory();
 
     if (range.collapsed) {
       const startNode = range.startContainer;
@@ -373,38 +365,115 @@ export function useEditorFormat() {
       sel.removeAllRanges();
       sel.addRange(range);
     } else {
-      const content = range.extractContents();
-      const span = document.createElement('span');
-      if (styleName === 'fontSize') {
-        span.style.fontSize = `${styleValue}px`;
-      } else {
-        span.style.fontFamily = styleValue;
-      }
-      span.appendChild(content);
-
-      span.querySelectorAll('span').forEach(child => {
+      const applyStyleProp = (el: HTMLElement) => {
         if (styleName === 'fontSize') {
-          child.style.fontSize = '';
+          el.style.fontSize = `${styleValue}px`;
         } else {
-          child.style.fontFamily = '';
+          el.style.fontFamily = styleValue;
         }
-        if (!child.style.cssText || child.style.cssText.trim() === '') {
-          const parent = child.parentNode;
-          if (parent) {
-            while (child.firstChild) {
-              parent.insertBefore(child.firstChild, child);
+      };
+
+      const createStyledSpan = () => {
+        const s = document.createElement('span');
+        applyStyleProp(s);
+        return s;
+      };
+
+      // 인플레이스 텍스트 노드 분할 방식: 부모 블록(<div>, <p>, <ul>, <li>, <blockquote> 등)을
+      // 추출·복제·래핑하지 않고 선택 구간의 텍스트 노드만 정밀 분할해 서식 적용
+      const targetSlices: Array<{ node: Text; start: number; end: number }> = [];
+      const commonAncestor = range.commonAncestorContainer;
+
+      if (commonAncestor.nodeType === Node.TEXT_NODE) {
+        const textNode = commonAncestor as Text;
+        const rawLen = textNode.nodeValue?.length ?? 0;
+        if (rawLen > 0 && range.endOffset > range.startOffset) {
+          targetSlices.push({
+            node: textNode,
+            start: range.startOffset,
+            end: range.endOffset,
+          });
+        }
+      } else {
+        const walker = document.createTreeWalker(commonAncestor, NodeFilter.SHOW_TEXT);
+        let current = walker.nextNode();
+        while (current) {
+          const textNode = current as Text;
+          const rawVal = textNode.nodeValue || '';
+          const rawLen = rawVal.length;
+          if (rawLen > 0 && rawVal !== '\u200B') {
+            let sliceStart = 0;
+            let sliceEnd = 0;
+
+            if (textNode === range.startContainer && textNode === range.endContainer) {
+              sliceStart = range.startOffset;
+              sliceEnd = range.endOffset;
+            } else if (textNode === range.startContainer) {
+              sliceStart = range.startOffset;
+              sliceEnd = rawLen;
+            } else if (textNode === range.endContainer) {
+              sliceStart = 0;
+              sliceEnd = range.endOffset;
+            } else {
+              try {
+                if (
+                  range.comparePoint(textNode, 0) === 0 &&
+                  range.comparePoint(textNode, rawLen) === 0
+                ) {
+                  sliceStart = 0;
+                  sliceEnd = rawLen;
+                }
+              } catch {
+                // 범위 밖 노드 무시
+              }
             }
-            parent.removeChild(child);
+
+            if (sliceEnd > sliceStart) {
+              targetSlices.push({ node: textNode, start: sliceStart, end: sliceEnd });
+            }
           }
+          current = walker.nextNode();
         }
-      });
+      }
 
-      range.insertNode(span);
+      if (targetSlices.length === 0) return;
 
-      const newRange = document.createRange();
-      newRange.selectNode(span);
-      sel.removeAllRanges();
-      sel.addRange(newRange);
+      const styledNodes: Node[] = [];
+
+      for (const slice of targetSlices) {
+        let targetText = slice.node;
+        const fullLen = targetText.nodeValue?.length ?? 0;
+        if (slice.end < fullLen) {
+          targetText.splitText(slice.end);
+        }
+        if (slice.start > 0) {
+          targetText = targetText.splitText(slice.start);
+        }
+
+        const parentEl = targetText.parentElement;
+        if (
+          parentEl &&
+          parentEl.tagName === 'SPAN' &&
+          parentEl.childNodes.length === 1 &&
+          editorRef.current.contains(parentEl)
+        ) {
+          applyStyleProp(parentEl);
+          styledNodes.push(parentEl);
+        } else if (targetText.parentNode) {
+          const span = createStyledSpan();
+          targetText.parentNode.insertBefore(span, targetText);
+          span.appendChild(targetText);
+          styledNodes.push(span);
+        }
+      }
+
+      if (styledNodes.length > 0) {
+        const newRange = document.createRange();
+        newRange.setStartBefore(styledNodes[0]);
+        newRange.setEndAfter(styledNodes[styledNodes.length - 1]);
+        sel.removeAllRanges();
+        sel.addRange(newRange);
+      }
     }
   };
 
@@ -460,8 +529,6 @@ export function useEditorFormat() {
     setLineHeight,
     editorWidth,
     setEditorWidth,
-    editorThemeOverride,
-    setEditorThemeOverride,
     typewriterMode,
     setTypewriterMode,
     recentFontIds,

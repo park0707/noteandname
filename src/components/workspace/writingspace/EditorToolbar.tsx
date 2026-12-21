@@ -669,7 +669,11 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     execFormat('fontSize', nextSize.toString());
                   }}
                   onMouseDown={e => e.preventDefault()}
-                  className={`p-0.5 hover:bg-white/[0.04] border-b text-gray-500 hover:text-white shrink-0 ${isDark ? 'border-white/[0.08]' : 'border-black/[0.08]'}`}
+                  className={`p-0.5 border-b text-gray-500 shrink-0 ${
+                    isDark
+                      ? 'border-white/[0.08] hover:bg-white/[0.04] hover:text-white'
+                      : 'border-black/[0.08] hover:bg-black/[0.04] hover:text-black'
+                  }`}
                 >
                   <ChevronUp className="w-2.5 h-2.5" />
                 </button>
@@ -680,7 +684,11 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     execFormat('fontSize', nextSize.toString());
                   }}
                   onMouseDown={e => e.preventDefault()}
-                  className="p-0.5 hover:bg-white/[0.04] text-gray-500 hover:text-white shrink-0"
+                  className={`p-0.5 text-gray-500 shrink-0 ${
+                    isDark
+                      ? 'hover:bg-white/[0.04] hover:text-white'
+                      : 'hover:bg-black/[0.04] hover:text-black'
+                  }`}
                 >
                   <ChevronDown className="w-2.5 h-2.5" />
                 </button>

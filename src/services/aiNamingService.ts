@@ -160,6 +160,93 @@ export function resolveTaxonomyAndPhonetics(
   };
 }
 
+export interface RawNamingCandidateItem {
+  name: string;
+  meaning: string;
+  tags?: string[];
+  storySnippet?: string;
+}
+
+const PREFERRED_NAMING_ARRAY_KEYS = [
+  'candidates',
+  'names',
+  'items',
+  'results',
+  'data',
+  'list',
+  'suggestions',
+];
+
+function isValidCandidateArray(val: unknown): val is RawNamingCandidateItem[] {
+  return (
+    Array.isArray(val) &&
+    val.some(
+      item =>
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { name?: unknown }).name === 'string' &&
+        (item as { name: string }).name.trim().length > 0
+    )
+  );
+}
+
+function findCandidateArrayInObject(obj: Record<string, unknown>, depth = 0): RawNamingCandidateItem[] | null {
+  for (const key of PREFERRED_NAMING_ARRAY_KEYS) {
+    const val = obj[key];
+    if (isValidCandidateArray(val)) {
+      return val;
+    }
+  }
+
+  for (const val of Object.values(obj)) {
+    if (isValidCandidateArray(val)) {
+      return val;
+    }
+  }
+
+  if (depth < 2) {
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        const nested = findCandidateArrayInObject(val as Record<string, unknown>, depth + 1);
+        if (nested) return nested;
+      }
+    }
+  }
+
+  return null;
+}
+
+export function extractNamingCandidatesFromJson(rawText: string): RawNamingCandidateItem[] {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const parsed: unknown = JSON.parse(cleaned);
+  let arr: RawNamingCandidateItem[] | null = null;
+
+  if (Array.isArray(parsed)) {
+    arr = parsed as RawNamingCandidateItem[];
+  } else if (parsed && typeof parsed === 'object') {
+    arr = findCandidateArrayInObject(parsed as Record<string, unknown>);
+  }
+
+  if (!arr) {
+    throw new Error('AI 응답에서 작명 후보 목록을 찾을 수 없습니다.');
+  }
+
+  const filtered = arr.filter(
+    item => item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim().length > 0
+  );
+
+  if (filtered.length === 0) {
+    throw new Error('AI 응답에서 유효한 작명 후보를 찾을 수 없습니다.');
+  }
+
+  return filtered;
+}
+
 // ============================================================================
 // 3. 3단계 마이크로 파이프라인 통합 작명 서비스 함수 (Supabase Edge Function `ai-naming` 연동)
 // ============================================================================
@@ -188,23 +275,22 @@ export async function generateNamesWithAI(
   if (onStepProgress) onStepProgress('step3');
 
   try {
-    const res = await invokeAiEdgeFunction<{ name: string; meaning: string; tags?: string[]; storySnippet?: string }[]>(
+    const res = await invokeAiEdgeFunction<RawNamingCandidateItem[]>(
       'ai-naming',
       {
         resolvedContext,
         count: params.count || 8,
       },
-      (rawText: string) => {
-        const parsed = JSON.parse(rawText);
-        return Array.isArray(parsed) ? parsed : (parsed.names || parsed.items || parsed.candidates || []);
-      }
+      extractNamingCandidatesFromJson
     );
 
     const isEnglishExplicitlyRequested = /영어|알파벳|english|latin|로마자|영문/i.test(params.keywords || '');
 
     const candidates: NameCandidate[] = res.data.map((item, idx) => {
-      let candidateName = (item.name || '').trim();
-      const candidateMeaning = (item.meaning || '').trim() + (item.storySnippet ? ` (서사: ${item.storySnippet})` : '');
+      let candidateName = (typeof item.name === 'string' ? item.name : '').trim();
+      const meaningText = typeof item.meaning === 'string' ? item.meaning.trim() : '';
+      const snippetText = typeof item.storySnippet === 'string' ? item.storySnippet.trim() : '';
+      const candidateMeaning = meaningText + (snippetText ? ` (서사: ${snippetText})` : '');
 
       if (!isEnglishExplicitlyRequested) {
         // 만약 한글과 영문 알파벳이 어색하게 섞인 경우 (예: "마르케llu스") -> 알파벳 제거 후 정리
@@ -232,7 +318,9 @@ export async function generateNamesWithAI(
         matchItem: maxSimilarity >= 75 ? matchItemName : undefined,
         category: params.targetCategory,
         subtype: params.subtype,
-        tags: item.tags || [params.targetCategory]
+        tags: Array.isArray(item.tags)
+          ? item.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          : [params.targetCategory]
       };
     });
 
@@ -242,7 +330,7 @@ export async function generateNamesWithAI(
       fallbackReason: res.isFallbackUsed ? `연동 모델: ${res.providerName}` : undefined
     };
   } catch (error: any) {
-    console.error('All AI Providers (Gemini / Groq) failed:', error);
+    console.error('AI Providers (Gemini) failed:', error);
     // 3순위 로컬 콤보 폴백 제거: 실패 시 로컬 엔진으로 대체하지 않고 상위로 에러 전달
     throw error;
   }

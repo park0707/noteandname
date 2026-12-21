@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import { Columns, Rows, X, Plus, ChevronDown } from 'lucide-react';
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import type { LayoutNode, PanelNode } from './layoutUtils';
@@ -11,14 +11,38 @@ import type {
   CharacterHistoryLog,
   ProjectChronologyConfig,
 } from './types';
+import ErrorBoundary from '../ErrorBoundary';
 
-// Import modular components
-import NamingEngineHub from './naming/NamingEngineHub';
-import RelationsMap from './RelationsMap';
-import WorldMap from './WorldMap';
+// Import modular components (집필실 외 대형 모듈은 React.lazy로 코드 분할)
 import WritingSpace from './WritingSpace';
-import ArchiveManager from './ArchiveManager';
-import InfoPage from '../../pages/InfoPage';
+
+const NamingEngineHub = lazy(() => import('./naming/NamingEngineHub'));
+const RelationsMap = lazy(() => import('./RelationsMap'));
+const WorldMap = lazy(() => import('./WorldMap'));
+const ArchiveManager = lazy(() => import('./ArchiveManager'));
+const InfoPage = lazy(() => import('../../pages/InfoPage'));
+
+const FEATURE_LABELS: { [key: string]: string } = {
+  editor: '집필실',
+  archive: '아카이브',
+  history: '아카이브',
+  naming: '작명 엔진',
+  relations: '인물 관계도',
+  worldmap: '세계관 지도',
+  info: '서비스 정보',
+};
+
+function PanelLoadingFallback({ isDark }: { isDark: boolean }) {
+  return (
+    <div
+      className={`flex-1 w-full h-full flex items-center justify-center text-xs font-medium ${
+        isDark ? 'bg-[#0F1012] text-gray-400' : 'bg-[#F0F0F3] text-gray-600'
+      }`}
+    >
+      모듈을 불러오는 중...
+    </div>
+  );
+}
 
 interface WorkspaceLayoutManagerProps {
   layoutTree: LayoutNode;
@@ -388,96 +412,104 @@ function PanelRenderer(props: PanelRendererProps) {
 
       {/* 패널 내부 컨텐츠 영역 */}
       <div className="flex-1 flex flex-col overflow-hidden relative select-text" onClick={handlePanelClick}>
-        {panel.activeFeature === 'editor' && (
-          <WritingSpace
-            selectedProject={selectedProject}
-            setSelectedProject={setSelectedProject}
-            setActiveFeature={handleSetActiveFeature}
-            episodes={episodes}
-            setEpisodes={setEpisodes}
-            selectedEpisodeId={panel.selectedEpisodeId}
-            setSelectedEpisodeId={handleSetSelectedEpisodeId}
-            editorSaveStatus={editorSaveStatus}
-            editorSaveError={editorSaveError}
-            onRetryEpisodeSave={onRetryEpisodeSave}
-            onEnsureEpisodesPersisted={onEnsureEpisodesPersisted}
-            relationNodes={relationNodes}
-            isDark={isDark}
-            targetWordCount={targetWordCount}
-            foreshadowings={foreshadowings}
-            setForeshadowings={setForeshadowings}
-            archiveItems={archiveItems}
-            setArchiveItems={setArchiveItems}
-            characterHistoryLogs={characterHistoryLogs}
-            setCharacterHistoryLogs={setCharacterHistoryLogs}
-            chronologyConfig={chronologyConfig}
-            onChronologyConfigChange={onChronologyConfigChange}
-            onOpenCharacterTimeline={charId => {
-              setCharacterJumpTarget({ characterId: charId, tab: 'timeline' });
-              handleSetActiveFeature('archive');
-            }}
-            isFocusedPanel={isFocused}
-          />
-        )}
-        {(panel.activeFeature === 'archive' || panel.activeFeature === 'history') && (
-          <ArchiveManager
-            isDark={isDark}
-            archiveItems={archiveItems}
-            setArchiveItems={setArchiveItems}
-            projectId={selectedProject.id}
-            relationNodes={relationNodes}
-            setRelationNodes={setRelationNodes}
-            characterHistoryLogs={characterHistoryLogs}
-            setCharacterHistoryLogs={setCharacterHistoryLogs}
-            episodes={episodes}
-            chronologyConfig={chronologyConfig}
-            onOpenEpisode={handleSetSelectedEpisodeId}
-            initialCharacterJumpTarget={characterJumpTarget}
-            onConsumeCharacterJumpTarget={() => setCharacterJumpTarget(null)}
-          />
-        )}
-        {panel.activeFeature === 'naming' && (
-          <NamingEngineHub
-            isDark={isDark}
-            projectId={selectedProject.id}
-            archiveItems={archiveItems}
-            onAddArchiveItem={(newItem: Omit<ArchiveItem, 'id' | 'createdAt' | 'updatedAt'>) => {
-              const fullItem: ArchiveItem = {
-                ...newItem,
-                id: crypto.randomUUID(),
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString()
-              };
-              setArchiveItems(prev => [fullItem, ...prev]);
-            }}
-          />
-        )}
-        {panel.activeFeature === 'relations' && (
-          <RelationsMap
-            isDark={isDark}
-            projectId={selectedProject.id}
-            relationNodes={relationNodes}
-            setRelationNodes={setRelationNodes}
-            archiveItems={archiveItems}
-            setArchiveItems={setArchiveItems}
-          />
-        )}
-        {panel.activeFeature === 'worldmap' && (
-          <WorldMap
-            isDark={isDark}
-            selectedProject={selectedProject}
-            episodes={episodes}
-            relationNodes={relationNodes}
-            foreshadowings={foreshadowings}
-            archiveItems={archiveItems}
-          />
-        )}
-        {panel.activeFeature === 'info' && (
-          <InfoPage
-            themeMode={themeMode}
-            onClose={() => handleSetActiveFeature('editor')}
-          />
-        )}
+        <ErrorBoundary
+          key={`${panel.id}:${panel.activeFeature}:${selectedProject.id}`}
+          scopeLabel={FEATURE_LABELS[panel.activeFeature] || '작업 패널'}
+          isDark={isDark}
+        >
+          <Suspense fallback={<PanelLoadingFallback isDark={isDark} />}>
+            {panel.activeFeature === 'editor' && (
+              <WritingSpace
+                selectedProject={selectedProject}
+                setSelectedProject={setSelectedProject}
+                setActiveFeature={handleSetActiveFeature}
+                episodes={episodes}
+                setEpisodes={setEpisodes}
+                selectedEpisodeId={panel.selectedEpisodeId}
+                setSelectedEpisodeId={handleSetSelectedEpisodeId}
+                editorSaveStatus={editorSaveStatus}
+                editorSaveError={editorSaveError}
+                onRetryEpisodeSave={onRetryEpisodeSave}
+                onEnsureEpisodesPersisted={onEnsureEpisodesPersisted}
+                relationNodes={relationNodes}
+                isDark={isDark}
+                targetWordCount={targetWordCount}
+                foreshadowings={foreshadowings}
+                setForeshadowings={setForeshadowings}
+                archiveItems={archiveItems}
+                setArchiveItems={setArchiveItems}
+                characterHistoryLogs={characterHistoryLogs}
+                setCharacterHistoryLogs={setCharacterHistoryLogs}
+                chronologyConfig={chronologyConfig}
+                onChronologyConfigChange={onChronologyConfigChange}
+                onOpenCharacterTimeline={charId => {
+                  setCharacterJumpTarget({ characterId: charId, tab: 'timeline' });
+                  handleSetActiveFeature('archive');
+                }}
+                isFocusedPanel={isFocused}
+              />
+            )}
+            {(panel.activeFeature === 'archive' || panel.activeFeature === 'history') && (
+              <ArchiveManager
+                isDark={isDark}
+                archiveItems={archiveItems}
+                setArchiveItems={setArchiveItems}
+                projectId={selectedProject.id}
+                relationNodes={relationNodes}
+                setRelationNodes={setRelationNodes}
+                characterHistoryLogs={characterHistoryLogs}
+                setCharacterHistoryLogs={setCharacterHistoryLogs}
+                episodes={episodes}
+                chronologyConfig={chronologyConfig}
+                onOpenEpisode={handleSetSelectedEpisodeId}
+                initialCharacterJumpTarget={characterJumpTarget}
+                onConsumeCharacterJumpTarget={() => setCharacterJumpTarget(null)}
+              />
+            )}
+            {panel.activeFeature === 'naming' && (
+              <NamingEngineHub
+                isDark={isDark}
+                projectId={selectedProject.id}
+                archiveItems={archiveItems}
+                onAddArchiveItem={(newItem: Omit<ArchiveItem, 'id' | 'createdAt' | 'updatedAt'>) => {
+                  const fullItem: ArchiveItem = {
+                    ...newItem,
+                    id: crypto.randomUUID(),
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString()
+                  };
+                  setArchiveItems(prev => [fullItem, ...prev]);
+                }}
+              />
+            )}
+            {panel.activeFeature === 'relations' && (
+              <RelationsMap
+                isDark={isDark}
+                projectId={selectedProject.id}
+                relationNodes={relationNodes}
+                setRelationNodes={setRelationNodes}
+                archiveItems={archiveItems}
+                setArchiveItems={setArchiveItems}
+              />
+            )}
+            {panel.activeFeature === 'worldmap' && (
+              <WorldMap
+                isDark={isDark}
+                selectedProject={selectedProject}
+                episodes={episodes}
+                relationNodes={relationNodes}
+                foreshadowings={foreshadowings}
+                archiveItems={archiveItems}
+              />
+            )}
+            {panel.activeFeature === 'info' && (
+              <InfoPage
+                themeMode={themeMode}
+                onClose={() => handleSetActiveFeature('editor')}
+              />
+            )}
+          </Suspense>
+        </ErrorBoundary>
       </div>
     </div>
   );

@@ -1,17 +1,31 @@
-import { useState } from 'react';
+import { useState, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { AlertConfirmProvider } from './context/AlertConfirmContext';
 import ProtectedRoute from './components/ProtectedRoute';
+import ErrorBoundary from './components/ErrorBoundary';
 
 import Header from './components/Header';
 import Hero from './components/Hero';
 import Features from './components/Features';
-import LoginPage from './pages/LoginPage';
-import SignupPage from './pages/SignupPage';
-import WorkspacePage from './pages/WorkspacePage';
 import Footer from './components/Footer';
-import InfoPage from './pages/InfoPage';
+
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const SignupPage = lazy(() => import('./pages/SignupPage'));
+const WorkspacePage = lazy(() => import('./pages/WorkspacePage'));
+const InfoPage = lazy(() => import('./pages/InfoPage'));
+
+function RouteLoadingFallback({ isDark }: { isDark: boolean }) {
+  return (
+    <div
+      className={`w-full min-h-screen flex items-center justify-center text-xs font-medium ${
+        isDark ? 'bg-[#08090A] text-gray-400' : 'bg-[#F4F4F6] text-gray-600'
+      }`}
+    >
+      화면을 불러오는 중...
+    </div>
+  );
+}
 
 // 랜딩 페이지 레이아웃 (Header + Hero + Features + Footer)
 function LandingPage({ themeMode, setThemeMode }: {
@@ -63,46 +77,50 @@ export default function App() {
       }`}>
       <AuthProvider>
         <AlertConfirmProvider>
-          <BrowserRouter>
-            <Routes>
-              {/* 랜딩 메인 */}
-              <Route
-                path="/"
-                element={<LandingPage themeMode={themeMode} setThemeMode={setThemeMode} />}
-              />
+          <ErrorBoundary scopeLabel="서비스" isDark={themeMode === 'dark'} showHomeButton>
+            <BrowserRouter>
+              <Suspense fallback={<RouteLoadingFallback isDark={themeMode === 'dark'} />}>
+                <Routes>
+                  {/* 랜딩 메인 */}
+                  <Route
+                    path="/"
+                    element={<LandingPage themeMode={themeMode} setThemeMode={setThemeMode} />}
+                  />
 
-              {/* 로그인 */}
-              <Route
-                path="/login"
-                element={<LoginPage themeMode={themeMode} />}
-              />
+                  {/* 로그인 */}
+                  <Route
+                    path="/login"
+                    element={<LoginPage themeMode={themeMode} />}
+                  />
 
-              {/* 회원가입 */}
-              <Route
-                path="/signup"
-                element={<SignupPage themeMode={themeMode} />}
-              />
+                  {/* 회원가입 */}
+                  <Route
+                    path="/signup"
+                    element={<SignupPage themeMode={themeMode} />}
+                  />
 
-              {/* 공개용 서비스 정보 */}
-              <Route
-                path="/info"
-                element={<PublicInfoPage themeMode={themeMode} setThemeMode={setThemeMode} />}
-              />
+                  {/* 공개용 서비스 정보 */}
+                  <Route
+                    path="/info"
+                    element={<PublicInfoPage themeMode={themeMode} setThemeMode={setThemeMode} />}
+                  />
 
-              {/* 워크스페이스 (로그인 필요) */}
-              <Route
-                path="/app"
-                element={
-                  <ProtectedRoute>
-                    <WorkspacePage themeMode={themeMode} />
-                  </ProtectedRoute>
-                }
-              />
+                  {/* 워크스페이스 (로그인 필요) */}
+                  <Route
+                    path="/app"
+                    element={
+                      <ProtectedRoute>
+                        <WorkspacePage themeMode={themeMode} />
+                      </ProtectedRoute>
+                    }
+                  />
 
-              {/* 알 수 없는 경로 → 메인으로 */}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </BrowserRouter>
+                  {/* 알 수 없는 경로 → 메인으로 */}
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </Suspense>
+            </BrowserRouter>
+          </ErrorBoundary>
         </AlertConfirmProvider>
       </AuthProvider>
     </div>

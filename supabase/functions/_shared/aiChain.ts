@@ -268,47 +268,6 @@ async function callGeminiRaw(
   return text;
 }
 
-async function callGroqRaw(
-  apiKey: string,
-  model: string,
-  prompt: string,
-  systemInstruction?: string
-): Promise<string> {
-  const messages: Array<{ role: string; content: string }> = [];
-  if (systemInstruction) {
-    messages.push({ role: 'system', content: systemInstruction });
-  }
-  messages.push({ role: 'user', content: prompt });
-
-  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages,
-      response_format: { type: 'json_object' },
-    }),
-    signal: AbortSignal.timeout(25_000),
-  });
-
-  if (!response.ok) {
-    const errText = (await response.text()).slice(0, 400);
-    throw new Error(`Groq Error (${response.status}) [${model}]: ${errText}`);
-  }
-
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new Error(`Groq [${model}] returned empty content`);
-  }
-  return content;
-}
-
 export async function executeServerMultiAiChain(
   req: Request,
   prompt: string,
@@ -322,10 +281,9 @@ export async function executeServerMultiAiChain(
     Deno.env.get('GEMINI_API_KEY2') ||
     ''
   ).trim();
-  const groqKey = (Deno.env.get('GROQ_API_KEY') || '').trim();
 
-  if (!geminiKey && !groqKey) {
-    console.error('[aiChain] missing GEMINI_API_KEY and GROQ_API_KEY secrets');
+  if (!geminiKey) {
+    console.error('[aiChain] missing GEMINI_API_KEY secret');
     return {
       ok: false,
       response: jsonResponse(
@@ -342,80 +300,37 @@ export async function executeServerMultiAiChain(
 
   const errorsLogged: string[] = [];
 
-  // 1순위: Google AI Studio (Gemini 3.5 Flash Lite -> 3.8 Flash)
-  if (geminiKey) {
+  // Google AI Studio 단일 공급자 2단계 모델 체인 (Gemini 3.5 Flash Lite -> 3.8 Flash)
+  try {
+    const rawText = assertValidJsonPayload(
+      await callGeminiRaw(prompt, geminiKey, 'gemini-3.5-flash-lite', systemInstruction),
+      'Gemini 3.5 Flash Lite'
+    );
+    return {
+      ok: true,
+      rawText,
+      providerName: 'Google Gemini 3.5 Flash Lite',
+      isFallbackUsed: false,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[aiChain] stage 1 failed (Gemini 3.5 Flash Lite):', msg);
+    errorsLogged.push(`Gemini 3.5 Flash Lite: ${msg}`);
     try {
       const rawText = assertValidJsonPayload(
-        await callGeminiRaw(prompt, geminiKey, 'gemini-3.5-flash-lite', systemInstruction),
-        'Gemini 3.5 Flash Lite'
+        await callGeminiRaw(prompt, geminiKey, 'gemini-3.8-flash', systemInstruction),
+        'Gemini 3.8 Flash'
       );
       return {
         ok: true,
         rawText,
-        providerName: 'Google Gemini 3.5 Flash Lite',
-        isFallbackUsed: false,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn('[aiChain] stage 1 failed (Gemini 3.5 Flash Lite):', msg);
-      errorsLogged.push(`Gemini 3.5 Flash Lite: ${msg}`);
-      try {
-        const rawText = assertValidJsonPayload(
-          await callGeminiRaw(prompt, geminiKey, 'gemini-3.8-flash', systemInstruction),
-          'Gemini 3.8 Flash'
-        );
-        return {
-          ok: true,
-          rawText,
-          providerName: 'Google Gemini 3.8 Flash',
-          isFallbackUsed: true,
-        };
-      } catch (err2) {
-        const msg2 = err2 instanceof Error ? err2.message : String(err2);
-        console.warn('[aiChain] stage 2 failed (Gemini 3.8 Flash):', msg2);
-        errorsLogged.push(`Gemini 3.8 Flash: ${msg2}`);
-      }
-    }
-  }
-
-  // 2순위 백업: Groq Cloud (openai/gpt-oss-120b -> llama-3.3-70b-versatile)
-  if (groqKey) {
-    try {
-      const rawText = assertValidJsonPayload(
-        await callGroqRaw(groqKey, 'openai/gpt-oss-120b', prompt, systemInstruction),
-        'Groq GPT-OSS 120B'
-      );
-      return {
-        ok: true,
-        rawText,
-        providerName: 'Groq GPT-OSS 120B (백업망)',
+        providerName: 'Google Gemini 3.8 Flash',
         isFallbackUsed: true,
       };
-    } catch (errOss) {
-      const msgOss = errOss instanceof Error ? errOss.message : String(errOss);
-      console.warn('[aiChain] stage 3 failed (Groq GPT-OSS 120B):', msgOss);
-      errorsLogged.push(`Groq GPT-OSS 120B: ${msgOss}`);
-      try {
-        const rawText = assertValidJsonPayload(
-          await callGroqRaw(
-            groqKey,
-            'llama-3.3-70b-versatile',
-            prompt,
-            systemInstruction
-          ),
-          'Groq LLaMA 3.3 70B'
-        );
-        return {
-          ok: true,
-          rawText,
-          providerName: 'Groq LLaMA 3.3 70B (백업망)',
-          isFallbackUsed: true,
-        };
-      } catch (errLlama) {
-        const msgLlama = errLlama instanceof Error ? errLlama.message : String(errLlama);
-        console.warn('[aiChain] stage 4 failed (Groq LLaMA 3.3 70B):', msgLlama);
-        errorsLogged.push(`Groq LLaMA 3.3: ${msgLlama}`);
-      }
+    } catch (err2) {
+      const msg2 = err2 instanceof Error ? err2.message : String(err2);
+      console.warn('[aiChain] stage 2 failed (Gemini 3.8 Flash):', msg2);
+      errorsLogged.push(`Gemini 3.8 Flash: ${msg2}`);
     }
   }
 

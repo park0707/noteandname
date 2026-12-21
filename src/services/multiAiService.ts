@@ -2,9 +2,9 @@ import { supabase } from '../lib/supabase';
 
 // ============================================================================
 // Server-Proxied Multi-AI Client (Supabase Edge Functions)
-// - 브라우저 번들에 AI API 키(Gemini / Groq)를 일절 포함하지 않습니다.
-// - 실제 API 키와 프롬프트 조립, 4단계 폴백 체인(Gemini 3.5 Flash Lite -> 3.6 Flash
-//   -> Groq GPT-OSS 120B -> LLaMA 3.3 70B)은 Supabase Edge Function에서 실행됩니다.
+// - 브라우저 번들에 AI API 키(Gemini)를 일절 포함하지 않습니다.
+// - 실제 API 키와 프롬프트 조립, Google AI Studio 단일 공급자 2단계 모델 체인
+//   (Gemini 3.5 Flash Lite -> 3.8 Flash)은 Supabase Edge Function에서 실행됩니다.
 // ============================================================================
 
 export type AiEdgeFunctionName = 'ai-naming' | 'ai-character-extract';

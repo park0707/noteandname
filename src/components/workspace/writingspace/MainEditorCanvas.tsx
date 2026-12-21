@@ -15,7 +15,7 @@ interface MainEditorCanvasProps {
   handleContentInput: () => void;
   saveSelection: () => void;
   handleTitleChange: (title: string) => void;
-  editorTheme: string;
+  editorTheme?: 'dark' | 'light';
   effectiveStoryYear?: number | null;
   isInheritedStoryYear?: boolean;
   calendarEraName?: string;
@@ -25,6 +25,7 @@ interface MainEditorCanvasProps {
 
 export default function MainEditorCanvas(props: MainEditorCanvasProps) {
   const {
+    isDark,
     activeEpisode,
     editorFontFamily,
     lineHeight,
@@ -41,6 +42,8 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
     onUpdateCalendarEraName,
     onUpdateEpisodeChronology,
   } = props;
+
+  const isLightTheme = editorTheme ? editorTheme === 'light' : !isDark;
 
   const [isEditingEraName, setIsEditingEraName] = useState(false);
   const [eraNameDraft, setEraNameDraft] = useState(calendarEraName || '');
@@ -147,7 +150,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
             onChange={e => handleTitleChange(e.target.value)}
             placeholder="제목 없음"
             className={`w-full min-w-0 text-xl sm:text-[28px] font-heading font-bold bg-transparent outline-none border-b border-transparent focus:border-[#5E6AD2]/50 pb-2 transition-all ${
-              editorTheme === 'light' ? 'text-black placeholder-gray-300' : editorTheme === 'sepia' ? 'text-[#5B4636] placeholder-[#B5A58A]' : 'text-white placeholder-gray-700'
+              isLightTheme ? 'text-black placeholder-gray-300' : 'text-white placeholder-gray-700'
             }`}
           />
 
@@ -157,11 +160,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               data-chronology-bar="true"
               style={{ fontFamily: 'var(--font-body)' }}
               className={`mt-2 flex items-center gap-2 flex-wrap min-w-0 text-[11px] ${
-                editorTheme === 'light'
-                  ? 'text-gray-500'
-                  : editorTheme === 'sepia'
-                  ? 'text-[#7C6652]'
-                  : 'text-gray-400'
+                isLightTheme ? 'text-gray-500' : 'text-gray-400'
               }`}
             >
               {isEditingEraName && onUpdateCalendarEraName ? (
@@ -189,10 +188,8 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
                     onBlur={commitEraNameEdit}
                     placeholder="연호명 (예: 성광력, 제국력)"
                     className={`w-28 sm:w-36 max-w-full min-w-0 px-2 py-0.5 rounded-md border text-[11px] font-semibold outline-none transition-colors ${
-                      editorTheme === 'light'
+                      isLightTheme
                         ? 'bg-white border-[#5E6AD2] text-gray-900'
-                        : editorTheme === 'sepia'
-                        ? 'bg-[#FAF0DD] border-[#5E6AD2] text-[#5B4636]'
                         : 'bg-[#181920] border-[#5E6AD2] text-white'
                     }`}
                   />
@@ -219,10 +216,8 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
                   }}
                   title="클릭하여 연도 이름(기원 연호) 직접 수정"
                   className={`group inline-flex items-center gap-1 px-1.5 py-0.5 -ml-1.5 rounded-md font-semibold transition-colors cursor-pointer ${
-                    editorTheme === 'light'
+                    isLightTheme
                       ? 'hover:bg-black/[0.05] hover:text-gray-900'
-                      : editorTheme === 'sepia'
-                      ? 'hover:bg-[#EBDCB9]/80 hover:text-[#5B4636]'
                       : 'hover:bg-white/[0.06] hover:text-white'
                   }`}
                 >
@@ -253,10 +248,8 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
                 }
                 title="비워두면 직전 회차 또는 작품 기준 연도를 자동 상속합니다"
                 className={`w-20 sm:w-24 max-w-full min-w-0 px-2 py-0.5 rounded-md border text-[11px] font-medium outline-none transition-colors ${
-                  editorTheme === 'light'
+                  isLightTheme
                     ? 'bg-black/[0.03] border-black/[0.08] text-gray-800 focus:border-[#5E6AD2]'
-                    : editorTheme === 'sepia'
-                    ? 'bg-[#EBDCB9]/60 border-[#D3C2A0] text-[#5B4636] focus:border-[#5E6AD2]'
                     : 'bg-white/[0.03] border-white/[0.08] text-gray-200 focus:border-[#5E6AD2]'
                 }`}
               />
@@ -271,10 +264,8 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
                 }}
                 placeholder="보조 시점 메모 (예: 봄, 3년 후)"
                 className={`w-36 sm:w-44 min-w-[96px] max-w-full px-2 py-0.5 rounded-md border text-[11px] font-medium outline-none transition-colors ${
-                  editorTheme === 'light'
+                  isLightTheme
                     ? 'bg-black/[0.03] border-black/[0.08] text-gray-800 focus:border-[#5E6AD2]'
-                    : editorTheme === 'sepia'
-                    ? 'bg-[#EBDCB9]/60 border-[#D3C2A0] text-[#5B4636] focus:border-[#5E6AD2]'
                     : 'bg-white/[0.03] border-white/[0.08] text-gray-200 focus:border-[#5E6AD2]'
                 }`}
               />

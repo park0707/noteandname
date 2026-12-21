@@ -23,7 +23,7 @@
 ### 1-2. 백엔드 및 BaaS (Supabase) 스택
 *   **Supabase Database (PostgreSQL / pgvector)**: 원고 에피소드 저장, 캐릭터 설정 및 RAG용 임베딩 데이터(pgvector) 통합 관리.
 *   **Supabase Realtime**: Tauri 데스크톱 위젯과 웹 브라우저 에디터 간의 작성 내용 실시간 데이터 양방향 싱크.
-*   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY`, `GROQ_API_KEY`) 서버 은닉, 프롬프트 서버 조립 및 4단계 멀티 AI 폴백 실행(`ai-naming`, `ai-character-extract` — `verify_jwt` + `auth.getUser` 실사용자 이중 검증).
+*   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY`) 서버 은닉, 허용 오리진 CORS 제한(고정 4개 + `ALLOWED_ORIGINS`), 사용자별 레이트 리밋(`15/60s`), 프롬프트 서버 조립 및 Google AI Studio 단일 공급자 2단계 모델 체인(`Gemini 3.5 Flash Lite → 3.8 Flash`) 실행(`ai-naming`, `ai-character-extract` — `verify_jwt` + `auth.getUser` 실사용자 이중 검증).
 *   **Supabase Auth**: 이메일/비밀번호 및 소셜(Google, Kakao) OAuth 인증 제공.
 
 ---
@@ -443,5 +443,13 @@ CREATE TABLE IF NOT EXISTS public.nodes (
 - **[완료 — 2026-12-18] `trash_episodes` 레거시 테이블 `DROP`**:
   - 마이그레이션 `drop_legacy_trash_episodes` (`20261218092612`) 적용 완료 (`DROP TABLE IF EXISTS public.trash_episodes;`, `CASCADE` 미사용).
   - 사전 감사에서 확인된 잔여 1행(`18eea738-27f9-4254-87ad-d2d15181df3f`, 0자)은 `public.episodes`에 동일 ID로 기이관 완료 상태였으며, 외부 의존성(Inbound FK·뷰·함수·트리거·Realtime) 및 `src/`·`supabase/functions/` 코드 참조 모두 `0`건 확인.
+
+- **[완료 — 2026-12-19] AI 서버 Google Gemini 단일화 및 Groq 백업망 폐기 · CORS 보안 정책 확정**:
+  - **결정 사항**: 운영 관리 비용·키/결제 이중화·Groq 무료 티어 한도(`8,000 TPM` 병목 및 4차 `llama-3.3-70b-versatile` 무료 종료)·JSON 래핑 불일치 문제를 종합 분석해 **Google AI Studio 단일 공급자 2단계 모델 체인(`Gemini 3.5 Flash Lite → Gemini 3.8 Flash`)**으로 단순화하고 `aiChain.ts`에서 Groq 백업망 및 `GROQ_API_KEY` 의존성을 제거함(`ai-naming`, `ai-character-extract` v5 재배포).
+  - **CORS 보안 정책**: 임의 외부 도메인·Vercel Preview 와일드카드 허용을 배제하고 고정 허용 오리진 4개(`noteandname-phj030707s-projects.vercel.app`, `noteandname.vercel.app`, `localhost:5173`, `127.0.0.1:5173`) + 필요 시 `ALLOWED_ORIGINS` 시크릿 수동 등록 원칙을 유지.
+  - **운영 권장(상용 오픈 시)**: 작가 미공개 원고의 모델 학습 제외(프라이버시 보장) 및 Flash-Lite 한도 확장(~4,000 RPM)을 위해 Google AI Studio Pay-as-you-go(월 예산 상한 알림 설정) 연결 권장.
+- **[완료 — 2026-12-19] 집필실 단독 4종 테마 오버라이드(`editorThemeOverride` · `sepia` · `gray`) 폐기 및 레거시 제거**:
+  - **결정 사항**: 집필실 내부만 독립적으로 4가지 테마(`dark`/`light`/`sepia`/`gray`)로 전환하는 기존 기획을 폐기하고, **앱 전역 시스템 다크/라이트 모드(`isDark`)에 의해서만 단일 결정**되도록 정책을 확정함.
+  - **정리 범위**: `useEditorFormat.ts`의 `editorThemeOverride`/`setEditorThemeOverride` 및 `novelflow_editor_themeoverride` 저장 로직, `WritingSpace.tsx`·`MainEditorCanvas.tsx`의 `sepia`/`gray` 분기를 제거하고 `EditorToolbar.tsx` 폰트 크기 버튼의 라이트 모드 대비(`hover:text-white` → `isDark` 분기)를 보정함.
 
 이 문서는 개발 및 리팩토링 진행 시 모든 소스 파일의 위치와 상호 의존 관계의 지침서로 활용됩니다.
