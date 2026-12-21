@@ -276,11 +276,7 @@ export async function executeServerMultiAiChain(
   | { ok: true; rawText: string; providerName: string; isFallbackUsed: boolean }
   | { ok: false; response: Response }
 > {
-  const geminiKey = (
-    Deno.env.get('GEMINI_API_KEY') ||
-    Deno.env.get('GEMINI_API_KEY2') ||
-    ''
-  ).trim();
+  const geminiKey = (Deno.env.get('GEMINI_API_KEY') || '').trim();
 
   if (!geminiKey) {
     console.error('[aiChain] missing GEMINI_API_KEY secret');
