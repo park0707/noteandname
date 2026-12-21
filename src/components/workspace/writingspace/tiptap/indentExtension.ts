@@ -26,7 +26,7 @@ declare module '@tiptap/core' {
 /**
  * paragraph / heading 노드에 indent 속성(margin-left)과
  * indent() / outdent() 커맨드를 추가하는 TipTap 커스텀 확장입니다.
- * 기존 execCommand('indent')의 <blockquote> 오남용을 대체합니다.
+ * 기존 구형 들여쓰기 명령의 `<blockquote>` 오남용을 대체합니다.
  */
 export const Indent = Extension.create<IndentOptions>({
   name: 'indent',

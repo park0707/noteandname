@@ -218,9 +218,12 @@ const domParser = typeof window !== 'undefined' ? new DOMParser() : null;
 // 단어 단위 고속 Myers Diff 알고리즘 (jsdiff 기반 O((N+M)D) + 대용량 최악 케이스 maxEditLength/라인 폴백)
 export function diffWords(oldStr: string, newStr: string): { type: 'added' | 'removed' | 'common'; value: string }[] {
   const cleanHtml = (html: string) => {
-    if (!domParser) return html.replace(/<[^>]*>/g, '');
-    const doc = domParser.parseFromString(html, 'text/html');
-    return doc.body.textContent || '';
+    const withBreaks = html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|h[1-6]|li|blockquote)>/gi, '\n');
+    if (!domParser) return withBreaks.replace(/<[^>]*>/g, '').replace(/\u200B/g, '').trimEnd();
+    const doc = domParser.parseFromString(withBreaks, 'text/html');
+    return (doc.body.textContent || '').replace(/\u200B/g, '').trimEnd();
   };
 
   const oldClean = cleanHtml(oldStr);

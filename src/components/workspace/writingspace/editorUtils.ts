@@ -139,80 +139,8 @@ export const convertHtmlToMarkdown = (html: string): string => {
 };
 
 // ============================================================================
-// DOM 무변이(Zero-Mutation) 텍스트 검색·하이라이트 및 HTML 태그 보호 치환 유틸리티
+// 블록 평문 캐시 기반 전체 문서 검색 카운팅 및 HTML 태그 보호 일괄 치환 유틸리티
 // ============================================================================
-
-const activeSearchMatchRangesByInstance: { [instanceId: string]: Range[] } = {};
-const activeSearchActiveRangeByInstance: { [instanceId: string]: Range | null } = {};
-
-function flushGlobalSearchHighlights(): void {
-  if (typeof window === 'undefined' || typeof CSS === 'undefined') return;
-  const cssWithHighlights = CSS as unknown as {
-    highlights?: {
-      set: (name: string, highlight: unknown) => void;
-      delete: (name: string) => void;
-    };
-  };
-  const HighlightCtor = (window as unknown as {
-    Highlight?: new (...ranges: Range[]) => unknown;
-  }).Highlight;
-
-  if (!cssWithHighlights.highlights || !HighlightCtor) return;
-
-  const mergedMatches: Range[] = [];
-  Object.keys(activeSearchMatchRangesByInstance).forEach(key => {
-    const list = activeSearchMatchRangesByInstance[key];
-    if (list && list.length > 0) {
-      mergedMatches.push(...list);
-    }
-  });
-
-  const mergedActive: Range[] = [];
-  Object.keys(activeSearchActiveRangeByInstance).forEach(key => {
-    const r = activeSearchActiveRangeByInstance[key];
-    if (r) {
-      mergedActive.push(r);
-    }
-  });
-
-  if (mergedMatches.length === 0) {
-    cssWithHighlights.highlights.delete('novelflow-search-match');
-  } else {
-    cssWithHighlights.highlights.set('novelflow-search-match', new HighlightCtor(...mergedMatches));
-  }
-
-  if (mergedActive.length === 0) {
-    cssWithHighlights.highlights.delete('novelflow-search-active');
-  } else {
-    cssWithHighlights.highlights.set('novelflow-search-active', new HighlightCtor(...mergedActive));
-  }
-}
-
-export const syncSearchCssHighlights = (
-  instanceId: string,
-  allRanges: Range[],
-  activeRange: Range | null
-): void => {
-  if (allRanges.length > 0) {
-    activeSearchMatchRangesByInstance[instanceId] = allRanges;
-  } else {
-    delete activeSearchMatchRangesByInstance[instanceId];
-  }
-
-  if (activeRange) {
-    activeSearchActiveRangeByInstance[instanceId] = activeRange;
-  } else {
-    delete activeSearchActiveRangeByInstance[instanceId];
-  }
-
-  flushGlobalSearchHighlights();
-};
-
-export const clearSearchCssHighlights = (instanceId: string): void => {
-  delete activeSearchMatchRangesByInstance[instanceId];
-  delete activeSearchActiveRangeByInstance[instanceId];
-  flushGlobalSearchHighlights();
-};
 
 export const escapeRegExp = (str: string): string =>
   str.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
@@ -337,56 +265,6 @@ function collectBlockTextSegments(root: HTMLElement): BlockTextSegment[] {
 
   return segments;
 }
-
-/**
- * 컨테이너 내부에서 인라인 태그로 분절된 텍스트(<b>주</b>인공 등)까지 포함해
- * 검색어와 일치하는 모든 Range를 수집합니다. (문단/블록 경계 교차 매칭은 방지)
- */
-export const findTextRangesInElement = (container: HTMLElement, query: string): Range[] => {
-  if (!query) return [];
-  const ranges: Range[] = [];
-  const regex = new RegExp(escapeRegExp(query), 'gi');
-  const segments = collectBlockTextSegments(container);
-
-  for (const seg of segments) {
-    regex.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(seg.text)) !== null) {
-      if (match[0].length === 0) {
-        regex.lastIndex += 1;
-        continue;
-      }
-      const matchStart = match.index;
-      const matchEnd = matchStart + match[0].length;
-
-      let startRun: TextSegmentRun | null = null;
-      let endRun: TextSegmentRun | null = null;
-      for (let i = 0; i < seg.runs.length; i++) {
-        const run = seg.runs[i];
-        if (!startRun && run.end > matchStart && run.start <= matchStart) {
-          startRun = run;
-        }
-        if (run.start < matchEnd && run.end >= matchEnd) {
-          endRun = run;
-          break;
-        }
-      }
-
-      if (startRun && endRun) {
-        try {
-          const range = document.createRange();
-          range.setStart(startRun.node, getRunLocalStartOffset(startRun, matchStart));
-          range.setEnd(endRun.node, getRunLocalEndOffset(endRun, matchEnd));
-          ranges.push(range);
-        } catch {
-          // 오프셋 예외 방어
-        }
-      }
-    }
-  }
-
-  return ranges;
-};
 
 const editorHtmlParser = typeof window !== 'undefined' ? new DOMParser() : null;
 
@@ -569,32 +447,6 @@ export const replaceAllTextInHtml = (
     count: totalReplaced,
     plainTextLength,
   };
-};
-
-/**
- * 에디터 스크롤 컨테이너 내부에서 활성 검색 Range가 화면에 잘 보이도록 스크롤합니다.
- */
-export const scrollRangeIntoEditorView = (editorEl: HTMLElement, range: Range): void => {
-  const rect = range.getBoundingClientRect();
-  if (!rect || (rect.top === 0 && rect.bottom === 0)) return;
-
-  const scrollContainer = editorEl.closest('.editor-scroll-container') as HTMLElement | null;
-  if (!scrollContainer) return;
-
-  const containerRect = scrollContainer.getBoundingClientRect();
-  const topMargin = 72;
-  const bottomMargin = 72;
-
-  if (rect.top < containerRect.top + topMargin || rect.bottom > containerRect.bottom - bottomMargin) {
-    const targetTop = Math.max(
-      0,
-      scrollContainer.scrollTop + (rect.top - containerRect.top) - containerRect.height * 0.35
-    );
-    scrollContainer.scrollTo({
-      top: targetTop,
-      behavior: 'smooth',
-    });
-  }
 };
 
 export interface ClampedPopoverPosition {

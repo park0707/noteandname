@@ -408,8 +408,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const handleExportDocument = (format: 'txt' | 'md' | 'docx') => {
     const scopeRoot: ParentNode = containerRef?.current ?? document;
     const editorCanvas = scopeRoot.querySelector('.novela-editor-content');
+    const hasLiveEditor = Boolean(editor && !editor.isDestroyed);
     const htmlContent =
-      editor && !editor.isDestroyed
+      hasLiveEditor && editor
         ? editor.getHTML()
         : editorCanvas?.innerHTML ?? null;
     if (htmlContent === null) {
@@ -417,7 +418,10 @@ export default function EditorToolbar(props: EditorToolbarProps) {
       return;
     }
     const titleInput = scopeRoot.querySelector('input[placeholder="제목 없음"]') as HTMLInputElement | null;
-    const docTitle = (titleInput?.value || 'Untitled').trim();
+    const activeEpTitle = selectedEpisodeId
+      ? episodes.find(ep => ep.id === selectedEpisodeId)?.title
+      : undefined;
+    const docTitle = (titleInput?.value || activeEpTitle || 'Untitled').trim();
     const escapedDocTitle = docTitle
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
@@ -427,17 +431,26 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     let blob: Blob;
     let extension = '';
     if (format === 'txt') {
-      let txt = htmlContent;
-      txt = txt.replace(/<br\s*\/?>/gi, '\n');
-      txt = txt.replace(/<\/p>/gi, '\n\n');
-      txt = txt.replace(/<\/div>/gi, '\n\n');
-      txt = txt.replace(/<[^>]*>/g, '');
-      txt = txt.replace(/&nbsp;/g, ' ')
-               .replace(/&lt;/g, '<')
-               .replace(/&gt;/g, '>')
-               .replace(/&amp;/g, '&')
-               .replace(/&quot;/g, '"');
-      blob = new Blob([txt.trim()], { type: 'text/plain;charset=utf-8' });
+      let txt: string;
+      if (hasLiveEditor && editor) {
+        txt = editor.getText({ blockSeparator: '\n\n' }).replace(/\u200B/g, '').trim();
+      } else {
+        txt = htmlContent;
+        txt = txt.replace(/<br\s*\/?>/gi, '\n');
+        txt = txt.replace(/<\/p>/gi, '\n\n');
+        txt = txt.replace(/<\/div>/gi, '\n\n');
+        txt = txt.replace(/<[^>]*>/g, '');
+        txt = txt
+          .replace(/&nbsp;/g, ' ')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"')
+          .replace(/&#0?39;/g, "'")
+          .replace(/\u200B/g, '')
+          .trim();
+      }
+      blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
       extension = 'txt';
     } else if (format === 'md') {
       const markdown = convertHtmlToMarkdown(htmlContent);

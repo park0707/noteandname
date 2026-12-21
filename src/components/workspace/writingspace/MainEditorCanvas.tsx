@@ -1,10 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
-import type { RefObject, ClipboardEvent } from 'react';
+import type { RefObject } from 'react';
 import { EditorContent } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import { Calendar, Edit3, Check } from 'lucide-react';
 import type { Episode } from '../types';
-import { sanitizeEditorHtml } from '../../../lib/htmlSanitizer';
 
 interface MainEditorCanvasProps {
   isDark: boolean;
@@ -36,8 +35,8 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
     editorWidth,
     editorRef,
     editor,
-    handleContentInput,
-    saveSelection,
+    handleContentInput: _handleContentInput,
+    saveSelection: _saveSelection,
     handleTitleChange,
     editorTheme,
     effectiveStoryYear,
@@ -116,46 +115,6 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
       editorRef.current = null;
     };
   }, [editor, editorRef]);
-
-  const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
-    const pastedHtml = e.clipboardData?.getData('text/html') || '';
-    const pastedText = e.clipboardData?.getData('text/plain') || '';
-    if (!pastedHtml && !pastedText) return;
-
-    // 순수 악성 HTML이 빈 문자열로 살균되고 text/plain도 비어 있는 경우에도 브라우저 기본 붙여넣기(XSS 우회)를 원천 차단
-    e.preventDefault();
-    const cleanHtml = pastedHtml ? sanitizeEditorHtml(pastedHtml) : '';
-
-    if (cleanHtml.trim().length > 0) {
-      const inserted = document.execCommand('insertHTML', false, cleanHtml);
-      if (!inserted) {
-        const sel = window.getSelection();
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0);
-          range.deleteContents();
-          const frag = range.createContextualFragment(cleanHtml);
-          range.insertNode(frag);
-          range.collapse(false);
-        }
-        handleContentInput();
-      }
-      return;
-    }
-
-    if (pastedText) {
-      const inserted = document.execCommand('insertText', false, pastedText);
-      if (!inserted) {
-        const sel = window.getSelection();
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0);
-          range.deleteContents();
-          range.insertNode(document.createTextNode(pastedText));
-          range.collapse(false);
-        }
-        handleContentInput();
-      }
-    }
-  };
 
   return (
     <div
@@ -374,17 +333,19 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               padding-left: 1.5rem;
               margin: 0.5rem 0;
             }
-            ::highlight(novelflow-char-entity) {
+            .novela-editor-content .novelflow-entity-highlight {
               text-decoration-line: underline;
               text-decoration-style: dotted;
               text-decoration-color: rgba(94, 106, 210, 0.65);
               text-underline-offset: 3px;
             }
-            ::highlight(novelflow-search-match) {
+            .novela-editor-content .novelflow-search-match {
               background-color: rgba(250, 204, 21, 0.28);
+              border-radius: 2px;
             }
-            ::highlight(novelflow-search-active) {
+            .novela-editor-content .novelflow-search-active {
               background-color: rgba(249, 115, 22, 0.55);
+              border-radius: 2px;
             }
           `}</style>
           {editor ? (
@@ -392,14 +353,6 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
           ) : (
             <div
               ref={editorRef}
-              contentEditable
-              spellCheck={true}
-              data-placeholder="내용을 입력하세요..."
-              onInput={handleContentInput}
-              onPaste={handlePaste}
-              onBlur={saveSelection}
-              onMouseUp={saveSelection}
-              onKeyUp={saveSelection}
               className="w-full h-auto outline-none font-serif min-h-[400px] novela-editor-content"
             />
           )}

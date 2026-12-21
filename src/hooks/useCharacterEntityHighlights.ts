@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import type { RefObject } from 'react';
+import type { Editor } from '@tiptap/core';
 import type {
   ArchiveItem,
   CharacterHistoryLog,
@@ -8,53 +9,12 @@ import type {
   ProjectChronologyConfig,
   ResolvedCharacterSnapshot,
 } from '../components/workspace/types';
+import {
+  setEntityHighlightConfig,
+  isValidKoreanTokenBoundary,
+} from '../components/workspace/writingspace/tiptap/entityHighlightExtension';
 
-// 화면 분할(Split View) 다중 에디터 동시 렌더링 시 하이라이트 덮어쓰기 방지용 전역 레지스트리
-const activeHighlightRangesByInstance: { [instanceId: string]: Range[] } = {};
-
-function syncGlobalCssHighlights() {
-  if (typeof window === 'undefined' || typeof CSS === 'undefined') return;
-  const cssWithHighlights = CSS as unknown as {
-    highlights?: {
-      set: (name: string, highlight: unknown) => void;
-      delete: (name: string) => void;
-    };
-  };
-  const HighlightCtor = (window as unknown as {
-    Highlight?: new (...ranges: Range[]) => unknown;
-  }).Highlight;
-
-  if (!cssWithHighlights.highlights || !HighlightCtor) return;
-
-  const mergedRanges: Range[] = [];
-  Object.keys(activeHighlightRangesByInstance).forEach(key => {
-    const list = activeHighlightRangesByInstance[key];
-    if (list && list.length > 0) {
-      mergedRanges.push(...list);
-    }
-  });
-
-  if (mergedRanges.length === 0) {
-    cssWithHighlights.highlights.delete('novelflow-char-entity');
-  } else {
-    cssWithHighlights.highlights.set('novelflow-char-entity', new HighlightCtor(...mergedRanges));
-  }
-}
-
-// 한국어 조사 및 호칭 접미사 허용 집합 (우측 경계 검증용)
-const VALID_KOREAN_PARTICLES = new Set([
-  '은', '는', '이', '가', '을', '를', '의', '에', '에게', '에게서', '에겐', '에게도', '에게는', '에게만',
-  '한테', '한테서', '한테도', '께', '께서', '께서는', '도', '만', '과', '와', '이랑', '랑',
-  '로', '으로', '로서', '로써', '으로서', '으로써', '로부터', '으로부터', '로도', '으로도', '로는', '으로는',
-  '마저', '조차', '부터', '까지', '밖에', '처럼', '같이', '보다', '마다',
-  '이나', '나', '이든', '든', '이라도', '라도', '이란', '란', '이라는', '라는', '이야말로', '야말로',
-  '야', '아', '이여', '여', '이시여', '이다', '이었다', '였다', '이고', '이며', '이지만', '이라서', '여서',
-  '인가', '이냐', '이니', '이라', '이라고', '라고',
-  '씨', '님', '군', '양', '공', '경', '님께', '님은', '님이', '님을', '님의', '씨의', '씨는', '씨가',
-]);
-
-const HANGUL_SYLLABLE_RE = /[가-힣]/;
-const WORD_CHAR_RE = /[가-힣A-Za-z0-9]/;
+export { isValidKoreanTokenBoundary };
 
 export function extractMatchTokens(item: ArchiveItem): string[] {
   const rawName = item.name.trim();
@@ -64,34 +24,6 @@ export function extractMatchTokens(item: ArchiveItem): string[] {
     .filter(t => t.length >= 1);
 
   return Array.from(new Set(candidates));
-}
-
-export function isValidKoreanTokenBoundary(text: string, startIdx: number, endIdx: number): boolean {
-  if (startIdx > 0 && WORD_CHAR_RE.test(text[startIdx - 1])) {
-    return false;
-  }
-  if (endIdx >= text.length) {
-    return true;
-  }
-  const nextChar = text[endIdx];
-  if (!WORD_CHAR_RE.test(nextChar)) {
-    return true;
-  }
-  if (!HANGUL_SYLLABLE_RE.test(nextChar)) {
-    return false;
-  }
-
-  // 우측에 이어지는 연속 한글 음절 추출 후 조사 여부 확인
-  let cursor = endIdx;
-  while (cursor < text.length && HANGUL_SYLLABLE_RE.test(text[cursor]) && cursor - endIdx < 5) {
-    cursor++;
-  }
-  const trailingHangul = text.slice(endIdx, cursor);
-  // 이어지는 단어가 5글자 이상이면 일반 복합어일 확률이 높으므로 차단
-  if (cursor < text.length && HANGUL_SYLLABLE_RE.test(text[cursor])) {
-    return false;
-  }
-  return VALID_KOREAN_PARTICLES.has(trailingHangul);
 }
 
 /**
@@ -388,11 +320,6 @@ export function resolveCharacterSnapshot(
   };
 }
 
-interface MatchedEntityRange {
-  range: Range;
-  characterId: string;
-}
-
 export interface HoveredCharacterTooltipState {
   snapshot: ResolvedCharacterSnapshot;
   anchorRect: {
@@ -406,6 +333,7 @@ export interface HoveredCharacterTooltipState {
 
 interface UseCharacterEntityHighlightsParams {
   editorRef: RefObject<HTMLDivElement | null>;
+  editor?: Editor | null;
   enabled: boolean;
   activeEpisodeId: string | null;
   activeEpisodeContent: string;
@@ -418,23 +346,21 @@ interface UseCharacterEntityHighlightsParams {
 
 export function useCharacterEntityHighlights({
   editorRef,
+  editor = null,
   enabled,
   activeEpisodeId,
-  activeEpisodeContent,
+  activeEpisodeContent: _activeEpisodeContent,
   activeEpisodeIndex,
   orderedEpisodes,
   archiveItems,
   characterHistoryLogs,
   chronologyConfig,
 }: UseCharacterEntityHighlightsParams) {
-  const instanceIdRef = useRef<string>(`hl-${Math.random().toString(36).slice(2, 10)}`);
   const isComposingRef = useRef<boolean>(false);
-  const matchedRangesRef = useRef<MatchedEntityRange[]>([]);
   const hoverIntentTimerRef = useRef<number | null>(null);
   const hideGraceTimerRef = useRef<number | null>(null);
-  const compositionEndTimerRef = useRef<number | null>(null);
   const isPointerInCardRef = useRef<boolean>(false);
-  const pendingHoverRangeRef = useRef<Range | null>(null);
+  const pendingHoverElRef = useRef<HTMLElement | null>(null);
 
   const [hoveredState, setHoveredState] = useState<HoveredCharacterTooltipState | null>(null);
 
@@ -458,6 +384,24 @@ export function useCharacterEntityHighlights({
     [orderedEpisodes, activeEpisodeIndex, chronologyConfig]
   );
 
+  // 호버 스냅샷 계산에 필요한 최신 참조를 ref로 보관해 200ms 타이핑마다 DOM 리스너가 재등록되는 현상 차단
+  const resolveCtxRef = useRef({
+    trackedEntities,
+    characterHistoryLogs,
+    orderedEpisodes,
+    activeEpisodeIndex,
+    effectiveYear,
+    chronologyConfig,
+  });
+  resolveCtxRef.current = {
+    trackedEntities,
+    characterHistoryLogs,
+    orderedEpisodes,
+    activeEpisodeIndex,
+    effectiveYear,
+    chronologyConfig,
+  };
+
   const clearTimers = useCallback(() => {
     if (hoverIntentTimerRef.current !== null) {
       window.clearTimeout(hoverIntentTimerRef.current);
@@ -467,11 +411,7 @@ export function useCharacterEntityHighlights({
       window.clearTimeout(hideGraceTimerRef.current);
       hideGraceTimerRef.current = null;
     }
-    if (compositionEndTimerRef.current !== null) {
-      window.clearTimeout(compositionEndTimerRef.current);
-      compositionEndTimerRef.current = null;
-    }
-    pendingHoverRangeRef.current = null;
+    pendingHoverElRef.current = null;
   }, []);
 
   const dismissTooltipImmediately = useCallback(() => {
@@ -480,104 +420,47 @@ export function useCharacterEntityHighlights({
     setHoveredState(null);
   }, [clearTimers]);
 
-  // DOM 변이 없는 TreeWalker 스캔 및 CSS.highlights 등록
-  const scanEditorTextNodes = useCallback(() => {
-    const instanceId = instanceIdRef.current;
-    const editorEl = editorRef.current;
-
-    if (!enabled || !editorEl || sortedDictionary.length === 0 || isComposingRef.current) {
-      if (!enabled || !editorEl || sortedDictionary.length === 0) {
-        matchedRangesRef.current = [];
-        delete activeHighlightRangesByInstance[instanceId];
-        syncGlobalCssHighlights();
-        setHoveredState(null);
-      }
-      return;
-    }
-
-    const collected: MatchedEntityRange[] = [];
-    const walker = document.createTreeWalker(editorEl, NodeFilter.SHOW_TEXT);
-    let currentNode = walker.nextNode();
-
-    while (currentNode) {
-      const textNode = currentNode as Text;
-      const text = textNode.nodeValue || '';
-      const len = text.length;
-
-      if (len > 0) {
-        let pos = 0;
-        while (pos < len) {
-          let matchedEntry: { token: string; characterId: string } | null = null;
-
-          for (let d = 0; d < sortedDictionary.length; d++) {
-            const entry = sortedDictionary[d];
-            const tLen = entry.token.length;
-            if (pos + tLen <= len && text.startsWith(entry.token, pos)) {
-              if (isValidKoreanTokenBoundary(text, pos, pos + tLen)) {
-                matchedEntry = entry;
-                break;
-              }
-            }
-          }
-
-          if (matchedEntry) {
-            try {
-              const range = document.createRange();
-              range.setStart(textNode, pos);
-              range.setEnd(textNode, pos + matchedEntry.token.length);
-              collected.push({ range, characterId: matchedEntry.characterId });
-            } catch {
-              // Range 생성 중 노드 오프셋 불일치 방어
-            }
-            pos += matchedEntry.token.length;
-          } else {
-            pos += 1;
-          }
-        }
-      }
-
-      currentNode = walker.nextNode();
-    }
-
-    matchedRangesRef.current = collected;
-    activeHighlightRangesByInstance[instanceId] = collected.map(c => c.range);
-    syncGlobalCssHighlights();
-  }, [editorRef, enabled, sortedDictionary]);
-
-  // 본문/회차/아카이브 변경 시 300ms 디바운스 스캔
+  // TipTap EntityHighlightExtension DecorationSet 설정 동기화 (패널별 완전 격리)
   useEffect(() => {
     if (!enabled) {
       dismissTooltipImmediately();
-      const instanceId = instanceIdRef.current;
-      matchedRangesRef.current = [];
-      delete activeHighlightRangesByInstance[instanceId];
-      syncGlobalCssHighlights();
-      return;
     }
+    setEntityHighlightConfig(editor, enabled, sortedDictionary);
+  }, [editor, enabled, sortedDictionary, dismissTooltipImmediately]);
 
-    const timer = window.setTimeout(() => {
-      scanEditorTextNodes();
-    }, 300);
-
-    return () => window.clearTimeout(timer);
-  }, [enabled, activeEpisodeId, activeEpisodeContent, scanEditorTextNodes, dismissTooltipImmediately]);
-
-  // 언마운트 시 전역 CSS.highlights 레지스트리에서 현재 인스턴스 정리
+  // 회차 전환 시 열려 있던 툴팁 즉시 닫기 (엔티티 재스캔은 EditorState.create init()이 자동 수행)
   useEffect(() => {
-    const instanceId = instanceIdRef.current;
+    dismissTooltipImmediately();
+  }, [activeEpisodeId, dismissTooltipImmediately]);
+
+  // 언마운트 시 타이머 정리
+  useEffect(() => {
     return () => {
       clearTimers();
-      delete activeHighlightRangesByInstance[instanceId];
-      syncGlobalCssHighlights();
     };
   }, [clearTimers]);
 
-  // 한글 IME 조합 보호 + 키입력/스크롤 시 즉시 툴팁 닫기 + 마우스 호버 히트 테스팅
+  // 한글 IME 조합 보호 + 키입력/스크롤 시 즉시 툴팁 닫기 + DOM closest('[data-entity-id]') 기반 O(1) 호버 판정
   useEffect(() => {
-    const editorEl = editorRef.current;
-    if (!editorEl || !enabled) return;
+    if (!enabled) return;
 
-    const scrollContainer = editorEl.closest('.editor-scroll-container');
+    let attachedEl: HTMLElement | null = null;
+    let attachedScrollContainer: Element | null = null;
+    let rafId: number | null = null;
+    let mountRetryRafId: number | null = null;
+    let isDisposed = false;
+
+    const resolveEditorDom = (): HTMLElement | null => {
+      if (editor && !editor.isDestroyed) {
+        try {
+          const dom = editor.view.dom as HTMLElement | null;
+          if (dom && dom.isConnected) return dom;
+        } catch {
+          // EditorContent 마운트 전 Proxy 접근 방어
+        }
+      }
+      return editorRef.current;
+    };
 
     const handleCompositionStart = () => {
       isComposingRef.current = true;
@@ -586,13 +469,6 @@ export function useCharacterEntityHighlights({
 
     const handleCompositionEnd = () => {
       isComposingRef.current = false;
-      if (compositionEndTimerRef.current !== null) {
-        window.clearTimeout(compositionEndTimerRef.current);
-      }
-      compositionEndTimerRef.current = window.setTimeout(() => {
-        compositionEndTimerRef.current = null;
-        scanEditorTextNodes();
-      }, 250);
     };
 
     const handleEditorBlur = () => {
@@ -603,51 +479,37 @@ export function useCharacterEntityHighlights({
       dismissTooltipImmediately();
     };
 
-    let rafId: number | null = null;
-
     const handleMouseMove = (e: MouseEvent) => {
       if (isComposingRef.current) return;
+      if (editor && !editor.isDestroyed && editor.view.composing) return;
       if (rafId !== null) return;
 
-      const clientX = e.clientX;
-      const clientY = e.clientY;
       const targetNode = e.target as globalThis.Node | null;
 
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-
-        if (!targetNode || !editorEl.contains(targetNode)) {
+        if (!attachedEl || !targetNode || !attachedEl.contains(targetNode)) {
+          return;
+        }
+        if (editor && !editor.isDestroyed && editor.view.composing) {
           return;
         }
 
-        const ranges = matchedRangesRef.current;
-        let hit: { characterId: string; rect: DOMRect; range: Range } | null = null;
+        const rawEl =
+          targetNode instanceof Element ? targetNode : targetNode.parentElement ?? null;
+        const entitySpan = rawEl?.closest?.('[data-entity-id]') as HTMLElement | null;
+        const entityId =
+          entitySpan && attachedEl.contains(entitySpan)
+            ? entitySpan.getAttribute('data-entity-id')
+            : null;
 
-        for (let i = 0; i < ranges.length; i++) {
-          const item = ranges[i];
-          const rects = item.range.getClientRects();
-          for (let r = 0; r < rects.length; r++) {
-            const rect = rects[r];
-            if (
-              clientX >= rect.left - 2 &&
-              clientX <= rect.right + 2 &&
-              clientY >= rect.top - 2 &&
-              clientY <= rect.bottom + 2
-            ) {
-              hit = { characterId: item.characterId, rect, range: item.range };
-              break;
-            }
-          }
-          if (hit) break;
-        }
-
-        if (hit) {
+        if (entitySpan && entityId) {
           if (hideGraceTimerRef.current !== null) {
             window.clearTimeout(hideGraceTimerRef.current);
             hideGraceTimerRef.current = null;
           }
 
-          if (pendingHoverRangeRef.current === hit.range) {
+          if (pendingHoverElRef.current === entitySpan) {
             return;
           }
 
@@ -655,31 +517,37 @@ export function useCharacterEntityHighlights({
             window.clearTimeout(hoverIntentTimerRef.current);
           }
 
-          const capturedHit = hit;
-          pendingHoverRangeRef.current = capturedHit.range;
+          pendingHoverElRef.current = entitySpan;
+          const capturedEntityId = entityId;
+          const capturedSpan = entitySpan;
 
           hoverIntentTimerRef.current = window.setTimeout(() => {
             hoverIntentTimerRef.current = null;
-            const targetItem = trackedEntities.find(c => c.id === capturedHit.characterId);
+            if (!capturedSpan.isConnected) return;
+            const ctx = resolveCtxRef.current;
+            const targetItem = ctx.trackedEntities.find(c => c.id === capturedEntityId);
             if (!targetItem) return;
+
+            const rect = capturedSpan.getBoundingClientRect();
+            if (rect.width === 0 && rect.height === 0) return;
 
             const snapshot = resolveCharacterSnapshot(
               targetItem,
-              characterHistoryLogs,
-              orderedEpisodes,
-              activeEpisodeIndex,
-              effectiveYear,
-              chronologyConfig
+              ctx.characterHistoryLogs,
+              ctx.orderedEpisodes,
+              ctx.activeEpisodeIndex,
+              ctx.effectiveYear,
+              ctx.chronologyConfig
             );
 
             setHoveredState({
               snapshot,
               anchorRect: {
-                top: capturedHit.rect.top,
-                bottom: capturedHit.rect.bottom,
-                left: capturedHit.rect.left,
-                right: capturedHit.rect.right,
-                width: capturedHit.rect.width,
+                top: rect.top,
+                bottom: rect.bottom,
+                left: rect.left,
+                right: rect.right,
+                width: rect.width,
               },
             });
           }, 120);
@@ -688,7 +556,7 @@ export function useCharacterEntityHighlights({
             window.clearTimeout(hoverIntentTimerRef.current);
             hoverIntentTimerRef.current = null;
           }
-          pendingHoverRangeRef.current = null;
+          pendingHoverElRef.current = null;
 
           if (!isPointerInCardRef.current && hideGraceTimerRef.current === null) {
             hideGraceTimerRef.current = window.setTimeout(() => {
@@ -707,7 +575,7 @@ export function useCharacterEntityHighlights({
         window.clearTimeout(hoverIntentTimerRef.current);
         hoverIntentTimerRef.current = null;
       }
-      pendingHoverRangeRef.current = null;
+      pendingHoverElRef.current = null;
 
       if (!isPointerInCardRef.current && hideGraceTimerRef.current === null) {
         hideGraceTimerRef.current = window.setTimeout(() => {
@@ -719,43 +587,50 @@ export function useCharacterEntityHighlights({
       }
     };
 
-    editorEl.addEventListener('compositionstart', handleCompositionStart);
-    editorEl.addEventListener('compositionend', handleCompositionEnd);
-    editorEl.addEventListener('blur', handleEditorBlur);
-    editorEl.addEventListener('keydown', handleImmediateDismiss);
-    editorEl.addEventListener('mousedown', handleImmediateDismiss);
-    editorEl.addEventListener('mousemove', handleMouseMove);
-    editorEl.addEventListener('mouseleave', handleMouseLeaveEditor);
-    scrollContainer?.addEventListener('scroll', handleImmediateDismiss, { passive: true });
+    const attachListeners = (editorEl: HTMLElement) => {
+      attachedEl = editorEl;
+      attachedScrollContainer = editorEl.closest('.editor-scroll-container');
+      editorEl.addEventListener('compositionstart', handleCompositionStart);
+      editorEl.addEventListener('compositionend', handleCompositionEnd);
+      editorEl.addEventListener('blur', handleEditorBlur);
+      editorEl.addEventListener('keydown', handleImmediateDismiss);
+      editorEl.addEventListener('mousedown', handleImmediateDismiss);
+      editorEl.addEventListener('mousemove', handleMouseMove);
+      editorEl.addEventListener('mouseleave', handleMouseLeaveEditor);
+      attachedScrollContainer?.addEventListener('scroll', handleImmediateDismiss, { passive: true });
+    };
+
+    const initialEl = resolveEditorDom();
+    if (initialEl) {
+      attachListeners(initialEl);
+    } else {
+      mountRetryRafId = window.requestAnimationFrame(() => {
+        mountRetryRafId = null;
+        if (isDisposed) return;
+        const retryEl = resolveEditorDom();
+        if (retryEl) {
+          attachListeners(retryEl);
+        }
+      });
+    }
 
     return () => {
+      isDisposed = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
-      if (compositionEndTimerRef.current !== null) {
-        window.clearTimeout(compositionEndTimerRef.current);
-        compositionEndTimerRef.current = null;
-      }
+      if (mountRetryRafId !== null) window.cancelAnimationFrame(mountRetryRafId);
       isComposingRef.current = false;
-      editorEl.removeEventListener('compositionstart', handleCompositionStart);
-      editorEl.removeEventListener('compositionend', handleCompositionEnd);
-      editorEl.removeEventListener('blur', handleEditorBlur);
-      editorEl.removeEventListener('keydown', handleImmediateDismiss);
-      editorEl.removeEventListener('mousedown', handleImmediateDismiss);
-      editorEl.removeEventListener('mousemove', handleMouseMove);
-      editorEl.removeEventListener('mouseleave', handleMouseLeaveEditor);
-      scrollContainer?.removeEventListener('scroll', handleImmediateDismiss);
+      if (attachedEl) {
+        attachedEl.removeEventListener('compositionstart', handleCompositionStart);
+        attachedEl.removeEventListener('compositionend', handleCompositionEnd);
+        attachedEl.removeEventListener('blur', handleEditorBlur);
+        attachedEl.removeEventListener('keydown', handleImmediateDismiss);
+        attachedEl.removeEventListener('mousedown', handleImmediateDismiss);
+        attachedEl.removeEventListener('mousemove', handleMouseMove);
+        attachedEl.removeEventListener('mouseleave', handleMouseLeaveEditor);
+      }
+      attachedScrollContainer?.removeEventListener('scroll', handleImmediateDismiss);
     };
-  }, [
-    editorRef,
-    enabled,
-    trackedEntities,
-    characterHistoryLogs,
-    orderedEpisodes,
-    activeEpisodeIndex,
-    effectiveYear,
-    chronologyConfig,
-    dismissTooltipImmediately,
-    scanEditorTextNodes,
-  ]);
+  }, [editor, editorRef, enabled, dismissTooltipImmediately]);
 
   const handleCardMouseEnter = useCallback(() => {
     isPointerInCardRef.current = true;

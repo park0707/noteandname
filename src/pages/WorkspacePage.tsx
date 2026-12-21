@@ -147,6 +147,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   const pendingEpisodesSaveRef = useRef<boolean>(false);
   const episodesSaveSeqRef = useRef<number>(0);
   const episodesDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const episodesLocalSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingLocalEpisodesPayloadRef = useRef<{ projectId: string; episodes: Episode[] } | null>(null);
   const loadedForeshadowingsProjectIdRef = useRef<string | null>(null);
   const hydratedForeshadowingsRef = useRef<Foreshadowing[] | null>(null);
   const loadFailedForeshadowingsProjectIdRef = useRef<string | null>(null);
@@ -608,10 +610,47 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     [notifyOtherTabsSaved]
   );
 
+  const flushPendingLocalEpisodesSave = useCallback(() => {
+    if (episodesLocalSaveTimerRef.current) {
+      clearTimeout(episodesLocalSaveTimerRef.current);
+      episodesLocalSaveTimerRef.current = null;
+    }
+    const pending = pendingLocalEpisodesPayloadRef.current;
+    if (!pending) return;
+    pendingLocalEpisodesPayloadRef.current = null;
+    safeSetItem(`novelflow_episodes_${pending.projectId}`, JSON.stringify(pending.episodes));
+  }, []);
+
+  const scheduleLocalEpisodesSave = useCallback((projectId: string, nextEpisodes: Episode[]) => {
+    pendingLocalEpisodesPayloadRef.current = { projectId, episodes: nextEpisodes };
+    if (episodesLocalSaveTimerRef.current) {
+      clearTimeout(episodesLocalSaveTimerRef.current);
+    }
+    episodesLocalSaveTimerRef.current = setTimeout(() => {
+      episodesLocalSaveTimerRef.current = null;
+      const pending = pendingLocalEpisodesPayloadRef.current;
+      if (!pending || pending.projectId !== projectId) return;
+      pendingLocalEpisodesPayloadRef.current = null;
+      safeSetItem(`novelflow_episodes_${pending.projectId}`, JSON.stringify(pending.episodes));
+    }, 400);
+  }, []);
+
+  const clearPendingLocalEpisodesForProject = useCallback((projectId: string) => {
+    if (pendingLocalEpisodesPayloadRef.current?.projectId === projectId) {
+      pendingLocalEpisodesPayloadRef.current = null;
+      if (episodesLocalSaveTimerRef.current) {
+        clearTimeout(episodesLocalSaveTimerRef.current);
+        episodesLocalSaveTimerRef.current = null;
+      }
+    }
+  }, []);
+
   // 대기 중인 에피소드 디바운스 저장을 즉시 서버로 플러시 (동시 편집 재플러시 및 오프라인 폴백 보호 포함)
   const flushPendingEpisodes = useCallback(
     async (options?: { reloadAfterOfflineFlush?: boolean }): Promise<boolean> => {
       const reloadAfterOfflineFlush = options?.reloadAfterOfflineFlush ?? false;
+
+      flushPendingLocalEpisodesSave();
 
       if (episodesDebounceTimerRef.current) {
         clearTimeout(episodesDebounceTimerRef.current);
@@ -686,7 +725,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
 
       return true;
     },
-    [persistEpisodesToDb]
+    [persistEpisodesToDb, flushPendingLocalEpisodesSave]
   );
 
   // 스냅샷 INSERT 전 부모 회차 DB 존재 보장 (FK 23503 방지)
@@ -746,6 +785,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
   // 목록 이동·로그아웃 직전 미저장 원고 플러시 및 실패 시 사용자 확인 가드
   const handleFlushBeforeLeave = useCallback(
     async (actionLabel: string): Promise<boolean> => {
+      flushPendingLocalEpisodesSave();
       if (!pendingEpisodesSaveRef.current && editorSaveStatusRef.current === 'saved') {
         return true;
       }
@@ -755,12 +795,13 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
         `아직 서버에 저장되지 않은 원고가 있습니다. 그래도 ${actionLabel}하시겠습니까?`
       );
     },
-    [flushPendingEpisodes, showConfirm]
+    [flushPendingEpisodes, flushPendingLocalEpisodesSave, showConfirm]
   );
 
   // 미저장 상태 이탈 경고(beforeunload), 탭 백그라운드 플러시(visibilitychange), 온라인 복구(online)
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      flushPendingLocalEpisodesSave();
       if (
         pendingEpisodesSaveRef.current ||
         editorSaveStatusRef.current === 'saving' ||
@@ -772,8 +813,11 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden' && pendingEpisodesSaveRef.current) {
-        void flushPendingEpisodes();
+      if (document.visibilityState === 'hidden') {
+        flushPendingLocalEpisodesSave();
+        if (pendingEpisodesSaveRef.current) {
+          void flushPendingEpisodes();
+        }
       }
     };
 
@@ -799,11 +843,13 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
+      flushPendingLocalEpisodesSave();
     };
-  }, [flushPendingEpisodes, handleRetryEpisodeSave]);
+  }, [flushPendingEpisodes, flushPendingLocalEpisodesSave, handleRetryEpisodeSave]);
 
   // 프로젝트 선택 시 해당 에피소드(회차) 자동 로드
   useEffect(() => {
+    flushPendingLocalEpisodesSave();
     if (episodesDebounceTimerRef.current) {
       clearTimeout(episodesDebounceTimerRef.current);
       episodesDebounceTimerRef.current = null;
@@ -905,6 +951,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
               selectedEpisodeId: stillExists ? currentSelectedId : firstDbEp.id,
             });
           });
+          clearPendingLocalEpisodesForProject(projectId);
           safeSetItem(epKey, JSON.stringify(dbEpisodes));
         } else {
           // DB가 비어있는 경우 로컬스토리지 복구 시도
@@ -1017,22 +1064,28 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedProjectId, userId, episodesReloadTick, remoteRefreshTick]);
+  }, [
+    selectedProjectId,
+    userId,
+    episodesReloadTick,
+    remoteRefreshTick,
+    flushPendingLocalEpisodesSave,
+    clearPendingLocalEpisodesForProject,
+  ]);
 
-  // 에피소드 변경 시 자동 저장 및 로컬 스토리지 동기화
+  // 에피소드 변경 시 자동 저장 및 로컬 스토리지 동기화 (로컬 JSON.stringify 400ms 디바운스 · 이탈/숨김 시 즉시 플러시)
   useEffect(() => {
     if (!selectedProjectId) return;
     if (hydratedEpisodesRef.current === episodes) return;
 
     const projectId = selectedProjectId;
-    const epKey = `novelflow_episodes_${projectId}`;
 
     // 초기 DB 로드 실패 폴백 상태에서 사용자가 로컬 원고를 편집한 경우: 로컬 임시 보관 + 재동기화 대기
     if (loadedEpisodesProjectIdRef.current !== projectId) {
       if (loadFailedEpisodesProjectIdRef.current === projectId && episodes.length > 0) {
         offlineDirtyEpisodesRef.current = true;
         pendingEpisodesSaveRef.current = true;
-        safeSetItem(epKey, JSON.stringify(episodes));
+        scheduleLocalEpisodesSave(projectId, episodes);
         setEditorSaveStatus('error');
         setEditorSaveError('오프라인/초기 로드 실패 상태에서 편집 중입니다. 로컬에 임시 보관되었으며 연결 복구 시 자동 동기화됩니다.');
       }
@@ -1040,8 +1093,8 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
     }
 
     let isCancelled = false;
-    // 1. 로컬스토리지 즉시 선반영 (1초 디바운스 내 탭 닫기/새로고침 시 로컬 손실 최소화)
-    safeSetItem(epKey, JSON.stringify(episodes));
+    // 1. 로컬스토리지 400ms 디바운스 반영 (이탈·탭 숨김·프로젝트 전환 시 즉시 동기 기록)
+    scheduleLocalEpisodesSave(projectId, episodes);
     pendingEpisodesSaveRef.current = true;
     setEditorSaveStatus('saving');
     setEditorSaveError(null);
@@ -1066,7 +1119,7 @@ export default function WorkspacePage({ themeMode }: WorkspacePageProps) {
         episodesDebounceTimerRef.current = null;
       }
     };
-  }, [episodes, selectedProjectId, userId, persistEpisodesToDb]);
+  }, [episodes, selectedProjectId, userId, persistEpisodesToDb, scheduleLocalEpisodesSave]);
 
   // 인물 관계도 노드 데이터 로드
   useEffect(() => {

@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
+import { closeHistory } from '@tiptap/pm/history';
 import { FileText } from 'lucide-react';
 import type {
   Project,
@@ -17,7 +18,6 @@ import type {
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { safeSetItem } from '../../lib/safeStorage';
-import { sanitizeEditorHtml } from '../../lib/htmlSanitizer';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 
 // Import custom hooks
@@ -52,12 +52,8 @@ import type { CharacterExtractionResult } from '../../services/characterHistoryA
 // Import shared editor utilities
 import {
   formatSnapshotTimestamp,
-  findTextRangesInElement,
   countTextMatchesInHtml,
   replaceAllTextInHtml,
-  syncSearchCssHighlights,
-  clearSearchCssHighlights,
-  scrollRangeIntoEditorView,
   getPlainTextCountsFromHtml,
 } from './writingspace/editorUtils';
 import { getOrderedDocumentList } from './utils';
@@ -65,6 +61,12 @@ import {
   createEditorExtensions,
   createTiptapEditorProps,
   sanitizeAndNormalizeEditorHtml,
+  findSearchMatchesInDoc,
+  setSearchHighlight,
+  clearSearchHighlight,
+  replaceSearchMatchInEditor,
+  replaceAllSearchMatchesInEditor,
+  scrollSearchMatchIntoView,
 } from './writingspace/tiptap';
 
 const EDITOR_SYNC_DEBOUNCE_MS = 200;
@@ -374,7 +376,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const [replaceQuery, setReplaceQuery] = useState('');
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const [totalSearchMatches, setTotalSearchMatches] = useState(0);
-  const searchInstanceIdRef = useRef<string>(`srch-${Math.random().toString(36).slice(2, 10)}`);
   const pendingSearchJumpRef = useRef<{
     episodeId: string;
     localIndex: number;
@@ -442,6 +443,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     handleCardMouseLeave,
   } = useCharacterEntityHighlights({
     editorRef,
+    editor: tiptapEditor,
     enabled: characterTooltipEnabled && !isDiffMode && Boolean(activeEpisode),
     activeEpisodeId: selectedEpisodeId,
     activeEpisodeContent: activeEpisode?.content || '',
@@ -830,9 +832,13 @@ export default function WritingSpace(props: WritingSpaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tiptapEditor, selectedEpisodeId, activeEpisode?.content, isDiffMode]);
 
-  // 페이지 이탈·탭 전환·언마운트 시 디바운스된 본문 편집 즉시 플러시
+  // 페이지 이탈·탭 전환·언마운트 시 디바운스된 본문 편집 즉시 플러시 (0~200ms 입력 유실 방지 경고 포함)
   useEffect(() => {
-    const handleBeforeUnload = () => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (pendingSyncTimerRef.current !== null) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
       flushPendingSyncRef.current();
     };
     const handleVisibilityChange = () => {
@@ -1249,14 +1255,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // 언마운트 시 검색 CSS.highlights 정리
-  useEffect(() => {
-    const instId = searchInstanceIdRef.current;
-    return () => {
-      clearSearchCssHighlights(instId);
-    };
-  }, []);
-
   // 검색어 디바운스 (타이핑 중 전체 문서 반복 파싱 지연 방지, 빈 값/닫힘 시 즉시 초기화)
   const [debouncedFindQuery, setDebouncedFindQuery] = useState(findQuery);
 
@@ -1333,16 +1331,14 @@ export default function WritingSpace(props: WritingSpaceProps) {
     [episodes, setExpandedFolderIds]
   );
 
-  // 검색 일치 개수 및 무변이 CSS.highlights 동기화 (디바운스 검색어 기준)
+  // 검색 일치 개수 및 패널 독립 ProseMirror DecorationSet 동기화 (디바운스 검색어 기준)
   useEffect(() => {
-    const instId = searchInstanceIdRef.current;
-
     if (!showFindReplace || !debouncedFindQuery) {
       pendingSearchJumpRef.current = null;
       lastSearchResetKeyRef.current = '';
       setTotalSearchMatches(0);
       setActiveSearchIndex(0);
-      clearSearchCssHighlights(instId);
+      clearSearchHighlight(tiptapEditor);
       return;
     }
 
@@ -1353,54 +1349,63 @@ export default function WritingSpace(props: WritingSpaceProps) {
       pendingSearchJumpRef.current = null;
     }
 
+    const hasLiveEditor = Boolean(tiptapEditor && !tiptapEditor.isDestroyed);
+    const isEditorComposing = Boolean(hasLiveEditor && tiptapEditor?.view.composing);
+
     // 타 회차 이동 예약(pendingSearchJumpRef) 처리
     if (
       !isDiffMode &&
-      editorRef.current &&
+      hasLiveEditor &&
+      tiptapEditor &&
       pendingSearchJumpRef.current &&
       pendingSearchJumpRef.current.episodeId === selectedEpisodeId
     ) {
       const jump = pendingSearchJumpRef.current;
       pendingSearchJumpRef.current = null;
-      const ranges = findTextRangesInElement(editorRef.current, debouncedFindQuery);
-      const targetRange = ranges[jump.localIndex] || ranges[0] || null;
-      setTotalSearchMatches(searchScope === 'all' ? allDocsMatchInfo.total : ranges.length);
+      const matches = findSearchMatchesInDoc(tiptapEditor.state.doc, debouncedFindQuery);
+      const clampedLocalIdx =
+        matches.length > 0 ? Math.min(Math.max(0, jump.localIndex), matches.length - 1) : -1;
+      const targetMatch = clampedLocalIdx >= 0 ? matches[clampedLocalIdx] : null;
+      setTotalSearchMatches(searchScope === 'all' ? allDocsMatchInfo.total : matches.length);
       setActiveSearchIndex(jump.globalIndex);
-      syncSearchCssHighlights(instId, ranges, targetRange);
-      if (targetRange) {
+      setSearchHighlight(tiptapEditor, debouncedFindQuery, clampedLocalIdx);
+      if (targetMatch) {
         requestAnimationFrame(() => {
-          if (editorRef.current) {
-            scrollRangeIntoEditorView(editorRef.current, targetRange);
-          }
+          scrollSearchMatchIntoView(tiptapEditor, targetMatch);
         });
       }
       return;
     }
 
     if (searchScope === 'current') {
-      if (isDiffMode || !editorRef.current) {
+      if (isDiffMode || !hasLiveEditor || !tiptapEditor) {
         setTotalSearchMatches(0);
         setActiveSearchIndex(0);
-        clearSearchCssHighlights(instId);
+        clearSearchHighlight(tiptapEditor);
         return;
       }
 
-      const ranges = findTextRangesInElement(editorRef.current, debouncedFindQuery);
-      setTotalSearchMatches(ranges.length);
+      const matches = findSearchMatchesInDoc(tiptapEditor.state.doc, debouncedFindQuery);
+      setTotalSearchMatches(matches.length);
 
-      if (ranges.length === 0) {
+      if (matches.length === 0) {
         setActiveSearchIndex(0);
-        clearSearchCssHighlights(instId);
+        // query를 유지하고 activeIndex=-1만 반영하여 본문에 검색어 재입력 시 플러그인이 자동 재하이라이트
+        if (!isEditorComposing) {
+          setSearchHighlight(tiptapEditor, debouncedFindQuery, -1);
+        }
         return;
       }
 
       const nextIdx = isQueryOrScopeChanged
         ? 1
-        : activeSearchIndex >= 1 && activeSearchIndex <= ranges.length
+        : activeSearchIndex >= 1 && activeSearchIndex <= matches.length
         ? activeSearchIndex
         : 1;
       setActiveSearchIndex(nextIdx);
-      syncSearchCssHighlights(instId, ranges, ranges[nextIdx - 1] || ranges[0]);
+      if (!isEditorComposing) {
+        setSearchHighlight(tiptapEditor, debouncedFindQuery, nextIdx - 1);
+      }
       return;
     }
 
@@ -1408,20 +1413,24 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setTotalSearchMatches(allDocsMatchInfo.total);
     if (allDocsMatchInfo.total === 0) {
       setActiveSearchIndex(0);
-      clearSearchCssHighlights(instId);
+      if (!isEditorComposing) {
+        setSearchHighlight(tiptapEditor, debouncedFindQuery, -1);
+      }
       return;
     }
 
     const currDocEntry = allDocsMatchInfo.items.find(d => d.episodeId === selectedEpisodeId);
-    if (!currDocEntry || currDocEntry.count === 0 || isDiffMode || !editorRef.current) {
+    if (!currDocEntry || currDocEntry.count === 0 || isDiffMode || !hasLiveEditor || !tiptapEditor) {
       if (isQueryOrScopeChanged || !pendingSearchJumpRef.current) {
         setActiveSearchIndex(0);
       }
-      clearSearchCssHighlights(instId);
+      if (!isEditorComposing) {
+        clearSearchHighlight(tiptapEditor);
+      }
       return;
     }
 
-    const ranges = findTextRangesInElement(editorRef.current, debouncedFindQuery);
+    const matches = findSearchMatchesInDoc(tiptapEditor.state.doc, debouncedFindQuery);
     const inCurrentDocBounds =
       !isQueryOrScopeChanged &&
       activeSearchIndex > currDocEntry.startGlobalIndex &&
@@ -1430,12 +1439,18 @@ export default function WritingSpace(props: WritingSpaceProps) {
     const nextGlobalIdx = inCurrentDocBounds
       ? activeSearchIndex
       : currDocEntry.startGlobalIndex + 1;
-    const localIdx = Math.max(0, nextGlobalIdx - currDocEntry.startGlobalIndex - 1);
+    const localIdx =
+      matches.length > 0
+        ? Math.min(Math.max(0, nextGlobalIdx - currDocEntry.startGlobalIndex - 1), matches.length - 1)
+        : -1;
 
     setActiveSearchIndex(nextGlobalIdx);
-    syncSearchCssHighlights(instId, ranges, ranges[localIdx] || ranges[0] || null);
+    if (!isEditorComposing) {
+      setSearchHighlight(tiptapEditor, debouncedFindQuery, localIdx);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    tiptapEditor,
     showFindReplace,
     debouncedFindQuery,
     searchScope,
@@ -1447,7 +1462,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
   const handleFindNext = (backwards = false) => {
     if (!findQuery) return;
-    const instId = searchInstanceIdRef.current;
+    const currentEditor = tiptapEditorRef.current;
     const isQueryPending = findQuery !== debouncedFindQuery;
     if (isQueryPending) {
       lastSearchResetKeyRef.current = `${searchScope}::${findQuery}`;
@@ -1456,32 +1471,42 @@ export default function WritingSpace(props: WritingSpaceProps) {
     const baseActiveIndex = isQueryPending ? 0 : activeSearchIndex;
 
     if (searchScope === 'current') {
-      if (isDiffMode) {
+      const wasDiffMode = isDiffMode;
+      if (wasDiffMode) {
         setIsDiffMode(false);
         setDiffTargetSnapshot(null);
       }
-      if (!editorRef.current) return;
-      const ranges = findTextRangesInElement(editorRef.current, findQuery);
-      setTotalSearchMatches(ranges.length);
-      if (ranges.length === 0) {
+      if (!currentEditor || currentEditor.isDestroyed) return;
+      const matches = findSearchMatchesInDoc(currentEditor.state.doc, findQuery);
+      setTotalSearchMatches(matches.length);
+      if (matches.length === 0) {
         setActiveSearchIndex(0);
-        clearSearchCssHighlights(instId);
+        setSearchHighlight(currentEditor, findQuery, -1);
         return;
       }
 
       let nextIdx: number;
-      if (baseActiveIndex < 1 || baseActiveIndex > ranges.length) {
-        nextIdx = backwards ? ranges.length : 1;
+      if (baseActiveIndex < 1 || baseActiveIndex > matches.length) {
+        nextIdx = backwards ? matches.length : 1;
       } else if (backwards) {
-        nextIdx = baseActiveIndex <= 1 ? ranges.length : baseActiveIndex - 1;
+        nextIdx = baseActiveIndex <= 1 ? matches.length : baseActiveIndex - 1;
       } else {
-        nextIdx = baseActiveIndex >= ranges.length ? 1 : baseActiveIndex + 1;
+        nextIdx = baseActiveIndex >= matches.length ? 1 : baseActiveIndex + 1;
       }
 
-      const targetRange = ranges[nextIdx - 1];
+      const targetMatch = matches[nextIdx - 1];
       setActiveSearchIndex(nextIdx);
-      syncSearchCssHighlights(instId, ranges, targetRange);
-      scrollRangeIntoEditorView(editorRef.current, targetRange);
+      setSearchHighlight(currentEditor, findQuery, nextIdx - 1);
+      if (wasDiffMode && selectedEpisodeId) {
+        // Diff 모드 해제 직후 MainEditorCanvas 재마운트 완료 시점에 스크롤되도록 예약
+        pendingSearchJumpRef.current = {
+          episodeId: selectedEpisodeId,
+          localIndex: nextIdx - 1,
+          globalIndex: nextIdx,
+        };
+      } else {
+        scrollSearchMatchIntoView(currentEditor, targetMatch);
+      }
       return;
     }
 
@@ -1494,7 +1519,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     if (total === 0) {
       if (isQueryPending) {
         setActiveSearchIndex(0);
-        clearSearchCssHighlights(instId);
+        clearSearchHighlight(currentEditor);
       }
       return;
     }
@@ -1535,13 +1560,20 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
     const localIndex = nextGlobalIdx - targetDoc.startGlobalIndex - 1;
 
-    if (targetDoc.episodeId === selectedEpisodeId && !isDiffMode && editorRef.current) {
-      const ranges = findTextRangesInElement(editorRef.current, findQuery);
-      const targetRange = ranges[localIndex] || ranges[0] || null;
+    if (
+      targetDoc.episodeId === selectedEpisodeId &&
+      !isDiffMode &&
+      currentEditor &&
+      !currentEditor.isDestroyed
+    ) {
+      const matches = findSearchMatchesInDoc(currentEditor.state.doc, findQuery);
+      const clampedLocalIdx =
+        matches.length > 0 ? Math.min(Math.max(0, localIndex), matches.length - 1) : -1;
+      const targetMatch = clampedLocalIdx >= 0 ? matches[clampedLocalIdx] : null;
       setActiveSearchIndex(nextGlobalIdx);
-      syncSearchCssHighlights(instId, ranges, targetRange);
-      if (targetRange) {
-        scrollRangeIntoEditorView(editorRef.current, targetRange);
+      setSearchHighlight(currentEditor, findQuery, clampedLocalIdx);
+      if (targetMatch) {
+        scrollSearchMatchIntoView(currentEditor, targetMatch);
       }
       return;
     }
@@ -1560,36 +1592,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setSelectedEpisodeId(targetDoc.episodeId);
   };
 
-  const replaceDomRangeInEditor = (targetRange: Range, replacement: string): boolean => {
-    const currentEditor = tiptapEditorRef.current;
-    if (currentEditor && !currentEditor.isDestroyed) {
-      try {
-        const { view } = currentEditor;
-        const from = view.posAtDOM(targetRange.startContainer, targetRange.startOffset);
-        const to = view.posAtDOM(targetRange.endContainer, targetRange.endOffset);
-        if (from >= 0 && to >= from) {
-          const tr = view.state.tr.insertText(replacement, from, to);
-          view.dispatch(tr);
-          currentEditor.commands.focus();
-          return true;
-        }
-      } catch {
-        // DOM 오프셋 매핑 실패 시 레거시 폴백으로 안전 전환
-      }
-    }
-    if (!editorRef.current) return false;
-    editorRef.current.focus();
-    const sel = window.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(targetRange);
-    const inserted = document.execCommand('insertText', false, replacement);
-    if (!inserted) {
-      targetRange.deleteContents();
-      targetRange.insertNode(document.createTextNode(replacement));
-    }
-    return true;
-  };
-
   const handleReplaceOne = () => {
     if (!findQuery) return;
     // 새 검색어 디바운스 대기 중이면 먼저 1번 일치를 동기화·하이라이트한 뒤 치환하도록 보호
@@ -1597,7 +1599,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       handleFindNext(false);
       return;
     }
-    const instId = searchInstanceIdRef.current;
+    const currentEditor = tiptapEditorRef.current;
 
     if (searchScope === 'all') {
       const effectiveMatchInfo = allDocsMatchInfo;
@@ -1612,15 +1614,20 @@ export default function WritingSpace(props: WritingSpaceProps) {
           activeSearchIndex > d.startGlobalIndex &&
           activeSearchIndex <= d.startGlobalIndex + d.count
       );
-      if (!ownerDoc || ownerDoc.episodeId !== selectedEpisodeId || !editorRef.current) {
+      if (
+        !ownerDoc ||
+        ownerDoc.episodeId !== selectedEpisodeId ||
+        !currentEditor ||
+        currentEditor.isDestroyed
+      ) {
         handleFindNext(false);
         return;
       }
 
-      const ranges = findTextRangesInElement(editorRef.current, findQuery);
+      const matches = findSearchMatchesInDoc(currentEditor.state.doc, findQuery);
       const localIndex = activeSearchIndex - ownerDoc.startGlobalIndex - 1;
-      const targetRange = ranges[localIndex];
-      if (!targetRange) {
+      const targetMatch = matches[localIndex];
+      if (!targetMatch) {
         handleFindNext(false);
         return;
       }
@@ -1635,13 +1642,15 @@ export default function WritingSpace(props: WritingSpaceProps) {
         findQuery
       );
 
-      replaceDomRangeInEditor(targetRange, replaceQuery);
+      if (!replaceSearchMatchInEditor(currentEditor, targetMatch, replaceQuery)) {
+        return;
+      }
       handleContentInput();
 
       const newTotal = prevTotal - 1 + selfMatchCount;
       if (newTotal <= 0) {
         setActiveSearchIndex(0);
-        clearSearchCssHighlights(instId);
+        clearSearchHighlight(currentEditor);
         return;
       }
 
@@ -1653,13 +1662,16 @@ export default function WritingSpace(props: WritingSpaceProps) {
         nextGlobalIdx <= ownerDoc.startGlobalIndex + newCountInOwner;
 
       if (staysInSameDoc) {
-        const nextLocalIdx = nextGlobalIdx - ownerDoc.startGlobalIndex - 1;
-        const updatedRanges = findTextRangesInElement(editorRef.current, findQuery);
-        const nextRange = updatedRanges[nextLocalIdx] || updatedRanges[0] || null;
+        const updatedMatches = findSearchMatchesInDoc(currentEditor.state.doc, findQuery);
+        const nextLocalIdx =
+          updatedMatches.length > 0
+            ? Math.min(Math.max(0, nextGlobalIdx - ownerDoc.startGlobalIndex - 1), updatedMatches.length - 1)
+            : -1;
+        const nextMatch = nextLocalIdx >= 0 ? updatedMatches[nextLocalIdx] : null;
         setActiveSearchIndex(nextGlobalIdx);
-        syncSearchCssHighlights(instId, updatedRanges, nextRange);
-        if (nextRange) {
-          scrollRangeIntoEditorView(editorRef.current, nextRange);
+        setSearchHighlight(currentEditor, findQuery, nextLocalIdx);
+        if (nextMatch) {
+          scrollSearchMatchIntoView(currentEditor, nextMatch);
         }
       } else {
         // 다음 일치 회차 탐색 및 자동 점프
@@ -1692,17 +1704,17 @@ export default function WritingSpace(props: WritingSpaceProps) {
     }
 
     // searchScope === 'current'
-    if (isDiffMode || !editorRef.current) return;
-    const ranges = findTextRangesInElement(editorRef.current, findQuery);
-    if (ranges.length === 0) return;
+    if (isDiffMode || !currentEditor || currentEditor.isDestroyed) return;
+    const matches = findSearchMatchesInDoc(currentEditor.state.doc, findQuery);
+    if (matches.length === 0) return;
     if (activeSearchIndex <= 0) {
       handleFindNext(false);
       return;
     }
 
-    const prevIdx = Math.min(activeSearchIndex, ranges.length);
-    const targetRange = ranges[prevIdx - 1];
-    if (!targetRange) return;
+    const prevIdx = Math.min(activeSearchIndex, matches.length);
+    const targetMatch = matches[prevIdx - 1];
+    if (!targetMatch) return;
 
     const selfMatchCount = countTextMatchesInHtml(
       replaceQuery
@@ -1712,23 +1724,25 @@ export default function WritingSpace(props: WritingSpaceProps) {
       findQuery
     );
 
-    replaceDomRangeInEditor(targetRange, replaceQuery);
+    if (!replaceSearchMatchInEditor(currentEditor, targetMatch, replaceQuery)) {
+      return;
+    }
     handleContentInput();
 
-    const updatedRanges = findTextRangesInElement(editorRef.current, findQuery);
-    setTotalSearchMatches(updatedRanges.length);
-    if (updatedRanges.length === 0) {
+    const updatedMatches = findSearchMatchesInDoc(currentEditor.state.doc, findQuery);
+    setTotalSearchMatches(updatedMatches.length);
+    if (updatedMatches.length === 0) {
       setActiveSearchIndex(0);
-      clearSearchCssHighlights(instId);
+      clearSearchHighlight(currentEditor);
       return;
     }
 
     const rawNext = prevIdx + selfMatchCount;
-    const nextIdx = rawNext > updatedRanges.length ? 1 : rawNext;
-    const nextRange = updatedRanges[nextIdx - 1] || updatedRanges[0];
+    const nextIdx = rawNext > updatedMatches.length ? 1 : rawNext;
+    const nextMatch = updatedMatches[nextIdx - 1] || updatedMatches[0];
     setActiveSearchIndex(nextIdx);
-    syncSearchCssHighlights(instId, updatedRanges, nextRange);
-    scrollRangeIntoEditorView(editorRef.current, nextRange);
+    setSearchHighlight(currentEditor, findQuery, nextIdx - 1);
+    scrollSearchMatchIntoView(currentEditor, nextMatch);
   };
 
   const handleReplaceAll = async () => {
@@ -1736,8 +1750,9 @@ export default function WritingSpace(props: WritingSpaceProps) {
     flushPendingSyncRef.current();
 
     const currentEditor = tiptapEditorRef.current;
+    const isActiveEditorLive = Boolean(!isDiffMode && currentEditor && !currentEditor.isDestroyed);
     const getActiveLiveHtml = () => {
-      if (!isDiffMode && currentEditor && !currentEditor.isDestroyed) {
+      if (isActiveEditorLive && currentEditor) {
         return currentEditor.getHTML();
       }
       if (!isDiffMode && editorRef.current) {
@@ -1751,7 +1766,10 @@ export default function WritingSpace(props: WritingSpaceProps) {
     if (searchScope === 'current') {
       if (!activeEpisode || !selectedEpisodeId) return;
       const liveHtml = getActiveLiveHtml();
-      const cnt = countTextMatchesInHtml(liveHtml, findQuery);
+      const cnt =
+        isActiveEditorLive && currentEditor
+          ? findSearchMatchesInDoc(currentEditor.state.doc, findQuery).length
+          : countTextMatchesInHtml(liveHtml, findQuery);
       if (cnt === 0) {
         showAlert('현재 문서에서 일치하는 단어가 없습니다.');
         return;
@@ -1759,9 +1777,12 @@ export default function WritingSpace(props: WritingSpaceProps) {
       targetList.push({ episode: activeEpisode, originalHtml: liveHtml, matchCount: cnt });
     } else {
       orderedDocs.forEach(doc => {
+        const isCurrentLive = doc.id === selectedEpisodeId && isActiveEditorLive && currentEditor;
         const sourceHtml =
           doc.id === selectedEpisodeId ? getActiveLiveHtml() : doc.content || '';
-        const cnt = countTextMatchesInHtml(sourceHtml, findQuery);
+        const cnt = isCurrentLive
+          ? findSearchMatchesInDoc(currentEditor.state.doc, findQuery).length
+          : countTextMatchesInHtml(sourceHtml, findQuery);
         if (cnt > 0) {
           targetList.push({ episode: doc, originalHtml: sourceHtml, matchCount: cnt });
         }
@@ -1866,8 +1887,40 @@ export default function WritingSpace(props: WritingSpaceProps) {
       [epId: string]: { html: string; plainTextLength: number; count: number };
     } = {};
     let totalReplacedCount = 0;
+    let appliedActiveViaTransaction = false;
 
+    const liveEditorNow = tiptapEditorRef.current;
     targetList.forEach(({ episode, originalHtml }) => {
+      // 현재 활성 문서는 단일 ProseMirror Transaction으로 일괄 치환하여 직후 Ctrl+Z 1회 복원 보장
+      if (
+        episode.id === selectedEpisodeId &&
+        activeEpisodeRef.current?.id === selectedEpisodeId &&
+        !isDiffModeRef.current &&
+        liveEditorNow &&
+        !liveEditorNow.isDestroyed
+      ) {
+        const txRes = replaceAllSearchMatchesInEditor(liveEditorNow, findQuery, replaceQuery);
+        if (txRes.count > 0) {
+          if (pendingSyncTimerRef.current !== null) {
+            window.clearTimeout(pendingSyncTimerRef.current);
+            pendingSyncTimerRef.current = null;
+            pendingSyncEpisodeIdRef.current = null;
+          }
+          const nextCounts = countPlainText(txRes.plainText);
+          lastContentChangedTimeRef.current = Date.now();
+          lastSyncedHtmlRef.current = { episodeId: selectedEpisodeId, html: txRes.html };
+          setLiveCharCounts(nextCounts);
+          replacedMap[episode.id] = {
+            html: txRes.html,
+            plainTextLength: nextCounts.withSpaces,
+            count: txRes.count,
+          };
+          totalReplacedCount += txRes.count;
+          appliedActiveViaTransaction = true;
+        }
+        return;
+      }
+
       const res = replaceAllTextInHtml(originalHtml, findQuery, replaceQuery);
       if (res.count > 0) {
         replacedMap[episode.id] = res;
@@ -1889,26 +1942,25 @@ export default function WritingSpace(props: WritingSpaceProps) {
     );
 
     if (
+      !appliedActiveViaTransaction &&
       selectedEpisodeId &&
       replacedMap[selectedEpisodeId] &&
       activeEpisodeRef.current?.id === selectedEpisodeId
     ) {
       lastContentChangedTimeRef.current = Date.now();
       const replacedNormalized = sanitizeAndNormalizeEditorHtml(replacedMap[selectedEpisodeId].html);
-      if (!isDiffMode && currentEditor && !currentEditor.isDestroyed) {
+      if (!isDiffModeRef.current && liveEditorNow && !liveEditorNow.isDestroyed) {
         isHydratingRef.current = true;
         try {
-          currentEditor.commands.setContent(replacedNormalized, { emitUpdate: false });
+          liveEditorNow.commands.setContent(replacedNormalized, { emitUpdate: false });
         } finally {
           isHydratingRef.current = false;
         }
         lastSyncedHtmlRef.current = {
           episodeId: selectedEpisodeId,
-          html: currentEditor.getHTML(),
+          html: liveEditorNow.getHTML(),
         };
-        setLiveCharCounts(countPlainText(currentEditor.getText({ blockSeparator: '' })));
-      } else if (!isDiffMode && editorRef.current) {
-        editorRef.current.innerHTML = sanitizeEditorHtml(replacedMap[selectedEpisodeId].html);
+        setLiveCharCounts(countPlainText(liveEditorNow.getText({ blockSeparator: '' })));
       }
     }
 
@@ -1931,32 +1983,29 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
     typewriterRafIdRef.current = requestAnimationFrame(() => {
       typewriterRafIdRef.current = null;
-      const selection = window.getSelection();
-      if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) return;
+      const currentEditor = tiptapEditorRef.current;
+      if (!currentEditor || currentEditor.isDestroyed) return;
+      const { selection } = currentEditor.state;
+      if (!selection.empty) return;
 
-      const range = selection.getRangeAt(0);
-      if (!editorRef.current || !editorRef.current.contains(range.commonAncestorContainer)) return;
+      try {
+        const dom = currentEditor.view.dom as HTMLElement | null;
+        if (!dom || !dom.isConnected) return;
 
-      let rect: DOMRect | null = null;
-      const clientRects = range.getClientRects();
-      if (clientRects.length > 0) {
-        rect = clientRects[0];
-      } else {
-        const node = range.startContainer.nodeType === Node.TEXT_NODE
-          ? range.startContainer.parentElement
-          : (range.startContainer as HTMLElement);
-        if (node) {
-          rect = node.getBoundingClientRect();
-        }
-      }
+        const safePos = Math.max(
+          0,
+          Math.min(selection.head, currentEditor.state.doc.content.size)
+        );
+        const coords = currentEditor.view.coordsAtPos(safePos);
+        if (!coords || (coords.top === 0 && coords.bottom === 0)) return;
 
-      if (!rect || (rect.top === 0 && rect.bottom === 0)) return;
+        const scrollContainer = dom.closest('.editor-scroll-container');
+        if (!scrollContainer) return;
 
-      const scrollContainer = editorRef.current.closest('.editor-scroll-container');
-      if (scrollContainer) {
         const containerRect = scrollContainer.getBoundingClientRect();
         const containerCenterY = containerRect.top + containerRect.height / 2;
-        const caretY = rect.top + (rect.height ? rect.height / 2 : 12);
+        const caretHeight = coords.bottom - coords.top;
+        const caretY = coords.top + (caretHeight > 0 ? caretHeight / 2 : 12);
 
         const diff = caretY - containerCenterY;
 
@@ -1967,12 +2016,14 @@ export default function WritingSpace(props: WritingSpaceProps) {
         if (Math.abs(diff) > 8 && Math.abs(scrollContainer.scrollTop - targetScrollTop) > 2) {
           scrollContainer.scrollTo({
             top: targetScrollTop,
-            behavior: 'instant'
+            behavior: 'instant',
           });
         }
+      } catch {
+        // Diff 모드 전환 또는 언마운트 직전 view 접근 예외 방어
       }
     });
-  }, [typewriterMode, editorRef]);
+  }, [typewriterMode]);
 
   // 타이프라이터 모드 활성화 시 현재 커서 위치로 즉시 중앙 정렬
   useEffect(() => {
@@ -2255,9 +2306,23 @@ export default function WritingSpace(props: WritingSpaceProps) {
     const currentEditor = tiptapEditorRef.current;
 
     if (currentEditor && !currentEditor.isDestroyed) {
+      // 직전 타이핑 히스토리 그룹을 마감하여 스냅샷 복원 직후 Ctrl+Z 1회로 정확히 원복되도록 보장
+      currentEditor.view.dispatch(
+        closeHistory(currentEditor.state.tr)
+          .setMeta('addToHistory', false)
+          .setMeta('preventUpdate', true)
+      );
+
       isHydratingRef.current = true;
       try {
+        // setContent는 내부적으로 ProseMirror tr.replaceWith(...)를 디스패치하므로 UndoRedo 스택에 기록됨
         currentEditor.commands.setContent(safeNormalized, { emitUpdate: false });
+        // 복원 직후 500ms 내 후속 타이핑이 스냅샷 복원 Undo 그룹에 병합되지 않도록 마감
+        currentEditor.view.dispatch(
+          closeHistory(currentEditor.state.tr)
+            .setMeta('addToHistory', false)
+            .setMeta('preventUpdate', true)
+        );
       } finally {
         isHydratingRef.current = false;
       }
@@ -2294,8 +2359,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       return;
     }
 
-    const safeContent = sanitizeEditorHtml(content);
-    const counts = getPlainTextCountsFromHtml(safeContent);
+    const counts = getPlainTextCountsFromHtml(safeNormalized);
 
     setLiveCharCounts(counts);
     lastSnapshotWordCountRef.current = counts.withSpaces;
@@ -2306,17 +2370,13 @@ export default function WritingSpace(props: WritingSpaceProps) {
         ep.id === selectedEpisodeId
           ? {
               ...ep,
-              content: safeContent,
+              content: safeNormalized,
               charCount: counts.withSpaces,
               updatedAt: new Date().toISOString(),
             }
           : ep
       )
     );
-
-    if (editorRef.current) {
-      editorRef.current.innerHTML = safeContent;
-    }
   };
 
   const handleUpdateSnapshotInfo = async (snapId: string, updates: Partial<Snapshot>) => {

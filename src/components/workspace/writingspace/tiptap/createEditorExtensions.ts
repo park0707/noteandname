@@ -13,6 +13,8 @@ import TextAlign from '@tiptap/extension-text-align';
 import { Placeholder } from '@tiptap/extensions';
 import { Indent } from './indentExtension';
 import { sanitizeAndNormalizeEditorHtml } from './legacyHtmlNormalizer';
+import { SearchHighlightExtension } from './searchHighlightExtension';
+import { EntityHighlightExtension } from './entityHighlightExtension';
 
 const SAFE_LINK_URI_RE = /^(?:https?:|mailto:)/i;
 
@@ -96,6 +98,8 @@ export function createEditorExtensions(
       stepPx: 40,
     }),
     DividerParagraphAttr,
+    SearchHighlightExtension,
+    EntityHighlightExtension,
     Placeholder.configure({
       placeholder: placeholderText,
     }),

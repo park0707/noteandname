@@ -15,6 +15,7 @@
 ### 1-1. 클라이언트 및 데스크톱 스택
 *   **Tauri (Rust + React / TypeScript)**: 데스크톱 기반 Always-on-Top 미니 위젯 런타임을 구동하는 경량 바이너리 프레임워크.
 *   **React & Tailwind CSS (v4)**: 고성능 SPA 클라이언트 렌더링 및 모던 글래스모피즘 UI 스타일링 정의.
+*   **TipTap v3 (`3.35.3`, MIT) & ProseMirror**: 집필실 리치 텍스트 에디터 코어 엔진(`@tiptap/react`, `@tiptap/pm`, `@tiptap/starter-kit`, `@tiptap/extension-text-style`, `@tiptap/extension-text-align`). 패널별 독립 인스턴스(`shouldRerenderOnTransaction: false`), 한글(CJK) IME 조합 보호, ProseMirror `DecorationSet` 기반 검색·엔티티 하이라이트 및 단일 트랜잭션 Undo/Redo 지원.
 *   **Supabase Client SDK**: BaaS 데이터 레이어와 클라이언트 간의 직접 데이터 트랜잭션 수립.
 *   **Leaflet.js & Leaflet-Geoman (react-leaflet)**: 가상 좌표계(`CRS.Simple`) 기반 대형 지도 캔버스 핸들링 및 다각형(영역), 선(경로), 꼭짓점 드로잉 지원.
 *   **html2canvas / leaflet-image**: 브라우저 상의 지도를 고해상도 PNG 이미지 파일로 클라이언트 캡처 및 익스포트.
@@ -23,7 +24,7 @@
 ### 1-2. 백엔드 및 BaaS (Supabase) 스택
 *   **Supabase Database (PostgreSQL / pgvector)**: 원고 에피소드 저장, 캐릭터 설정 및 RAG용 임베딩 데이터(pgvector) 통합 관리.
 *   **Supabase Realtime**: Tauri 데스크톱 위젯과 웹 브라우저 에디터 간의 작성 내용 실시간 데이터 양방향 싱크.
-*   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY`) 서버 은닉, 허용 오리진 CORS 제한(고정 4개 + `ALLOWED_ORIGINS`), 사용자별 레이트 리밋(`15/60s`), 프롬프트 서버 조립 및 Google AI Studio 단일 공급자 2단계 모델 체인(`Gemini 3.5 Flash Lite → 3.8 Flash`) 실행(`ai-naming`, `ai-character-extract` — `verify_jwt` + `auth.getUser` 실사용자 이중 검증).
+*   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY` 단일 키 정책) 서버 은닉, 허용 오리진 CORS 제한(고정 4개 + `ALLOWED_ORIGINS`), 사용자별 레이트 리밋(`15/60s`), 프롬프트 서버 조립 및 Google AI Studio 단일 공급자 2단계 모델 체인(`Gemini 3.5 Flash Lite → 3.8 Flash`) 실행(`ai-naming` **v7**, `ai-character-extract` **v7** — `verify_jwt: true` + `auth.getUser` 실사용자 이중 검증).
 *   **Supabase Auth**: 이메일/비밀번호 및 소셜(Google, Kakao) OAuth 인증 제공.
 
 ---
@@ -85,8 +86,8 @@
 ### 2-3. 커스텀 훅 (Custom Hooks)
 
 #### `src/hooks/useEditorFormat.ts`
-- **역할**: 집필 에디터 텍스트 포맷팅(굵게, 기울임, 밑줄, 취소선, 글자색, 배경색, 정렬, 폰트크기, 폰트패밀리, 구분선 등) 로직을 전담하는 커스텀 훅.
-- **어떤 파일을 사용**: `src/components/workspace/writingspace/editorUtils.ts`
+- **역할**: TipTap 체인 커맨드 및 `useEditorState` 선택적 구독 기반 집필 에디터 텍스트 포맷팅(굵게, 기울임, 밑줄, 취소선, 글자색, 배경색, 정렬, 들여쓰기/내어쓰기, 폰트크기, 폰트패밀리, 구분선, Undo/Redo) 전담 커스텀 훅.
+- **어떤 파일을 사용**: `@tiptap/core`, `@tiptap/react`, `src/lib/fonts.ts`, `src/components/workspace/writingspace/editorUtils.ts`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`, `src/components/workspace/writingspace/EditorToolbar.tsx`
 
 #### `src/hooks/useEpisodes.ts`
@@ -177,8 +178,8 @@
 - **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
 
 #### `src/components/workspace/WritingSpace.tsx`
-- **역할**: **리치 텍스트 소설 집필 환경 코어 컴포넌트.** 회차 사이드바, 포맷팅 툴바, 에디터 본문 캔버스, 검사기 및 버전 이력/찾기바꾸기 패널을 총괄 결합.
-- **어떤 파일을 사용**: `src/hooks/useEditorFormat.ts`, `src/hooks/useEpisodes.ts`, `src/lib/fonts.ts`, `src/components/workspace/writingspace/EpisodeSidebar.tsx`, `src/components/workspace/writingspace/EditorToolbar.tsx`, `src/components/workspace/writingspace/MainEditorCanvas.tsx`, `src/components/workspace/writingspace/EditorInspector.tsx`, `src/components/workspace/writingspace/FindReplaceBar.tsx`, `src/components/workspace/writingspace/DiffViewPane.tsx`, `src/components/workspace/writingspace/Modals/*`
+- **역할**: **TipTap v3(ProseMirror) 기반 리치 텍스트 소설 집필 환경 코어 컴포넌트.** 패널별 독립 `useEditor`, 회차 전환 시 `EditorState.create` Undo 스택 격리(`SM-01`), 200ms 디바운스·이탈 즉시 플러시, 한글 IME 보호, `editor.view.coordsAtPos` 타이프라이터 중앙 정렬, `closeHistory` + `setContent` Undo 가능 스냅샷 복원, `FindReplaceBar`/`DiffViewPane`/`CharacterInlineHoverCard` 통합 제어.
+- **어떤 파일을 사용**: `@tiptap/react`, `@tiptap/pm/state`, `@tiptap/pm/history`, `src/components/workspace/writingspace/tiptap/*`, `src/hooks/useEditorFormat.ts`, `src/hooks/useEpisodes.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/components/workspace/writingspace/EpisodeSidebar.tsx`, `src/components/workspace/writingspace/EditorToolbar.tsx`, `src/components/workspace/writingspace/MainEditorCanvas.tsx`, `src/components/workspace/writingspace/FindReplaceBar.tsx`, `src/components/workspace/writingspace/DiffViewPane.tsx`, `src/components/workspace/writingspace/Modals/*`
 - **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`, `src/components/workspace/WorkspaceLayoutManager.tsx`
 
 #### `src/components/workspace/WorldMap.tsx`
@@ -217,8 +218,8 @@
 - **어떤 파일에서 사용됨**: `src/components/workspace/WorkspaceLayoutManager.tsx`
 
 #### `src/hooks/useCharacterEntityHighlights.ts` & `src/components/workspace/writingspace/CharacterInlineHoverCard.tsx`
-- **역할**: `contentEditable` 원고 DOM을 오염시키지 않는 웹 표준 `CSS.highlights` 기반 전 카테고리 아카이브 고유명사·별칭 감지(한국어 조사 경계 검증 및 한글 IME 조합 보호 포함) 및 회차 시점(`chapterOrder <= N`) 인지형 핵심 변천 요약·나이(인물 한정)·직전 등장 회차 인라인 포털 툴팁 제공.
-- **어떤 파일을 사용**: `src/components/workspace/types.ts`, `lucide-react`
+- **역할**: TipTap `EntityHighlightExtension`(`Decoration.inline` + `data-entity-id`)과 연동해 전 카테고리 아카이브 고유명사·별칭을 크로스-태그 통합 정규식 + 한국어 조사 경계 검증 + 한글 IME 보호로 고속 하이라이트하고, DOM `closest('[data-entity-id]')` 기반 `O(1)` 호버 판정으로 회차 시점(`chapterOrder <= N`) 인지형 핵심 변천 요약·나이(인물 한정)·직전 등장 회차 인라인 포털 툴팁 제공.
+- **어떤 파일을 사용**: `src/components/workspace/writingspace/tiptap/entityHighlightExtension.ts`, `src/components/workspace/types.ts`, `lucide-react`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
 
 #### `src/services/characterHistoryAiService.ts`
@@ -229,6 +230,15 @@
 ---
 
 ### 2-7. 집필실 세부 컴포넌트 및 서브 모달 (Writingspace Sub-Components)
+
+#### `src/components/workspace/writingspace/tiptap/` (TipTap v3 에디터 코어 확장 모듈)
+- `createEditorExtensions.ts`: `StarterKit`, `TextStyle`/`Color`/`BackgroundColor`/`FontSize`/`FontFamily`, `TextAlign`, `Indent`, `DividerParagraphAttr`, `SearchHighlightExtension`, `EntityHighlightExtension`, `Placeholder` 조합 및 이중 XSS 방어 `transformPastedHTML` 팩토리.
+- `legacyHtmlNormalizer.ts`: 레거시 `<font>`, 들여쓰기 `<blockquote style="margin">`, `<div>`, `\u200B`, `p.novela-divider-text` 무손실 정규화(`sanitizeAndNormalizeEditorHtml`).
+- `indentExtension.ts`: `paragraph`/`heading` 0~6단계 들여쓰기(`margin-left: 40px * N`) 커스텀 확장.
+- `searchHighlightExtension.ts`: 패널 독립 ProseMirror `DecorationSet` 현재 문서 검색 하이라이트, 크로스-태그(`ED-05`) 스캔, `closeHistory` 전후 분리 단건/일괄 `Transaction` 치환(직후 `Ctrl+Z` 복원), `view.composing`/`tr.getMeta('composition')` IME 보호 및 `coordsAtPos` 스크롤.
+- `entityHighlightExtension.ts`: 크로스-태그 통합 정규식 + 한국어 조사 경계 검증(`isValidKoreanTokenBoundary`) 기반 `Decoration.inline(data-entity-id)` 고속 하이라이트, 200ms 디바운스 재스캔 및 IME 보호.
+- `index.ts`: TipTap 모듈 배럴 익스포트.
+- **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`, `src/hooks/useCharacterEntityHighlights.ts`
 
 #### `src/components/workspace/writingspace/editorUtils.ts`
 - **역할**: 에디터 내 텍스트 카운팅, 맞춤법/치환, 포맷팅 지원 헬퍼 함수 정의.
@@ -451,5 +461,11 @@ CREATE TABLE IF NOT EXISTS public.nodes (
 - **[완료 — 2026-12-19] 집필실 단독 4종 테마 오버라이드(`editorThemeOverride` · `sepia` · `gray`) 폐기 및 레거시 제거**:
   - **결정 사항**: 집필실 내부만 독립적으로 4가지 테마(`dark`/`light`/`sepia`/`gray`)로 전환하는 기존 기획을 폐기하고, **앱 전역 시스템 다크/라이트 모드(`isDark`)에 의해서만 단일 결정**되도록 정책을 확정함.
   - **정리 범위**: `useEditorFormat.ts`의 `editorThemeOverride`/`setEditorThemeOverride` 및 `novelflow_editor_themeoverride` 저장 로직, `WritingSpace.tsx`·`MainEditorCanvas.tsx`의 `sepia`/`gray` 분기를 제거하고 `EditorToolbar.tsx` 폰트 크기 버튼의 라이트 모드 대비(`hover:text-white` → `isDark` 분기)를 보정함.
+- **[완료 — 2026-12-21] Edge Functions `GEMINI_API_KEY` 단일 키 정책 및 v7 라이브 배포**:
+  - `supabase/functions/_shared/aiChain.ts`의 예비 환경변수 `GEMINI_API_KEY2` 참조를 제거해 `GEMINI_API_KEY` 단일 키로 통일하고, `ai-naming` **v7** 및 `ai-character-extract` **v7** (`ACTIVE`, `verify_jwt: true`) 라이브 재배포 완료.
+- **[완료 — 2026-12-21] 집필실 TipTap v3(`3.35.3`, MIT) 전면 전환 완료 (Unit 1 ~ Unit 7)**:
+  - **엔진 및 서식**: `contentEditable` + 구형 서식 명령을 TipTap v3(ProseMirror) + `useEditorState` + 레거시 HTML 무손실 정규화(`legacyHtmlNormalizer.ts`) + 이중 XSS 방어로 완전 교체. `src/` 내 `execCommand`·`CSS.highlights` 잔존 참조 `0`건 달성.
+  - **검색/엔티티 하이라이트**: `SearchHighlightExtension` 및 `EntityHighlightExtension` ProseMirror `DecorationSet` 전환(Split View 패널별 완전 격리, `view.composing`/`tr.getMeta('composition')` + WeakMap 지연 소비 기반 한글 IME 보호, `ED-05` 크로스-태그 검색 및 `closeHistory` 분리 단건/일괄 `Transaction` 치환, `closest('[data-entity-id]')` `O(1)` 호버 판정).
+  - **스냅샷·Diff·타이프라이터·성능**: 스냅샷 복원 `closeHistory` + `setContent` Undo 보장, `editor.view.coordsAtPos` 타이프라이터 정렬, `DiffViewPane` 문단 개행 보존 및 1.2만 자+ Diff `4.4ms` 달성, `WorkspacePage.tsx` `episodes` `localStorage` 400ms 디바운스(이탈/숨김/전환 시 즉시 동기 플러시 · 기존 P0/P1 DB 가드 100% 보존), 210문단(12,492자) 일괄 입력 시 `React #185` `0`건 및 `"자동 저장 (0자 달성)"` 오탐 `0`건 검증 완료. `InfoPage.tsx`에 TipTap v3 & ProseMirror(MIT) 오픈소스 저작권 고지 반영.
 
 이 문서는 개발 및 리팩토링 진행 시 모든 소스 파일의 위치와 상호 의존 관계의 지침서로 활용됩니다.

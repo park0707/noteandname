@@ -99,7 +99,7 @@ export function extractLeftMarginPxFromStyle(rawStyle: string | null | undefined
 }
 
 /**
- * execCommand('indent')가 생성한 <blockquote style="margin: ..."> 여부를 판별합니다.
+ * 구형 들여쓰기 명령이 생성한 <blockquote style="margin: ..."> 여부를 판별합니다.
  * 순수 인용구(<blockquote>)는 margin 스타일이 없으므로 false를 반환해 보존합니다.
  */
 function isLegacyIndentBlockquote(el: HTMLElement): boolean {
@@ -364,7 +364,7 @@ function normalizeBlockContainerChildren(
 
     flushInlineBuffer();
 
-    // 1) execCommand('indent') 산출물인 <blockquote style="margin: ..."> 언랩 및 들여쓰기 누적
+    // 1) 구형 들여쓰기 산출물인 <blockquote style="margin: ..."> 언랩 및 들여쓰기 누적
     if (isLegacyIndentBlockquote(el)) {
       const rawPx = extractLeftMarginPxFromStyle(el.getAttribute('style'));
       const addedLevel = rawPx > 0 ? getIndentLevelFromMarginPx(rawPx) : 1;
@@ -457,12 +457,12 @@ function normalizeBlockContainerChildren(
 }
 
 /**
- * 기존 contentEditable / execCommand 기반 DB 원고 HTML을
+ * 기존 구형 contentEditable 기반 DB 원고 HTML을
  * TipTap v3(ProseMirror) 스키마가 무손실 파싱할 수 있는 표준 HTML로 정규화합니다.
  *
  * 처리 규칙:
  * 1. <font color/face/size> → <span style="color:...; font-family:...; font-size:...">
- * 2. <blockquote style="margin: ..."> (execCommand indent) → <p style="margin-left: ..."> (순수 <blockquote>는 보존)
+ * 2. <blockquote style="margin: ..."> (구형 들여쓰기) → <p style="margin-left: ..."> (순수 <blockquote>는 보존)
  * 3. 최상위/블록 <div>의 text-align / margin-left를 <p>로 승격 보존
  * 4. \u200B 및 빈 <span>\u200B</span> 제거
  * 5. p.novela-divider-text 구분선 클래스 및 정렬 보존

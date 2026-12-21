@@ -475,6 +475,12 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
                 <td className="px-3 py-2 font-mono">Copyright (c) Kevin Decker</td>
                 <td className="px-3 py-2">스냅샷 버전 원고 변경점 비교(Diff)</td>
               </tr>
+              <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
+                <td className="px-3 py-2 font-semibold">TipTap v3 &amp; ProseMirror (@tiptap/*)</td>
+                <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
+                <td className="px-3 py-2 font-mono">Copyright (c) Tiptap GmbH / Marijn Haverbeke</td>
+                <td className="px-3 py-2">집필실 리치 텍스트 에디터 엔진</td>
+              </tr>
             </tbody>
           </table>
         </div>
