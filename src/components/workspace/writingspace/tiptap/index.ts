@@ -36,3 +36,7 @@ export type {
   EntityDictionaryEntry,
   EntityHighlightPluginState,
 } from './entityHighlightExtension';
+export {
+  StoredMarkCaretExtension,
+  storedMarkCaretPluginKey,
+} from './storedMarkCaretExtension';

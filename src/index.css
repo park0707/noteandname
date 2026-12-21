@@ -3,32 +3,90 @@
 
 @font-face {
   font-family: 'RIDIBatang';
-  src: local('RIDIBatang'), local('리디바탕'), local('RIDIBatangOTF');
+  src: local('RIDIBatang'), local('리디바탕'), local('RIDIBatangOTF'),
+       url('https://fastly.jsdelivr.net/gh/projectnoonnu/noonfonts_twelve@1.0/RIDIBatang.woff') format('woff');
+  font-weight: 400;
+  font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: 'KoPubBatang';
-  src: local('KoPubWorldBatang'), local('KoPub Batang');
+  src: local('KoPubWorldBatang'), local('KoPub Batang'),
+       url('https://cdn.jsdelivr.net/gh/adrinerDP/font-kopubworld@master/fonts/KoPubWorld-Batang-Medium.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'KoPubBatang';
+  src: local('KoPubWorldBatang Bold'), local('KoPub Batang Bold'),
+       url('https://cdn.jsdelivr.net/gh/adrinerDP/font-kopubworld@master/fonts/KoPubWorld-Batang-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: 'KoPubDotum';
-  src: local('KoPubWorldDotum'), local('KoPub Dotum');
+  src: local('KoPubWorldDotum'), local('KoPub Dotum'),
+       url('https://cdn.jsdelivr.net/gh/adrinerDP/font-kopubworld@master/fonts/KoPubWorld-Dotum-Medium.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'KoPubDotum';
+  src: local('KoPubWorldDotum Bold'), local('KoPub Dotum Bold'),
+       url('https://cdn.jsdelivr.net/gh/adrinerDP/font-kopubworld@master/fonts/KoPubWorld-Dotum-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: 'MaruBuri';
-  src: local('MaruBuri'), local('마루 부리');
+  src: local('MaruBuri'), local('마루 부리'),
+       url('https://cdn.jsdelivr.net/gh/fonts-archive/MaruBuri/MaruBuri-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'MaruBuri';
+  src: local('MaruBuri Bold'), local('마루 부리 Bold'),
+       url('https://cdn.jsdelivr.net/gh/fonts-archive/MaruBuri/MaruBuri-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: 'Spoqa Han Sans Neo';
-  src: local('Spoqa Han Sans Neo'), local('SpoqaHanSansNeo-Regular');
+  src: local('Spoqa Han Sans Neo'), local('SpoqaHanSansNeo-Regular'),
+       url('https://cdn.jsdelivr.net/gh/spoqa/spoqa-han-sans@latest/Subset/SpoqaHanSansNeo/SpoqaHanSansNeo-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Spoqa Han Sans Neo';
+  src: local('Spoqa Han Sans Neo Bold'), local('SpoqaHanSansNeo-Bold'),
+       url('https://cdn.jsdelivr.net/gh/spoqa/spoqa-han-sans@latest/Subset/SpoqaHanSansNeo/SpoqaHanSansNeo-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: 'NanumSquareRound';
-  src: local('NanumSquareRound'), local('나눔스퀘어라운드');
+  src: local('NanumSquareRound'), local('나눔스퀘어라운드'),
+       url('https://cdn.jsdelivr.net/gh/innks/NanumSquareRound@master/NanumSquareRoundR.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'NanumSquareRound';
+  src: local('NanumSquareRound Bold'), local('나눔스퀘어라운드 Bold'),
+       url('https://cdn.jsdelivr.net/gh/innks/NanumSquareRound@master/NanumSquareRoundB.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
   font-display: swap;
 }
 

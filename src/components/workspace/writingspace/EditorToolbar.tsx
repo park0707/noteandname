@@ -42,10 +42,10 @@ import { useAlertConfirm } from '../../../context/AlertConfirmContext';
 
 // Import modularized components and utils
 import { 
-  convertHtmlToMarkdown,
   computeClampedPopoverPosition,
   type ClampedPopoverPosition,
 } from './editorUtils';
+import { exportHtmlToDocxBlob, exportHtmlToMarkdown } from './exportDocumentUtils';
 import PlantForeshadowingModal from './Modals/PlantForeshadowingModal';
 import ResolveForeshadowingModal from './Modals/ResolveForeshadowingModal';
 import ForeshadowingListModal from './Modals/ForeshadowingListModal';
@@ -405,7 +405,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     closeAllPopovers,
   ]);
 
-  const handleExportDocument = (format: 'txt' | 'md' | 'docx') => {
+  const handleExportDocument = async (format: 'txt' | 'md' | 'docx') => {
     const scopeRoot: ParentNode = containerRef?.current ?? document;
     const editorCanvas = scopeRoot.querySelector('.novela-editor-content');
     const hasLiveEditor = Boolean(editor && !editor.isDestroyed);
@@ -421,74 +421,54 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     const activeEpTitle = selectedEpisodeId
       ? episodes.find(ep => ep.id === selectedEpisodeId)?.title
       : undefined;
-    const docTitle = (titleInput?.value || activeEpTitle || 'Untitled').trim();
-    const escapedDocTitle = docTitle
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+    const docTitle = titleInput?.value?.trim() || activeEpTitle?.trim() || 'Untitled';
     let blob: Blob;
     let extension = '';
-    if (format === 'txt') {
-      let txt: string;
-      if (hasLiveEditor && editor) {
-        txt = editor.getText({ blockSeparator: '\n\n' }).replace(/\u200B/g, '').trim();
+    try {
+      if (format === 'txt') {
+        let txt: string;
+        if (hasLiveEditor && editor) {
+          txt = editor.getText({ blockSeparator: '\n\n' }).replace(/\u200B/g, '').trim();
+        } else {
+          txt = htmlContent;
+          txt = txt.replace(/<br\s*\/?>/gi, '\n');
+          txt = txt.replace(/<\/p>/gi, '\n\n');
+          txt = txt.replace(/<\/div>/gi, '\n\n');
+          txt = txt.replace(/<[^>]*>/g, '');
+          txt = txt
+            .replace(/&nbsp;/g, ' ')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&amp;/g, '&')
+            .replace(/&quot;/g, '"')
+            .replace(/&#0?39;/g, "'")
+            .replace(/\u200B/g, '')
+            .trim();
+        }
+        blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
+        extension = 'txt';
+      } else if (format === 'md') {
+        const fullMd = await exportHtmlToMarkdown(docTitle, htmlContent);
+        blob = new Blob([fullMd], { type: 'text/markdown;charset=utf-8' });
+        extension = 'md';
       } else {
-        txt = htmlContent;
-        txt = txt.replace(/<br\s*\/?>/gi, '\n');
-        txt = txt.replace(/<\/p>/gi, '\n\n');
-        txt = txt.replace(/<\/div>/gi, '\n\n');
-        txt = txt.replace(/<[^>]*>/g, '');
-        txt = txt
-          .replace(/&nbsp;/g, ' ')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/&amp;/g, '&')
-          .replace(/&quot;/g, '"')
-          .replace(/&#0?39;/g, "'")
-          .replace(/\u200B/g, '')
-          .trim();
+        blob = await exportHtmlToDocxBlob(docTitle, htmlContent);
+        extension = 'docx';
       }
-      blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
-      extension = 'txt';
-    } else if (format === 'md') {
-      const markdown = convertHtmlToMarkdown(htmlContent);
-      const fullMd = `# ${docTitle}\n\n${markdown}`;
-      blob = new Blob([fullMd], { type: 'text/markdown;charset=utf-8' });
-      extension = 'md';
-    } else {
-      const docHtml = `
-        <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
-        <head>
-          <meta charset="utf-8">
-          <title>${escapedDocTitle}</title>
-          <style>
-            body { font-family: 'Nanum Gothic', 'Malgun Gothic', sans-serif; line-height: 1.8; }
-            p { margin-bottom: 12px; }
-            blockquote { border-left: 4px solid #5E6AD2; background-color: #f3f4f6; padding: 10px; margin: 16px 0; }
-          </style>
-        </head>
-        <body>
-          <h1>${escapedDocTitle}</h1>
-          <div class="content">
-            ${htmlContent}
-          </div>
-        </body>
-        </html>
-      `;
-      blob = new Blob([docHtml], { type: 'application/msword;charset=utf-8' });
-      extension = 'doc';
+      const objectUrl = URL.createObjectURL(blob);
+      const downloadLink = document.createElement('a');
+      downloadLink.href = objectUrl;
+      downloadLink.download = `${docTitle}.${extension}`;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      document.body.removeChild(downloadLink);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (error) {
+      console.error('원고 내보내기 실패:', error);
+      showAlert('원고 파일 생성 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      setShowExportDropdown(false);
     }
-    const objectUrl = URL.createObjectURL(blob);
-    const downloadLink = document.createElement('a');
-    downloadLink.href = objectUrl;
-    downloadLink.download = `${docTitle}.${extension}`;
-    document.body.appendChild(downloadLink);
-    downloadLink.click();
-    document.body.removeChild(downloadLink);
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-    setShowExportDropdown(false);
   };
 
   return (
@@ -684,11 +664,12 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                 }}
                 onBlur={() => {
                   const val = parseInt(fontSizeInput);
-                  const defaultSize = currentFontSize === 'mixed' ? editorFontSize : currentFontSize;
                   if (!isNaN(val) && val > 0 && val <= 100) {
                     execFormat('fontSize', val.toString());
+                  } else if (currentFontSize === 'mixed') {
+                    setFontSizeInput('');
                   } else {
-                    setFontSizeInput(defaultSize.toString());
+                    setFontSizeInput(currentFontSize.toString());
                   }
                 }}
                 className={`w-10 py-1 px-1.5 text-center text-xs font-bold bg-transparent outline-none border-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${isDark ? 'text-white' : 'text-black'}`}
@@ -977,7 +958,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               onMouseDown={e => e.preventDefault()}
               onClick={() => execFormat('removeFormat')}
               className={`px-1.5 py-1 rounded text-[10px] font-bold border transition-colors shrink-0 whitespace-nowrap ${isDark ? 'border-white/[0.08] hover:bg-white/[0.04] text-gray-400 hover:text-white' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-600 hover:text-black'}`}
-              title="모든 스타일 서식 제거"
+              title="강조 서식 지우기 (굵게·기울임·밑줄·취소선·색상 제거, 글꼴·크기 유지)"
             >
               서식지우기
             </button>
@@ -1395,10 +1376,14 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
               <div className={`w-[1px] h-3 ${isDark ? 'bg-white/[0.08]' : 'bg-black/[0.08]'}`} />
 
-              <label className="flex items-center gap-1.5 cursor-pointer">
+              <label
+                className="flex items-center gap-1.5 cursor-pointer"
+                onMouseDown={e => e.preventDefault()}
+              >
                 <input
                   type="checkbox"
                   checked={typewriterMode}
+                  onMouseDown={e => e.preventDefault()}
                   onChange={e => setTypewriterMode(e.target.checked)}
                   className="rounded border-gray-300 text-[#5E6AD2] focus:ring-[#5E6AD2] w-3.5 h-3.5"
                 />

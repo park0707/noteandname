@@ -22,7 +22,11 @@ import { useAlertConfirm } from '../../context/AlertConfirmContext';
 
 // Import custom hooks
 import { useEpisodes } from '../../hooks/useEpisodes';
-import { useEditorFormat } from '../../hooks/useEditorFormat';
+import {
+  useEditorFormat,
+  DEFAULT_EDITOR_FONT_FAMILY,
+  DEFAULT_EDITOR_FONT_SIZE,
+} from '../../hooks/useEditorFormat';
 import {
   useCharacterEntityHighlights,
   extractMatchTokens,
@@ -742,9 +746,9 @@ export default function WritingSpace(props: WritingSpaceProps) {
     ]
   );
 
-  // TipTap useEditorState 기반 현재 선택 영역 폰트·크기 (기존 selectionchange + getComputedStyle 루프 대체)
-  const currentFontFamily: string | 'mixed' = activeFormats.currentFontFamily ?? editorFontFamily;
-  const currentFontSize: number | 'mixed' = activeFormats.currentFontSize ?? editorFontSize;
+  // TipTap useEditorState 기반 현재 선택 영역 폰트·크기 (인라인 마크 없으면 고정 문서 기본값 표시)
+  const currentFontFamily: string | 'mixed' = activeFormats.currentFontFamily ?? DEFAULT_EDITOR_FONT_FAMILY;
+  const currentFontSize: number | 'mixed' = activeFormats.currentFontSize ?? DEFAULT_EDITOR_FONT_SIZE;
 
   const [snapshotNameEditId, setSnapshotNameEditId] = useState<string | null>(null);
   const [snapshotNameEditValue, setSnapshotNameEditValue] = useState('');
@@ -2012,8 +2016,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
         // 목표 스크롤 위치 (상단 0 이하 음수 스크롤 방어)
         const targetScrollTop = Math.max(0, scrollContainer.scrollTop + diff);
 
-        // 허용 오차: 8px 이상 벗어나고 실제 스크롤 이동이 필요할 때만 즉각 스크롤
-        if (Math.abs(diff) > 8 && Math.abs(scrollContainer.scrollTop - targetScrollTop) > 2) {
+        // 허용 오차: 4px 이상 벗어나고 실제 스크롤 이동이 필요할 때만 즉각 스크롤
+        if (Math.abs(diff) > 4 && Math.abs(scrollContainer.scrollTop - targetScrollTop) > 1) {
           scrollContainer.scrollTo({
             top: targetScrollTop,
             behavior: 'instant',

@@ -4,6 +4,7 @@ import { EditorContent } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import { Calendar, Edit3, Check } from 'lucide-react';
 import type { Episode } from '../types';
+import { DEFAULT_EDITOR_FONT_FAMILY, DEFAULT_EDITOR_FONT_SIZE } from '../../../hooks/useEditorFormat';
 
 interface MainEditorCanvasProps {
   isDark: boolean;
@@ -29,7 +30,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
   const {
     isDark,
     activeEpisode,
-    editorFontFamily,
+    editorFontFamily: _editorFontFamily,
     lineHeight,
     typewriterMode,
     editorWidth,
@@ -117,48 +118,24 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
   }, [editor, editorRef]);
 
   return (
-    <div
-      onClick={(e) => {
-        if (
-          e.target instanceof HTMLInputElement ||
-          (e.target instanceof Element && e.target.closest('[data-chronology-bar="true"]'))
-        ) {
-          return;
-        }
-        if (editor && !editor.isDestroyed) {
-          if (e.target instanceof Element && e.target.closest('.ProseMirror')) {
-            return;
-          }
-          const sel = window.getSelection();
-          if (sel && !sel.isCollapsed) {
-            return;
-          }
-          editor.commands.focus('end');
-          return;
-        }
-        editorRef.current?.focus();
-      }}
-      className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-8 flex justify-center cursor-text editor-scroll-container relative min-w-0"
-    >
+    <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+      {/* 1. 상단 고정 제목 · 회차별 작중 연도 헤더 (타이프라이터 본문 스크롤과 완전 분리) */}
       <div
-        className={`w-full min-w-0 flex flex-col ${
-          editorWidth === 'narrow' ? 'max-w-xl' : editorWidth === 'wide' ? 'max-w-5xl' : 'max-w-3xl'
+        className={`shrink-0 px-3 sm:px-6 pt-3 sm:pt-5 pb-2.5 flex justify-center border-b ${
+          isLightTheme ? 'border-black/[0.06]' : 'border-white/[0.06]'
         }`}
-        style={{
-          fontFamily: editorFontFamily,
-          fontSize: '16px',
-          lineHeight: lineHeight,
-          paddingTop: '0.25rem',
-          paddingBottom: typewriterMode ? 'calc(50vh - 3rem)' : '2.5rem',
-          transition: 'padding-bottom 0.2s ease-out'
-        }}
       >
-        <div className="px-2 sm:px-4 pb-3 min-w-0">
+        <div
+          className={`w-full min-w-0 px-2 sm:px-4 ${
+            editorWidth === 'narrow' ? 'max-w-xl' : editorWidth === 'wide' ? 'max-w-5xl' : 'max-w-3xl'
+          }`}
+        >
           <input
             type="text"
             value={activeEpisode.title}
             onChange={e => handleTitleChange(e.target.value)}
             placeholder="제목 없음"
+            style={{ fontFamily: 'var(--font-heading)' }}
             className={`w-full min-w-0 text-xl sm:text-[28px] font-heading font-bold bg-transparent outline-none border-b border-transparent focus:border-[#5E6AD2]/50 pb-2 transition-all ${
               isLightTheme ? 'text-black placeholder-gray-300' : 'text-white placeholder-gray-700'
             }`}
@@ -282,8 +259,43 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
             </div>
           )}
         </div>
+      </div>
 
-        <div className="flex-1 px-2 sm:px-4 pb-10 h-auto min-w-0 novela-editor-paper">
+      {/* 2. 본문 독립 스크롤 캔버스 (타이프라이터 모드 하단 스페이서 전용) */}
+      <div
+        onClick={(e) => {
+          if (editor && !editor.isDestroyed) {
+            if (e.target instanceof Element && e.target.closest('.ProseMirror')) {
+              return;
+            }
+            const sel = window.getSelection();
+            if (sel && !sel.isCollapsed) {
+              return;
+            }
+            editor.commands.focus('end');
+            return;
+          }
+          editorRef.current?.focus();
+        }}
+        className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-6 flex justify-center cursor-text editor-scroll-container relative min-w-0"
+      >
+        <div
+          className={`w-full min-w-0 flex flex-col self-start ${
+            editorWidth === 'narrow' ? 'max-w-xl' : editorWidth === 'wide' ? 'max-w-5xl' : 'max-w-3xl'
+          }`}
+          style={{
+            lineHeight: lineHeight,
+            paddingTop: '0.25rem',
+            paddingBottom: typewriterMode ? '0px' : '2.5rem',
+          }}
+        >
+          <div
+            className="flex-1 px-2 sm:px-4 pb-10 h-auto min-w-0 novela-editor-paper"
+            style={{
+              fontFamily: DEFAULT_EDITOR_FONT_FAMILY,
+              fontSize: `${DEFAULT_EDITOR_FONT_SIZE}px`,
+            }}
+          >
           <style>{`
             .novela-editor-content {
               outline: none;
@@ -348,17 +360,20 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               border-radius: 2px;
             }
           `}</style>
-          {editor ? (
-            <EditorContent editor={editor} className="w-full h-auto" />
-          ) : (
-            <div
-              ref={editorRef}
-              className="w-full h-auto outline-none font-serif min-h-[400px] novela-editor-content"
-            />
+            {editor ? (
+              <EditorContent editor={editor} className="w-full h-auto" />
+            ) : (
+              <div
+                ref={editorRef}
+                className="w-full h-auto outline-none min-h-[400px] novela-editor-content"
+              />
+            )}
+          </div>
+          {typewriterMode && (
+            <div aria-hidden="true" className="shrink-0 pointer-events-none" style={{ height: '55vh' }} />
           )}
         </div>
       </div>
-
     </div>
   );
 }

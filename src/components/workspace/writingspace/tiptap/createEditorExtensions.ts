@@ -15,6 +15,7 @@ import { Indent } from './indentExtension';
 import { sanitizeAndNormalizeEditorHtml } from './legacyHtmlNormalizer';
 import { SearchHighlightExtension } from './searchHighlightExtension';
 import { EntityHighlightExtension } from './entityHighlightExtension';
+import { StoredMarkCaretExtension } from './storedMarkCaretExtension';
 
 const SAFE_LINK_URI_RE = /^(?:https?:|mailto:)/i;
 
@@ -100,6 +101,7 @@ export function createEditorExtensions(
     DividerParagraphAttr,
     SearchHighlightExtension,
     EntityHighlightExtension,
+    StoredMarkCaretExtension,
     Placeholder.configure({
       placeholder: placeholderText,
     }),
@@ -116,7 +118,7 @@ export function createTiptapEditorProps(options?: {
 }): EditorProps {
   const editorClassName =
     options?.className ??
-    'w-full h-auto outline-none font-serif min-h-[400px] novela-editor-content';
+    'w-full h-auto outline-none min-h-[400px] novela-editor-content';
 
   return {
     attributes: {

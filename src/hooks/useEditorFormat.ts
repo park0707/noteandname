@@ -38,6 +38,9 @@ const DEFAULT_ACTIVE_FORMATS: EditorActiveFormatState = {
   currentBgColor: null,
 };
 
+export const DEFAULT_EDITOR_FONT_SIZE = 16;
+export const DEFAULT_EDITOR_FONT_FAMILY = 'Nanum Gothic';
+
 const UNSET_SENTINEL_FAMILY = '__default_family__';
 const UNSET_SENTINEL_SIZE = -1;
 
@@ -129,17 +132,11 @@ function inspectSelectionTextStyle(editor: Editor): {
 export function useEditorFormat(editor: Editor | null = null) {
   const { showConfirm, showAlert } = useAlertConfirm();
 
-  // 1. 글꼴 크기 (localStorage 연동)
-  const [editorFontSize, setEditorFontSize] = useState<number>(() => {
-    const saved = localStorage.getItem('novelflow_editor_fontsize');
-    const parsed = saved ? parseInt(saved, 10) : NaN;
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
-  });
+  // 1. 문서 기본 글꼴 크기 (비파괴 호환용 상태 — 인라인 텍스트 크기 변경 시 전역 오염 차단)
+  const [editorFontSize, setEditorFontSize] = useState<number>(DEFAULT_EDITOR_FONT_SIZE);
 
-  // 2. 글꼴 패밀리 (localStorage 연동)
-  const [editorFontFamily, setEditorFontFamily] = useState<string>(() => {
-    return localStorage.getItem('novelflow_editor_fontfamily') || 'Nanum Gothic';
-  });
+  // 2. 문서 기본 글꼴 패밀리 (비파괴 호환용 상태 — 인라인 글꼴 변경 시 제목·비선택 본문 오염 차단)
+  const [editorFontFamily, setEditorFontFamily] = useState<string>(DEFAULT_EDITOR_FONT_FAMILY);
 
   // 3. 줄간격 (localStorage 연동)
   const [lineHeight, setLineHeight] = useState<string>(() => {
@@ -371,7 +368,9 @@ export function useEditorFormat(editor: Editor | null = null) {
       };
 
       setUploadedFonts(prev => [...prev, newFont]);
-      setEditorFontFamily(family);
+      if (editor && !editor.isDestroyed) {
+        editor.chain().focus().setFontFamily(family).run();
+      }
       recordRecentFont(fontId);
 
       if (!persisted) {
@@ -386,7 +385,18 @@ export function useEditorFormat(editor: Editor | null = null) {
   const clearFormat = useCallback(
     (handleContentInput?: () => void) => {
       if (!editor || editor.isDestroyed) return;
-      editor.chain().focus().unsetAllMarks().run();
+      // 강조 서식(굵게·기울임·밑줄·취소선·코드·글자색·형광펜)만 제거하고 폰트 크기·글꼴은 보존
+      editor
+        .chain()
+        .focus()
+        .unsetBold()
+        .unsetItalic()
+        .unsetUnderline()
+        .unsetStrike()
+        .unsetCode()
+        .unsetColor()
+        .unsetBackgroundColor()
+        .run();
       if (handleContentInput) handleContentInput();
     },
     [editor]
@@ -431,14 +441,12 @@ export function useEditorFormat(editor: Editor | null = null) {
           const sizeNum = parseInt(value, 10);
           if (!Number.isNaN(sizeNum) && sizeNum > 0 && sizeNum <= 100) {
             editor.chain().focus().setFontSize(`${sizeNum}px`).run();
-            setEditorFontSize(sizeNum);
           }
           break;
         }
         case 'fontName': {
           if (value) {
             editor.chain().focus().setFontFamily(value).run();
-            setEditorFontFamily(value);
             const matchedFont = allFonts.find(font => font.family === value);
             if (matchedFont) recordRecentFont(matchedFont.id);
           }
@@ -465,7 +473,18 @@ export function useEditorFormat(editor: Editor | null = null) {
         }
         case 'removeFormat':
         case 'clearFormat':
-          editor.chain().focus().unsetAllMarks().run();
+          // 강조 서식(굵게·기울임·밑줄·취소선·코드·글자색·형광펜)만 제거하고 폰트 크기·글꼴은 보존
+          editor
+            .chain()
+            .focus()
+            .unsetBold()
+            .unsetItalic()
+            .unsetUnderline()
+            .unsetStrike()
+            .unsetCode()
+            .unsetColor()
+            .unsetBackgroundColor()
+            .run();
           break;
         case 'undo':
           editor.chain().focus().undo().run();

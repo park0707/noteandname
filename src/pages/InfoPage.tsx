@@ -363,14 +363,14 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
               <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
                 <td className="px-3 py-2 font-semibold">리디바탕</td>
                 <td className="px-3 py-2">리디주식회사</td>
-                <td className="px-3 py-2">자체 라이선스</td>
-                <td className="px-3 py-2">상업적 무료 이용, 폰트 파일 자체 판매 금지, 출처 표기 권장</td>
+                <td className="px-3 py-2">SIL Open Font License (OFL 1.1)</td>
+                <td className="px-3 py-2">상업적 무료 이용 · 웹폰트 임베딩 허용, 폰트 파일 유료 판매 금지</td>
               </tr>
               <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
-                <td className="px-3 py-2 font-semibold">마루 부리</td>
+                <td className="px-3 py-2 font-semibold">마루 부리 / 나눔스퀘어라운드</td>
                 <td className="px-3 py-2">네이버/네이버문화재단</td>
-                <td className="px-3 py-2">자체 라이선스</td>
-                <td className="px-3 py-2">상업적 무료 이용, 출처 표기 권장</td>
+                <td className="px-3 py-2">SIL Open Font License (OFL 1.1)</td>
+                <td className="px-3 py-2">상업적 무료 이용 · 웹폰트 임베딩 허용, 출처 표기 권장</td>
               </tr>
               <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
                 <td className="px-3 py-2 font-semibold">배민 주아체/도현체 등</td>
@@ -385,10 +385,10 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
                 <td className="px-3 py-2">상업적 무료 이용, 배포처 라이선스 준수 권장</td>
               </tr>
               <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
-                <td className="px-3 py-2 font-semibold">스포카 한 산스</td>
+                <td className="px-3 py-2 font-semibold">스포카 한 산스 네오</td>
                 <td className="px-3 py-2">스포카</td>
-                <td className="px-3 py-2">자체 라이선스</td>
-                <td className="px-3 py-2">상업적 무료 이용 가능</td>
+                <td className="px-3 py-2">SIL Open Font License (OFL 1.1)</td>
+                <td className="px-3 py-2">상업적 무료 이용 · 웹폰트 임베딩 허용</td>
               </tr>
               <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
                 <td className="px-3 py-2 font-semibold">나눔고딕/나눔명조/본고딕 등 14종</td>
@@ -480,6 +480,18 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
                 <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
                 <td className="px-3 py-2 font-mono">Copyright (c) Tiptap GmbH / Marijn Haverbeke</td>
                 <td className="px-3 py-2">집필실 리치 텍스트 에디터 엔진</td>
+              </tr>
+              <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
+                <td className="px-3 py-2 font-semibold">docx (docx.js)</td>
+                <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
+                <td className="px-3 py-2 font-mono">Copyright (c) Dolan Miu</td>
+                <td className="px-3 py-2">클라이언트 MS Word (.docx) 원고 내보내기</td>
+              </tr>
+              <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
+                <td className="px-3 py-2 font-semibold">Turndown</td>
+                <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
+                <td className="px-3 py-2 font-mono">Copyright (c) Dom Christie</td>
+                <td className="px-3 py-2">HTML → Markdown (.md) 원고 내보내기</td>
               </tr>
             </tbody>
           </table>
