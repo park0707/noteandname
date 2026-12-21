@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import type { RefObject, ClipboardEvent } from 'react';
+import { EditorContent } from '@tiptap/react';
+import type { Editor } from '@tiptap/core';
 import { Calendar, Edit3, Check } from 'lucide-react';
 import type { Episode } from '../types';
 import { sanitizeEditorHtml } from '../../../lib/htmlSanitizer';
@@ -12,6 +14,7 @@ interface MainEditorCanvasProps {
   typewriterMode: boolean;
   editorWidth: 'narrow' | 'normal' | 'wide';
   editorRef: RefObject<HTMLDivElement | null>;
+  editor?: Editor | null;
   handleContentInput: () => void;
   saveSelection: () => void;
   handleTitleChange: (title: string) => void;
@@ -32,6 +35,7 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
     typewriterMode,
     editorWidth,
     editorRef,
+    editor,
     handleContentInput,
     saveSelection,
     handleTitleChange,
@@ -76,6 +80,42 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
       onUpdateCalendarEraName(trimmed);
     }
   };
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    let rafId: number | null = null;
+
+    const syncEditorDomRef = () => {
+      if (editor.isDestroyed) return;
+      try {
+        const dom = editor.view.dom as HTMLDivElement | null;
+        if (dom) {
+          editorRef.current = dom;
+        }
+      } catch {
+        // EditorContent 마운트 완료 직전 접근 방어 — 다음 프레임에서 재동기화
+        rafId = window.requestAnimationFrame(() => {
+          if (editor.isDestroyed) return;
+          try {
+            const dom = editor.view.dom as HTMLDivElement | null;
+            if (dom) {
+              editorRef.current = dom;
+            }
+          } catch {
+            // 언마운트 완료 시 무시
+          }
+        });
+      }
+    };
+
+    syncEditorDomRef();
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      editorRef.current = null;
+    };
+  }, [editor, editorRef]);
 
   const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
     const pastedHtml = e.clipboardData?.getData('text/html') || '';
@@ -124,6 +164,17 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
           e.target instanceof HTMLInputElement ||
           (e.target instanceof Element && e.target.closest('[data-chronology-bar="true"]'))
         ) {
+          return;
+        }
+        if (editor && !editor.isDestroyed) {
+          if (e.target instanceof Element && e.target.closest('.ProseMirror')) {
+            return;
+          }
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed) {
+            return;
+          }
+          editor.commands.focus('end');
           return;
         }
         editorRef.current?.focus();
@@ -275,11 +326,21 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
 
         <div className="flex-1 px-2 sm:px-4 pb-10 h-auto min-w-0 novela-editor-paper">
           <style>{`
+            .novela-editor-content {
+              outline: none;
+              white-space: pre-wrap;
+              word-break: break-word;
+            }
             .novela-editor-content p, .novela-editor-content div {
               margin-bottom: 0;
             }
             .novela-editor-content p:last-child, .novela-editor-content div:last-child {
               margin-bottom: 0;
+            }
+            .novela-editor-content p.novela-divider-text {
+              margin: 24px auto;
+              letter-spacing: 4px;
+              font-weight: 700;
             }
             .novela-editor-content blockquote[style*="margin"] {
               border-left: none !important;
@@ -303,6 +364,16 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               text-decoration: underline;
               font-weight: 600;
             }
+            .novela-editor-content ul {
+              list-style-type: disc;
+              padding-left: 1.5rem;
+              margin: 0.5rem 0;
+            }
+            .novela-editor-content ol {
+              list-style-type: decimal;
+              padding-left: 1.5rem;
+              margin: 0.5rem 0;
+            }
             ::highlight(novelflow-char-entity) {
               text-decoration-line: underline;
               text-decoration-style: dotted;
@@ -316,18 +387,22 @@ export default function MainEditorCanvas(props: MainEditorCanvasProps) {
               background-color: rgba(249, 115, 22, 0.55);
             }
           `}</style>
-          <div
-            ref={editorRef}
-            contentEditable
-            spellCheck={true}
-            data-placeholder="내용을 입력하세요..."
-            onInput={handleContentInput}
-            onPaste={handlePaste}
-            onBlur={saveSelection}
-            onMouseUp={saveSelection}
-            onKeyUp={saveSelection}
-            className="w-full h-auto outline-none font-serif min-h-[400px] novela-editor-content"
-          />
+          {editor ? (
+            <EditorContent editor={editor} className="w-full h-auto" />
+          ) : (
+            <div
+              ref={editorRef}
+              contentEditable
+              spellCheck={true}
+              data-placeholder="내용을 입력하세요..."
+              onInput={handleContentInput}
+              onPaste={handlePaste}
+              onBlur={saveSelection}
+              onMouseUp={saveSelection}
+              onKeyUp={saveSelection}
+              className="w-full h-auto outline-none font-serif min-h-[400px] novela-editor-content"
+            />
+          )}
         </div>
       </div>
 

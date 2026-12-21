@@ -30,6 +30,7 @@ const ALLOWED_EDITOR_TAGS = [
 
 const ALLOWED_EDITOR_ATTR = [
   'style',
+  'class',
   'href',
   'target',
   'rel',
@@ -106,6 +107,14 @@ function ensureSanitizerHooks(): void {
       const cleaned = filterSafeInlineStyle(data.attrValue || '');
       if (cleaned) {
         data.attrValue = cleaned;
+      } else {
+        data.keepAttr = false;
+      }
+    } else if (attrName === 'class') {
+      // 임의 CSS 클래스 주입은 차단하고, 레거시 구분선 단일 토큰(novela-divider-text)만 엄격 화이트리스트 허용
+      const tokens = (data.attrValue || '').trim().split(/\s+/);
+      if (tokens.includes('novela-divider-text')) {
+        data.attrValue = 'novela-divider-text';
       } else {
         data.keepAttr = false;
       }

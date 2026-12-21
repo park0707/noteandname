@@ -1,11 +1,134 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useEditorState } from '@tiptap/react';
+import type { Editor } from '@tiptap/core';
 import type { FontOption } from '../lib/fonts';
 import { DEFAULT_FONTS } from '../lib/fonts';
 import { safeSetItem } from '../lib/safeStorage';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 
-export function useEditorFormat() {
+export interface EditorActiveFormatState {
+  isBold: boolean;
+  isItalic: boolean;
+  isUnderline: boolean;
+  isStrike: boolean;
+  textAlign: 'left' | 'center' | 'right' | 'justify' | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  canIndent: boolean;
+  canOutdent: boolean;
+  currentFontFamily: string | 'mixed' | null;
+  currentFontSize: number | 'mixed' | null;
+  currentColor: string | null;
+  currentBgColor: string | null;
+}
+
+const DEFAULT_ACTIVE_FORMATS: EditorActiveFormatState = {
+  isBold: false,
+  isItalic: false,
+  isUnderline: false,
+  isStrike: false,
+  textAlign: 'left',
+  canUndo: false,
+  canRedo: false,
+  canIndent: false,
+  canOutdent: false,
+  currentFontFamily: null,
+  currentFontSize: null,
+  currentColor: null,
+  currentBgColor: null,
+};
+
+const UNSET_SENTINEL_FAMILY = '__default_family__';
+const UNSET_SENTINEL_SIZE = -1;
+
+function parseCleanFontFamily(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/['"]/g, '').trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function parseCleanFontSize(raw: unknown): number | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const parsed = parseInt(String(raw), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * ProseMirror 문서 모델에서 직접 선택 구간의 폰트 패밀리/크기('mixed' 포함)를 계산합니다.
+ * 기존 DOM TreeWalker + window.getComputedStyle 강제 리플로우 루프를 대체합니다.
+ */
+function inspectSelectionTextStyle(editor: Editor): {
+  currentFontFamily: string | 'mixed' | null;
+  currentFontSize: number | 'mixed' | null;
+  currentColor: string | null;
+  currentBgColor: string | null;
+} {
+  const { state } = editor;
+  const { selection } = state;
+  const activeAttrs = editor.getAttributes('textStyle') as Record<string, unknown>;
+  const currentColor = typeof activeAttrs.color === 'string' && activeAttrs.color ? activeAttrs.color : null;
+  const currentBgColor =
+    typeof activeAttrs.backgroundColor === 'string' && activeAttrs.backgroundColor
+      ? activeAttrs.backgroundColor
+      : null;
+
+  if (selection.empty) {
+    return {
+      currentFontFamily: parseCleanFontFamily(activeAttrs.fontFamily),
+      currentFontSize: parseCleanFontSize(activeAttrs.fontSize),
+      currentColor,
+      currentBgColor,
+    };
+  }
+
+  const families = new Set<string>();
+  const sizes = new Set<number>();
+
+  state.doc.nodesBetween(selection.from, selection.to, node => {
+    if (families.size > 1 && sizes.size > 1) return false;
+    if (!node.isText || !node.text) return true;
+    if (node.text.replace(/\u200B/g, '').trim() === '') return true;
+
+    const textStyleMark = node.marks.find(m => m.type.name === 'textStyle');
+    const fam = parseCleanFontFamily(textStyleMark?.attrs?.fontFamily);
+    const sz = parseCleanFontSize(textStyleMark?.attrs?.fontSize);
+
+    families.add(fam ?? UNSET_SENTINEL_FAMILY);
+    sizes.add(sz ?? UNSET_SENTINEL_SIZE);
+    return false;
+  });
+
+  let currentFontFamily: string | 'mixed' | null = null;
+  if (families.size > 1) {
+    currentFontFamily = 'mixed';
+  } else if (families.size === 1) {
+    const onlyFam = Array.from(families)[0];
+    currentFontFamily = onlyFam === UNSET_SENTINEL_FAMILY ? null : onlyFam;
+  } else {
+    currentFontFamily = parseCleanFontFamily(activeAttrs.fontFamily);
+  }
+
+  let currentFontSize: number | 'mixed' | null = null;
+  if (sizes.size > 1) {
+    currentFontSize = 'mixed';
+  } else if (sizes.size === 1) {
+    const onlySz = Array.from(sizes)[0];
+    currentFontSize = onlySz === UNSET_SENTINEL_SIZE ? null : onlySz;
+  } else {
+    currentFontSize = parseCleanFontSize(activeAttrs.fontSize);
+  }
+
+  return {
+    currentFontFamily,
+    currentFontSize,
+    currentColor,
+    currentBgColor,
+  };
+}
+
+export function useEditorFormat(editor: Editor | null = null) {
   const { showConfirm, showAlert } = useAlertConfirm();
+
   // 1. 글꼴 크기 (localStorage 연동)
   const [editorFontSize, setEditorFontSize] = useState<number>(() => {
     const saved = localStorage.getItem('novelflow_editor_fontsize');
@@ -23,12 +146,12 @@ export function useEditorFormat() {
     return localStorage.getItem('novelflow_editor_lineheight') || '1.8';
   });
 
-  // 5. 폭 (localStorage 연동)
+  // 4. 폭 (localStorage 연동)
   const [editorWidth, setEditorWidth] = useState<'narrow' | 'normal' | 'wide'>(() => {
-    return (localStorage.getItem('novelflow_editor_width') as any) || 'normal';
+    return (localStorage.getItem('novelflow_editor_width') as 'narrow' | 'normal' | 'wide') || 'normal';
   });
 
-  // 6. 타이프라이터 모드 (localStorage 연동)
+  // 5. 타이프라이터 모드 (localStorage 연동)
   const [typewriterMode, setTypewriterMode] = useState<boolean>(() => {
     return localStorage.getItem('novelflow_editor_typewritermode') === 'true';
   });
@@ -50,153 +173,96 @@ export function useEditorFormat() {
   const [bgColorPickerPos, setBgColorPickerPos] = useState<{ top: number; left: number } | null>(null);
 
   const editorRef = useRef<HTMLDivElement | null>(null);
-  const savedRangeRef = useRef<Range | null>(null);
+  const savedSelectionRef = useRef<{ from: number; to: number } | null>(null);
 
-  const saveSelection = () => {
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0) {
-      savedRangeRef.current = sel.getRangeAt(0);
-    }
-  };
-
-  const restoreSelection = () => {
-    if (!savedRangeRef.current) return;
-    const sel = window.getSelection();
-    if (sel) {
-      sel.removeAllRanges();
-      sel.addRange(savedRangeRef.current);
-      editorRef.current?.focus();
-    }
-  };
-
-  const pushHistory = () => {
-    // 브라우저 네이티브 Undo/Redo 엔진을 사용하므로 수동 innerHTML 스택 복사는 불필요 (인터페이스 호환 유지)
-  };
-
-  const undo = (handleContentInput?: () => void) => {
-    if (!editorRef.current) return;
-    editorRef.current.focus();
-    restoreSelection();
-    document.execCommand('undo', false, undefined);
-    if (handleContentInput) handleContentInput();
-    saveSelection();
-  };
-
-  const redo = (handleContentInput?: () => void) => {
-    if (!editorRef.current) return;
-    editorRef.current.focus();
-    restoreSelection();
-    document.execCommand('redo', false, undefined);
-    if (handleContentInput) handleContentInput();
-    saveSelection();
-  };
-
-  const getSelectionFontState = (): string | 'mixed' | null => {
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0 || !editorRef.current) return null;
-    const range = sel.getRangeAt(0);
-    
-    // 에디터 밖의 선택 영역인 경우 제외
-    if (!editorRef.current.contains(range.commonAncestorContainer)) return null;
-
-    if (range.collapsed) {
-      const node = range.startContainer;
-      const parent = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement);
-      if (parent) {
-        return window.getComputedStyle(parent).fontFamily.replace(/['"]/g, '');
+  // TipTap useEditorState 기반 선택적 서식 구독 (shouldRerenderOnTransaction: false와 페어링)
+  const subscribedFormats = useEditorState({
+    editor,
+    selector: ({ editor: ed }): EditorActiveFormatState => {
+      if (!ed || ed.isDestroyed) {
+        return DEFAULT_ACTIVE_FORMATS;
       }
-      return null;
+
+      const textAlign: EditorActiveFormatState['textAlign'] = ed.isActive({ textAlign: 'center' })
+        ? 'center'
+        : ed.isActive({ textAlign: 'right' })
+        ? 'right'
+        : ed.isActive({ textAlign: 'justify' })
+        ? 'justify'
+        : 'left';
+
+      const styleInfo = inspectSelectionTextStyle(ed);
+
+      return {
+        isBold: ed.isActive('bold'),
+        isItalic: ed.isActive('italic'),
+        isUnderline: ed.isActive('underline'),
+        isStrike: ed.isActive('strike'),
+        textAlign,
+        canUndo: ed.can().undo(),
+        canRedo: ed.can().redo(),
+        canIndent: ed.can().indent(),
+        canOutdent: ed.can().outdent(),
+        currentFontFamily: styleInfo.currentFontFamily,
+        currentFontSize: styleInfo.currentFontSize,
+        currentColor: styleInfo.currentColor,
+        currentBgColor: styleInfo.currentBgColor,
+      };
+    },
+  });
+
+  const activeFormats: EditorActiveFormatState = subscribedFormats ?? DEFAULT_ACTIVE_FORMATS;
+
+  const saveSelection = useCallback(() => {
+    if (editor && !editor.isDestroyed) {
+      const { from, to } = editor.state.selection;
+      savedSelectionRef.current = { from, to };
     }
+  }, [editor]);
 
-    const container = range.commonAncestorContainer;
-    const walker = document.createTreeWalker(
-      container.nodeType === Node.TEXT_NODE ? container.parentNode! : container,
-      NodeFilter.SHOW_TEXT,
-      {
-        acceptNode: (node) => {
-          const nodeRange = document.createRange();
-          nodeRange.selectNodeContents(node);
-          return range.compareBoundaryPoints(Range.END_TO_START, nodeRange) < 0 &&
-                 range.compareBoundaryPoints(Range.START_TO_END, nodeRange) > 0
-            ? NodeFilter.FILTER_ACCEPT
-            : NodeFilter.FILTER_REJECT;
-        }
-      }
-    );
-
-    const fonts = new Set<string>();
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
-      if (node.textContent?.replace(/\u200B/g, '').trim() === '') continue;
-      const parent = node.parentElement;
-      if (parent) {
-        const family = window.getComputedStyle(parent).fontFamily.replace(/['"]/g, '');
-        fonts.add(family);
-      }
+  const restoreSelection = useCallback(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (savedSelectionRef.current) {
+      const docSize = editor.state.doc.content.size;
+      const from = Math.max(0, Math.min(savedSelectionRef.current.from, docSize));
+      const to = Math.max(0, Math.min(savedSelectionRef.current.to, docSize));
+      editor.chain().focus().setTextSelection({ from, to }).run();
+    } else {
+      editor.commands.focus();
     }
+  }, [editor]);
 
-    if (fonts.size === 0) {
-      const parent = container.nodeType === Node.TEXT_NODE ? container.parentElement : (container as HTMLElement);
-      if (parent) return window.getComputedStyle(parent).fontFamily.replace(/['"]/g, '');
-      return null;
-    }
-    if (fonts.size > 1) return 'mixed';
-    return Array.from(fonts)[0];
-  };
+  const pushHistory = useCallback(() => {
+    // TipTap 내장 ProseMirror UndoRedo 엔진이 트랜잭션 히스토리를 자동 관리 (인터페이스 호환 유지)
+  }, []);
 
-  const getSelectionSizeState = (): number | 'mixed' | null => {
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0 || !editorRef.current) return null;
-    const range = sel.getRangeAt(0);
+  const undo = useCallback(
+    (handleContentInput?: () => void) => {
+      if (!editor || editor.isDestroyed) return;
+      editor.chain().focus().undo().run();
+      if (handleContentInput) handleContentInput();
+    },
+    [editor]
+  );
 
-    // 에디터 밖의 선택 영역인 경우 제외
-    if (!editorRef.current.contains(range.commonAncestorContainer)) return null;
+  const redo = useCallback(
+    (handleContentInput?: () => void) => {
+      if (!editor || editor.isDestroyed) return;
+      editor.chain().focus().redo().run();
+      if (handleContentInput) handleContentInput();
+    },
+    [editor]
+  );
 
-    if (range.collapsed) {
-      const node = range.startContainer;
-      const parent = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement);
-      if (parent) {
-        const sizeStr = window.getComputedStyle(parent).fontSize;
-        return parseInt(sizeStr, 10);
-      }
-      return null;
-    }
+  const getSelectionFontState = useCallback((): string | 'mixed' | null => {
+    if (!editor || editor.isDestroyed) return null;
+    return inspectSelectionTextStyle(editor).currentFontFamily;
+  }, [editor]);
 
-    const container = range.commonAncestorContainer;
-    const walker = document.createTreeWalker(
-      container.nodeType === Node.TEXT_NODE ? container.parentNode! : container,
-      NodeFilter.SHOW_TEXT,
-      {
-        acceptNode: (node) => {
-          const nodeRange = document.createRange();
-          nodeRange.selectNodeContents(node);
-          return range.compareBoundaryPoints(Range.END_TO_START, nodeRange) < 0 &&
-                 range.compareBoundaryPoints(Range.START_TO_END, nodeRange) > 0
-            ? NodeFilter.FILTER_ACCEPT
-            : NodeFilter.FILTER_REJECT;
-        }
-      }
-    );
-
-    const sizes = new Set<number>();
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
-      if (node.textContent?.replace(/\u200B/g, '').trim() === '') continue;
-      const parent = node.parentElement;
-      if (parent) {
-        const sizeStr = window.getComputedStyle(parent).fontSize;
-        sizes.add(parseInt(sizeStr, 10));
-      }
-    }
-
-    if (sizes.size === 0) {
-      const parent = container.nodeType === Node.TEXT_NODE ? container.parentElement : (container as HTMLElement);
-      if (parent) return parseInt(window.getComputedStyle(parent).fontSize, 10);
-      return null;
-    }
-    if (sizes.size > 1) return 'mixed';
-    return Array.from(sizes)[0];
-  };
+  const getSelectionSizeState = useCallback((): number | 'mixed' | null => {
+    if (!editor || editor.isDestroyed) return null;
+    return inspectSelectionTextStyle(editor).currentFontSize;
+  }, [editor]);
 
   // localStorage 저장을 위한 useEffect들
   useEffect(() => {
@@ -235,7 +301,7 @@ export function useEditorFormat() {
             const buffer = await response.arrayBuffer();
             const fontFace = new FontFace(item.family, buffer);
             await fontFace.load();
-            (document.fonts as any).add(fontFace);
+            (document.fonts as unknown as { add: (face: FontFace) => void }).add(fontFace);
 
             restored.push({
               id: item.id,
@@ -256,18 +322,22 @@ export function useEditorFormat() {
     loadUploadedFonts();
   }, []);
 
-  const allFonts = [...DEFAULT_FONTS, ...uploadedFonts];
+  const allFonts = useMemo(() => [...DEFAULT_FONTS, ...uploadedFonts], [uploadedFonts]);
 
-  const groupedFonts = allFonts.reduce<Record<string, FontOption[]>>((acc, font) => {
-    const key = font.category;
-    if (!acc[key]) acc[key] = [];
-    acc[key].push(font);
-    return acc;
-  }, {});
+  const groupedFonts = useMemo(
+    () =>
+      allFonts.reduce<Record<string, FontOption[]>>((acc, font) => {
+        const key = font.category;
+        if (!acc[key]) acc[key] = [];
+        acc[key].push(font);
+        return acc;
+      }, {}),
+    [allFonts]
+  );
 
-  const recordRecentFont = (fontId: string) => {
+  const recordRecentFont = useCallback((fontId: string) => {
     setRecentFontIds(prev => [fontId, ...prev.filter(id => id !== fontId)].slice(0, 3));
-  };
+  }, []);
 
   const handleFontUpload = async (file: File) => {
     const confirmMsg = "업로드하시는 폰트 파일의 라이선스 및 상업적 이용 가능 여부는 사용자 본인의 책임 하에 있습니다. 계속 진행하시겠습니까?";
@@ -279,7 +349,7 @@ export function useEditorFormat() {
       const buffer = await file.arrayBuffer();
       const fontFace = new FontFace(family, buffer);
       await fontFace.load();
-      (document.fonts as any).add(fontFace);
+      (document.fonts as unknown as { add: (face: FontFace) => void }).add(fontFace);
 
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -313,212 +383,107 @@ export function useEditorFormat() {
     }
   };
 
-  const applyStyleToSelection = (styleName: 'fontSize' | 'fontFamily', styleValue: string) => {
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0 || !editorRef.current) return;
-    const range = sel.getRangeAt(0);
-    if (!editorRef.current.contains(range.commonAncestorContainer)) return;
-    pushHistory();
+  const clearFormat = useCallback(
+    (handleContentInput?: () => void) => {
+      if (!editor || editor.isDestroyed) return;
+      editor.chain().focus().unsetAllMarks().run();
+      if (handleContentInput) handleContentInput();
+    },
+    [editor]
+  );
 
-    if (range.collapsed) {
-      const startNode = range.startContainer;
-      const existingSpan =
-        startNode.nodeType === Node.TEXT_NODE
-          ? startNode.parentElement
-          : startNode instanceof HTMLElement
-          ? startNode
-          : null;
+  const execFormat = useCallback(
+    (command: string, value: string = '', handleContentInput?: () => void) => {
+      if (!editor || editor.isDestroyed) return;
 
-      // 커서가 이미 \u200B 전용 <span> 안에 있으면 중첩 생성 대신 제자리 갱신
-      if (
-        existingSpan &&
-        existingSpan.tagName === 'SPAN' &&
-        existingSpan.textContent === '\u200B' &&
-        editorRef.current?.contains(existingSpan)
-      ) {
-        if (styleName === 'fontSize') {
-          existingSpan.style.fontSize = `${styleValue}px`;
-        } else {
-          existingSpan.style.fontFamily = styleValue;
-        }
-        const textNode = existingSpan.firstChild;
-        if (textNode) {
-          range.setStartAfter(textNode);
-          range.setEndAfter(textNode);
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-        return;
-      }
-
-      const span = document.createElement('span');
-      if (styleName === 'fontSize') {
-        span.style.fontSize = `${styleValue}px`;
-      } else {
-        span.style.fontFamily = styleValue;
-      }
-      span.appendChild(document.createTextNode('\u200B'));
-      range.insertNode(span);
-      
-      range.setStartAfter(span.firstChild!);
-      range.setEndAfter(span.firstChild!);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    } else {
-      const applyStyleProp = (el: HTMLElement) => {
-        if (styleName === 'fontSize') {
-          el.style.fontSize = `${styleValue}px`;
-        } else {
-          el.style.fontFamily = styleValue;
-        }
-      };
-
-      const createStyledSpan = () => {
-        const s = document.createElement('span');
-        applyStyleProp(s);
-        return s;
-      };
-
-      // 인플레이스 텍스트 노드 분할 방식: 부모 블록(<div>, <p>, <ul>, <li>, <blockquote> 등)을
-      // 추출·복제·래핑하지 않고 선택 구간의 텍스트 노드만 정밀 분할해 서식 적용
-      const targetSlices: Array<{ node: Text; start: number; end: number }> = [];
-      const commonAncestor = range.commonAncestorContainer;
-
-      if (commonAncestor.nodeType === Node.TEXT_NODE) {
-        const textNode = commonAncestor as Text;
-        const rawLen = textNode.nodeValue?.length ?? 0;
-        if (rawLen > 0 && range.endOffset > range.startOffset) {
-          targetSlices.push({
-            node: textNode,
-            start: range.startOffset,
-            end: range.endOffset,
-          });
-        }
-      } else {
-        const walker = document.createTreeWalker(commonAncestor, NodeFilter.SHOW_TEXT);
-        let current = walker.nextNode();
-        while (current) {
-          const textNode = current as Text;
-          const rawVal = textNode.nodeValue || '';
-          const rawLen = rawVal.length;
-          if (rawLen > 0 && rawVal !== '\u200B') {
-            let sliceStart = 0;
-            let sliceEnd = 0;
-
-            if (textNode === range.startContainer && textNode === range.endContainer) {
-              sliceStart = range.startOffset;
-              sliceEnd = range.endOffset;
-            } else if (textNode === range.startContainer) {
-              sliceStart = range.startOffset;
-              sliceEnd = rawLen;
-            } else if (textNode === range.endContainer) {
-              sliceStart = 0;
-              sliceEnd = range.endOffset;
-            } else {
-              try {
-                if (
-                  range.comparePoint(textNode, 0) === 0 &&
-                  range.comparePoint(textNode, rawLen) === 0
-                ) {
-                  sliceStart = 0;
-                  sliceEnd = rawLen;
-                }
-              } catch {
-                // 범위 밖 노드 무시
-              }
-            }
-
-            if (sliceEnd > sliceStart) {
-              targetSlices.push({ node: textNode, start: sliceStart, end: sliceEnd });
-            }
+      switch (command) {
+        case 'bold':
+          editor.chain().focus().toggleBold().run();
+          break;
+        case 'italic':
+          editor.chain().focus().toggleItalic().run();
+          break;
+        case 'underline':
+          editor.chain().focus().toggleUnderline().run();
+          break;
+        case 'strikeThrough':
+          editor.chain().focus().toggleStrike().run();
+          break;
+        case 'justifyLeft':
+          editor.chain().focus().setTextAlign('left').run();
+          break;
+        case 'justifyCenter':
+          editor.chain().focus().setTextAlign('center').run();
+          break;
+        case 'justifyRight':
+          editor.chain().focus().setTextAlign('right').run();
+          break;
+        case 'justifyFull':
+          editor.chain().focus().setTextAlign('justify').run();
+          break;
+        case 'indent':
+          editor.chain().focus().indent().run();
+          break;
+        case 'outdent':
+          editor.chain().focus().outdent().run();
+          break;
+        case 'fontSize': {
+          const sizeNum = parseInt(value, 10);
+          if (!Number.isNaN(sizeNum) && sizeNum > 0 && sizeNum <= 100) {
+            editor.chain().focus().setFontSize(`${sizeNum}px`).run();
+            setEditorFontSize(sizeNum);
           }
-          current = walker.nextNode();
+          break;
         }
+        case 'fontName': {
+          if (value) {
+            editor.chain().focus().setFontFamily(value).run();
+            setEditorFontFamily(value);
+            const matchedFont = allFonts.find(font => font.family === value);
+            if (matchedFont) recordRecentFont(matchedFont.id);
+          }
+          break;
+        }
+        case 'foreColor': {
+          const trimmed = value.trim();
+          if (!trimmed || trimmed === 'inherit' || trimmed === 'transparent') {
+            editor.chain().focus().unsetColor().run();
+          } else {
+            editor.chain().focus().setColor(trimmed).run();
+          }
+          break;
+        }
+        case 'hiliteColor':
+        case 'backColor': {
+          const trimmed = value.trim();
+          if (!trimmed || trimmed === 'transparent') {
+            editor.chain().focus().unsetBackgroundColor().run();
+          } else {
+            editor.chain().focus().setBackgroundColor(trimmed).run();
+          }
+          break;
+        }
+        case 'removeFormat':
+        case 'clearFormat':
+          editor.chain().focus().unsetAllMarks().run();
+          break;
+        case 'undo':
+          editor.chain().focus().undo().run();
+          break;
+        case 'redo':
+          editor.chain().focus().redo().run();
+          break;
+        default:
+          break;
       }
 
-      if (targetSlices.length === 0) return;
-
-      const styledNodes: Node[] = [];
-
-      for (const slice of targetSlices) {
-        let targetText = slice.node;
-        const fullLen = targetText.nodeValue?.length ?? 0;
-        if (slice.end < fullLen) {
-          targetText.splitText(slice.end);
-        }
-        if (slice.start > 0) {
-          targetText = targetText.splitText(slice.start);
-        }
-
-        const parentEl = targetText.parentElement;
-        if (
-          parentEl &&
-          parentEl.tagName === 'SPAN' &&
-          parentEl.childNodes.length === 1 &&
-          editorRef.current.contains(parentEl)
-        ) {
-          applyStyleProp(parentEl);
-          styledNodes.push(parentEl);
-        } else if (targetText.parentNode) {
-          const span = createStyledSpan();
-          targetText.parentNode.insertBefore(span, targetText);
-          span.appendChild(targetText);
-          styledNodes.push(span);
-        }
+      if (handleContentInput) {
+        handleContentInput();
       }
-
-      if (styledNodes.length > 0) {
-        const newRange = document.createRange();
-        newRange.setStartBefore(styledNodes[0]);
-        newRange.setEndAfter(styledNodes[styledNodes.length - 1]);
-        sel.removeAllRanges();
-        sel.addRange(newRange);
-      }
-    }
-  };
-
-  const clearFormat = (handleContentInput?: () => void) => {
-    pushHistory();
-    restoreSelection();
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0 || !editorRef.current) return;
-    const range = sel.getRangeAt(0);
-    if (range.collapsed) return;
-
-    document.execCommand('removeFormat', false, undefined);
-
-    if (handleContentInput) handleContentInput();
-    saveSelection();
-  };
-
-  const execFormat = (command: string, value: string = '', handleContentInput?: () => void) => {
-    restoreSelection();
-    if (command === 'fontSize') {
-      const sizeNum = parseInt(value);
-      if (!isNaN(sizeNum)) {
-        applyStyleToSelection('fontSize', sizeNum.toString());
-        setEditorFontSize(sizeNum);
-      }
-    } else if (command === 'fontName') {
-      applyStyleToSelection('fontFamily', value);
-      setEditorFontFamily(value);
-      const matchedFont = allFonts.find(font => font.family === value);
-      if (matchedFont) recordRecentFont(matchedFont.id);
-    } else if (command === 'undo') {
-      undo(handleContentInput);
-    } else if (command === 'redo') {
-      redo(handleContentInput);
-    } else if (command === 'clearFormat') {
-      clearFormat(handleContentInput);
-    } else {
-      pushHistory();
-      document.execCommand(command, false, value);
-    }
-    if (handleContentInput) {
-      handleContentInput();
-    }
-    saveSelection();
-  };
+      saveSelection();
+    },
+    [editor, allFonts, recordRecentFont, saveSelection]
+  );
 
   return {
     editorFontSize,
@@ -548,6 +513,7 @@ export function useEditorFormat() {
     bgColorPickerPos,
     setBgColorPickerPos,
     editorRef,
+    activeFormats,
     saveSelection,
     restoreSelection,
     execFormat,
@@ -560,6 +526,6 @@ export function useEditorFormat() {
     redo,
     clearFormat,
     getSelectionFontState,
-    getSelectionSizeState
+    getSelectionSizeState,
   };
 }

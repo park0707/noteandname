@@ -1,6 +1,8 @@
 import type { Dispatch, SetStateAction, RefObject } from 'react';
 import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import type { Editor } from '@tiptap/core';
+import type { EditorActiveFormatState } from '../../../hooks/useEditorFormat';
 import {
   Undo,
   Redo,
@@ -106,6 +108,8 @@ interface EditorToolbarProps {
   onTriggerCharacterExtract?: () => void;
   isExtractingCharacters?: boolean;
   containerRef?: RefObject<HTMLElement | null>;
+  activeFormats?: EditorActiveFormatState;
+  editor?: Editor | null;
 }
 
 export default function EditorToolbar(props: EditorToolbarProps) {
@@ -165,7 +169,19 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     saveSelection,
     restoreSelection: _restoreSelection,
     containerRef,
+    activeFormats,
+    editor,
   } = props;
+
+  const hoverBgClass = isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]';
+  const getToolbarBtnClass = (isActive?: boolean) =>
+    isActive
+      ? isDark
+        ? 'bg-[#5E6AD2]/25 text-[#8E98F5] ring-1 ring-[#5E6AD2]/40'
+        : 'bg-[#5E6AD2]/15 text-[#5E6AD2] ring-1 ring-[#5E6AD2]/35'
+      : isDark
+        ? 'text-gray-400 hover:bg-white/[0.04] hover:text-white'
+        : 'text-gray-600 hover:bg-black/[0.04] hover:text-black';
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const statsDropdownRef = useRef<HTMLDivElement>(null);
@@ -392,11 +408,14 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const handleExportDocument = (format: 'txt' | 'md' | 'docx') => {
     const scopeRoot: ParentNode = containerRef?.current ?? document;
     const editorCanvas = scopeRoot.querySelector('.novela-editor-content');
-    if (!editorCanvas) {
+    const htmlContent =
+      editor && !editor.isDestroyed
+        ? editor.getHTML()
+        : editorCanvas?.innerHTML ?? null;
+    if (htmlContent === null) {
       showAlert('에디터 내용을 찾을 수 없습니다.');
       return;
     }
-    const htmlContent = editorCanvas.innerHTML;
     const titleInput = scopeRoot.querySelector('input[placeholder="제목 없음"]') as HTMLInputElement | null;
     const docTitle = (titleInput?.value || 'Untitled').trim();
     const escapedDocTitle = docTitle
@@ -559,7 +578,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                                 setShowFontDropdown(false);
                               }}
                               onMouseDown={e => e.preventDefault()}
-                              className={`w-full text-left px-2 py-1.5 rounded-lg text-xs hover:bg-white/[0.04] transition-colors ${
+                              className={`w-full text-left px-2 py-1.5 rounded-lg text-xs ${hoverBgClass} transition-colors ${
                                 currentFontFamily === font.family ? 'text-[#7480E2] font-bold' : ''
                               }`}
                             >
@@ -588,7 +607,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                                 setShowFontDropdown(false);
                               }}
                               onMouseDown={e => e.preventDefault()}
-                              className={`w-full text-left px-2 py-1.5 rounded-lg text-xs hover:bg-white/[0.04] transition-colors ${
+                              className={`w-full text-left px-2 py-1.5 rounded-lg text-xs ${hoverBgClass} transition-colors ${
                                 currentFontFamily === font.family ? 'text-[#7480E2] font-bold' : ''
                               }`}
                             >
@@ -701,33 +720,41 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           {/* 서식 스타일 그룹 */}
           <div className="flex items-center gap-1 shrink-0">
             <button
+              type="button"
+              aria-pressed={Boolean(activeFormats?.isBold)}
               onClick={() => execFormat('bold')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] font-bold shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded font-bold shrink-0 transition-colors ${getToolbarBtnClass(activeFormats?.isBold)}`}
               title="굵게 (Ctrl+B)"
             >
               <Bold className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              aria-pressed={Boolean(activeFormats?.isItalic)}
               onClick={() => execFormat('italic')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] italic shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded italic shrink-0 transition-colors ${getToolbarBtnClass(activeFormats?.isItalic)}`}
               title="기울임 (Ctrl+I)"
             >
               <Italic className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              aria-pressed={Boolean(activeFormats?.isUnderline)}
               onClick={() => execFormat('underline')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] underline shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded underline shrink-0 transition-colors ${getToolbarBtnClass(activeFormats?.isUnderline)}`}
               title="밑줄 (Ctrl+U)"
             >
               <Underline className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              aria-pressed={Boolean(activeFormats?.isStrike)}
               onClick={() => execFormat('strikeThrough')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] line-through shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded line-through shrink-0 transition-colors ${getToolbarBtnClass(activeFormats?.isStrike)}`}
               title="취소선"
             >
               <Strikethrough className="w-3.5 h-3.5" />
@@ -739,33 +766,41 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           {/* 정렬 그룹 */}
           <div className="flex items-center gap-1 shrink-0">
             <button
+              type="button"
+              aria-pressed={activeFormats?.textAlign === 'left'}
               onClick={() => execFormat('justifyLeft')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded shrink-0 transition-colors ${getToolbarBtnClass(activeFormats?.textAlign === 'left')}`}
               title="왼쪽 정렬"
             >
               <AlignLeft className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              aria-pressed={activeFormats?.textAlign === 'center'}
               onClick={() => execFormat('justifyCenter')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded shrink-0 transition-colors ${getToolbarBtnClass(activeFormats?.textAlign === 'center')}`}
               title="가운데 정렬 (웹소설 시/편지용)"
             >
               <AlignCenter className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              aria-pressed={activeFormats?.textAlign === 'right'}
               onClick={() => execFormat('justifyRight')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded shrink-0 transition-colors ${getToolbarBtnClass(activeFormats?.textAlign === 'right')}`}
               title="오른쪽 정렬"
             >
               <AlignRight className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              aria-pressed={activeFormats?.textAlign === 'justify'}
               onClick={() => execFormat('justifyFull')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded shrink-0 transition-colors ${getToolbarBtnClass(activeFormats?.textAlign === 'justify')}`}
               title="양쪽 정렬"
             >
               <AlignJustify className="w-3.5 h-3.5" />
@@ -777,17 +812,21 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           {/* 들여쓰기/내어쓰기 그룹 */}
           <div className="flex items-center gap-1 shrink-0">
             <button
+              type="button"
+              disabled={activeFormats ? !activeFormats.canIndent : false}
               onClick={() => execFormat('indent')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded shrink-0 transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${getToolbarBtnClass(false)}`}
               title="들여쓰기 적용"
             >
               <Indent className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              disabled={activeFormats ? !activeFormats.canOutdent : false}
               onClick={() => execFormat('outdent')}
               onMouseDown={e => e.preventDefault()}
-              className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+              className={`p-1.5 rounded shrink-0 transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${getToolbarBtnClass(false)}`}
               title="내어쓰기 적용"
             >
               <Outdent className="w-3.5 h-3.5" />
@@ -801,6 +840,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             {/* 글자 색상 */}
             <div className="relative shrink-0">
               <button
+                type="button"
+                aria-pressed={Boolean(activeFormats?.currentColor)}
+                onMouseDown={e => e.preventDefault()}
                 onClick={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
@@ -818,10 +860,15 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     setShowBgColorPicker(false);
                   }
                 }}
-                className={`p-1.5 rounded hover:bg-white/[0.04] flex items-center font-bold text-xs ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+                className={`p-1.5 rounded flex items-center font-bold text-xs transition-colors ${getToolbarBtnClass(Boolean(activeFormats?.currentColor))}`}
                 title="글자 색상"
               >
-                A
+                <span
+                  className="leading-none border-b-2 pb-[1px]"
+                  style={{ borderBottomColor: activeFormats?.currentColor || 'transparent' }}
+                >
+                  A
+                </span>
                 <ChevronDown className="w-2.5 h-2.5 ml-0.5" />
               </button>
               {showColorPicker &&
@@ -830,6 +877,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                 createPortal(
                   <div
                     ref={colorMenuPortalRef}
+                    onMouseDown={e => e.preventDefault()}
                     onClick={(e) => e.stopPropagation()}
                     style={{
                       position: 'fixed',
@@ -841,6 +889,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     {['#EDEDEF', '#EF4444', '#F97316', '#FACC15', '#22C55E', '#3B82F6', '#A855F7', '#121316'].map(color => (
                       <div
                         key={color}
+                        onMouseDown={e => e.preventDefault()}
                         onClick={() => { execFormat('foreColor', color); setShowColorPicker(false); }}
                         className="w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border border-black/20"
                         style={{ backgroundColor: color }}
@@ -854,6 +903,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             {/* 형광펜 효과 */}
             <div className="relative shrink-0">
               <button
+                type="button"
+                aria-pressed={Boolean(activeFormats?.currentBgColor)}
+                onMouseDown={e => e.preventDefault()}
                 onClick={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
@@ -871,7 +923,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     setShowColorPicker(false);
                   }
                 }}
-                className={`p-1.5 rounded hover:bg-white/[0.04] flex items-center text-xs ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+                className={`p-1.5 rounded flex items-center text-xs transition-colors ${getToolbarBtnClass(Boolean(activeFormats?.currentBgColor))}`}
                 title="형광펜 효과"
               >
                 <span className="bg-yellow-500 text-black px-0.5 rounded text-[10px]">ab</span>
@@ -883,6 +935,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                 createPortal(
                   <div
                     ref={bgColorMenuPortalRef}
+                    onMouseDown={e => e.preventDefault()}
                     onClick={(e) => e.stopPropagation()}
                     style={{
                       position: 'fixed',
@@ -894,6 +947,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     {['transparent', '#3F3F46', '#FCA5A5', '#FED7AA', '#FEF08A', '#86EFAC', '#93C5FD', '#C084FC'].map(color => (
                       <div
                         key={color}
+                        onMouseDown={e => e.preventDefault()}
                         onClick={() => { execFormat('hiliteColor', color); setShowBgColorPicker(false); }}
                         className="w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border border-black/20"
                         style={{ backgroundColor: color }}
@@ -906,8 +960,10 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </div>
 
             <button
+              type="button"
+              onMouseDown={e => e.preventDefault()}
               onClick={() => execFormat('removeFormat')}
-              className={`px-1.5 py-1 rounded text-[10px] font-bold border transition-colors shrink-0 whitespace-nowrap ${isDark ? 'border-white/[0.08] hover:bg-white/[0.04] text-gray-400' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-600'}`}
+              className={`px-1.5 py-1 rounded text-[10px] font-bold border transition-colors shrink-0 whitespace-nowrap ${isDark ? 'border-white/[0.08] hover:bg-white/[0.04] text-gray-400 hover:text-white' : 'border-black/[0.08] hover:bg-black/[0.04] text-gray-600 hover:text-black'}`}
               title="모든 스타일 서식 제거"
             >
               서식지우기
@@ -1074,17 +1130,21 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             <div className="flex items-center gap-2 shrink-0">
               <div className="flex items-center gap-1 shrink-0">
                 <button
+                  type="button"
+                  disabled={activeFormats ? !activeFormats.canUndo : false}
                   onClick={() => execFormat('undo')}
                   onMouseDown={e => e.preventDefault()}
-                  className={`p-1.5 rounded hover:bg-white/[0.04] transition-colors ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+                  className={`p-1.5 rounded transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${getToolbarBtnClass(false)}`}
                   title="실행 취소 (Ctrl+Z)"
                 >
                   <Undo className="w-3.5 h-3.5" />
                 </button>
                 <button
+                  type="button"
+                  disabled={activeFormats ? !activeFormats.canRedo : false}
                   onClick={() => execFormat('redo')}
                   onMouseDown={e => e.preventDefault()}
-                  className={`p-1.5 rounded hover:bg-white/[0.04] transition-colors ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
+                  className={`p-1.5 rounded transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${getToolbarBtnClass(false)}`}
                   title="다시 실행 (Ctrl+Y)"
                 >
                   <Redo className="w-3.5 h-3.5" />
@@ -1095,6 +1155,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
               <div className="relative flex items-center shrink-0" ref={exportDropdownRef}>
                 <button
+                  type="button"
                   onClick={() => {
                     if (!showExportDropdown && exportDropdownRef.current) {
                       const rect = exportDropdownRef.current.getBoundingClientRect();
@@ -1108,7 +1169,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     }
                     setShowExportDropdown(!showExportDropdown);
                   }}
-                  className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 whitespace-nowrap ${isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'} flex items-center gap-1`}
+                  className={`p-1.5 rounded shrink-0 whitespace-nowrap transition-colors ${getToolbarBtnClass(false)} flex items-center gap-1`}
                   title="원고 내보내기"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1183,9 +1244,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     }
                     setShowForeshadowingDropdown(!showForeshadowingDropdown);
                   }}
-                  className={`p-1.5 rounded hover:bg-white/[0.04] shrink-0 whitespace-nowrap ${
-                    isDark ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'
-                  } flex items-center gap-1.5 transition-colors relative`}
+                  className={`p-1.5 rounded shrink-0 whitespace-nowrap ${getToolbarBtnClass(false)} flex items-center gap-1.5 transition-colors relative`}
                   title={hasDueForeshadowing ? "회수 시점이 도달한 복선이 있습니다! 클릭하여 복선 회수" : "복선 관리 (설치 및 회수)"}
                 >
                   <div className="relative flex items-center">
@@ -1220,7 +1279,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                           setShowForeshadowingDropdown(false);
                           setShowPlantModal(true);
                         }}
-                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold ${hoverBgClass} transition-colors h-8 flex items-center gap-2 leading-normal ${
                           isDark ? 'text-gray-200' : 'text-gray-800'
                         }`}
                       >
@@ -1232,7 +1291,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                           setShowForeshadowingDropdown(false);
                           setShowResolveModal(true);
                         }}
-                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold ${hoverBgClass} transition-colors h-8 flex items-center gap-2 leading-normal ${
                           isDark ? 'text-gray-200' : 'text-gray-800'
                         }`}
                       >
@@ -1244,7 +1303,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                           setShowForeshadowingDropdown(false);
                           setShowForeshadowingListModal(true);
                         }}
-                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 leading-normal ${
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold ${hoverBgClass} transition-colors h-8 flex items-center gap-2 leading-normal ${
                           isDark ? 'text-gray-200' : 'text-gray-800'
                         }`}
                       >
@@ -1376,7 +1435,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                           setShowSnapshotDropdown(false);
                           handleCreateSnapshot();
                         }}
-                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 whitespace-nowrap leading-normal ${isDark ? 'text-gray-200' : 'text-gray-800'}`}
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold ${hoverBgClass} transition-colors h-8 flex items-center gap-2 whitespace-nowrap leading-normal ${isDark ? 'text-gray-200' : 'text-gray-800'}`}
                       >
                         <Save className="w-3.5 h-3.5 text-[#7480E2] shrink-0" />
                         <span>수동 저장</span>
@@ -1386,7 +1445,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                           setShowSnapshotDropdown(false);
                           handleOpenAutoSaveModal();
                         }}
-                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-white/[0.04] transition-colors h-8 flex items-center gap-2 whitespace-nowrap leading-normal ${isDark ? 'text-gray-200' : 'text-gray-800'}`}
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold ${hoverBgClass} transition-colors h-8 flex items-center gap-2 whitespace-nowrap leading-normal ${isDark ? 'text-gray-200' : 'text-gray-800'}`}
                       >
                         <Settings className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                         <span>자동 저장 설정</span>
