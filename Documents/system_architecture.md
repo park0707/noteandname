@@ -25,7 +25,7 @@
 *   **Supabase Database (PostgreSQL / pgvector)**: 원고 에피소드 저장, 캐릭터 설정 및 RAG용 임베딩 데이터(pgvector) 통합 관리.
 *   **Supabase Realtime**: Tauri 데스크톱 위젯과 웹 브라우저 에디터 간의 작성 내용 실시간 데이터 양방향 싱크.
 *   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY` 단일 키 정책) 서버 은닉, 허용 오리진 CORS 제한(고정 4개 + `ALLOWED_ORIGINS`), 사용자별 레이트 리밋(`15/60s`), 프롬프트 서버 조립 및 Google AI Studio 단일 공급자 2단계 모델 체인(`Gemini 3.5 Flash Lite → 3.8 Flash`) 실행(`ai-naming` **v7**, `ai-character-extract` **v7** — `verify_jwt: true` + `auth.getUser` 실사용자 이중 검증).
-*   **Supabase Auth**: 이메일/비밀번호 및 소셜(Google, Kakao) OAuth 인증 제공.
+*   **Supabase Auth**: 소셜(Google, Kakao) OAuth 전용 인증 제공 (이메일/비밀번호 가입·로그인 배제).
 
 ---
 
@@ -43,8 +43,8 @@
 - **어떤 파일에서 사용됨**: `index.html` (Vite 번들러)
 
 #### `src/App.tsx`
-- **역할**: 최상위 라우터 및 글로벌 레이아웃 컨테이너. 라우팅 경로(`/`, `/login`, `/signup`, `/app`, `/info`) 제어 및 AlertConfirmContext 래핑.
-- **어떤 파일을 사용**: `src/pages/LoginPage.tsx`, `src/pages/SignupPage.tsx`, `src/pages/AppPage.tsx`, `src/pages/InfoPage.tsx`, `src/components/ProtectedRoute.tsx`, `src/components/Header.tsx`, `src/components/Hero.tsx`, `src/components/Features.tsx`, `src/components/Footer.tsx`, `src/context/AuthContext.tsx`, `src/context/AlertConfirmContext.tsx`
+- **역할**: 최상위 라우터 및 글로벌 레이아웃 컨테이너. 라우팅 경로(`/`, `/login`, `/signup` → `/login` 리다이렉트, `/app`, `/info`) 제어, `isSupabaseConfigured` 환경변수 누락 시 설정 오류 안내 화면 렌더링 및 AlertConfirmContext·ErrorBoundary 래핑.
+- **어떤 파일을 사용**: `src/pages/LoginPage.tsx`, `src/pages/WorkspacePage.tsx`, `src/pages/InfoPage.tsx`, `src/components/ProtectedRoute.tsx`, `src/components/ErrorBoundary.tsx`, `src/components/Header.tsx`, `src/components/Hero.tsx`, `src/components/Features.tsx`, `src/components/Footer.tsx`, `src/lib/supabase.ts`, `src/context/AuthContext.tsx`, `src/context/AlertConfirmContext.tsx`
 - **어떤 파일에서 사용됨**: `src/main.tsx`
 
 #### `src/index.css`
@@ -62,9 +62,14 @@
 ### 2-2. 공통 라이브러리 및 컨텍스트 (Lib & Context)
 
 #### `src/lib/supabase.ts`
-- **역할**: Supabase Client SDK 초기화 인스턴스 싱글톤.
+- **역할**: Supabase Client SDK 초기화 인스턴스 싱글톤 및 `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY` 누락 시 백화면 크래시(WSOD) 방어 가드(`isSupabaseConfigured`, `missingSupabaseEnvKeys`).
 - **어떤 파일을 사용**: `@supabase/supabase-js`
-- **어떤 파일에서 사용됨**: `src/context/AuthContext.tsx`, `src/pages/LoginPage.tsx`, `src/pages/SignupPage.tsx`, `src/pages/WorkspacePage.tsx`
+- **어떤 파일에서 사용됨**: `src/App.tsx`, `src/context/AuthContext.tsx`, `src/pages/LoginPage.tsx`, `src/pages/WorkspacePage.tsx`, `src/components/MyPageModal.tsx` 등
+
+#### `src/lib/errorReporter.ts`
+- **역할**: `ErrorBoundary`에서 포착한 클라이언트 예외를 `VITE_SENTRY_DSN` 설정 시에만 `@sentry/browser` (MIT) 동적 로드로 전송하는 확장 가능 에러 리포팅 어댑터(미설정 시 무해·미로드, URL 토큰/쿠키/원고 본문 전송 원천 배제).
+- **어떤 파일을 사용**: `@sentry/browser` (동적 `import`)
+- **어떤 파일에서 사용됨**: `src/components/ErrorBoundary.tsx`
 
 #### `src/lib/fonts.ts`
 - **역할**: Google Fonts 웹 폰트 동적 로드 및 집필 에디터용 커스텀 폰트 리스트 제공.
@@ -74,7 +79,7 @@
 #### `src/context/AuthContext.tsx`
 - **역할**: Supabase Auth 로그인 세션 상태를 관리하는 전역 컨텍스트 Provider.
 - **어떤 파일을 사용**: `src/lib/supabase.ts`
-- **어떤 파일에서 사용됨**: `src/App.tsx`, `src/components/ProtectedRoute.tsx`, `src/components/Header.tsx`, `src/components/Sidebar.tsx`, `src/pages/LoginPage.tsx`, `src/pages/SignupPage.tsx`, `src/pages/WorkspacePage.tsx`
+- **어떤 파일에서 사용됨**: `src/App.tsx`, `src/components/ProtectedRoute.tsx`, `src/components/Header.tsx`, `src/components/Sidebar.tsx`, `src/pages/LoginPage.tsx`, `src/pages/WorkspacePage.tsx`
 
 #### `src/context/AlertConfirmContext.tsx`
 - **역할**: 브라우저 기본 alert/confirm 대신 제공되는 모던 UI 모달 알림 및 대화상자 전역 Provider.
@@ -100,12 +105,7 @@
 ### 2-4. 페이지 라우트 컴포넌트 (Pages)
 
 #### `src/pages/LoginPage.tsx`
-- **역할**: 이메일/비밀번호 로그인 및 소셜(Google, Kakao) OAuth 게이트웨이 화면.
-- **어떤 파일을 사용**: `src/lib/supabase.ts`, `src/context/AuthContext.tsx`
-- **어떤 파일에서 사용됨**: `src/App.tsx`
-
-#### `src/pages/SignupPage.tsx`
-- **역할**: 이메일 기반 회원가입 폼 처리 화면.
+- **역할**: Google · Kakao 소셜 OAuth 전용 로그인/자동 가입 게이트웨이 화면(`redirectTo: ${origin}/app`, Google 전용 `access_type: 'offline'`, OAuth 에러 안내 및 약관/개인정보 고지 포함). *(※ 기존 이메일 가입 전용 `SignupPage.tsx`는 2026-12-22 삭제, `/signup`은 `/login`으로 리다이렉트)*
 - **어떤 파일을 사용**: `src/lib/supabase.ts`, `src/context/AuthContext.tsx`
 - **어떤 파일에서 사용됨**: `src/App.tsx`
 
@@ -467,10 +467,13 @@ CREATE TABLE IF NOT EXISTS public.nodes (
   - **엔진 및 서식**: `contentEditable` + 구형 서식 명령을 TipTap v3(ProseMirror) + `useEditorState` + 레거시 HTML 무손실 정규화(`legacyHtmlNormalizer.ts`) + 이중 XSS 방어로 완전 교체. `src/` 내 `execCommand`·`CSS.highlights` 잔존 참조 `0`건 달성.
   - **검색/엔티티 하이라이트**: `SearchHighlightExtension` 및 `EntityHighlightExtension` ProseMirror `DecorationSet` 전환(Split View 패널별 완전 격리, `view.composing`/`tr.getMeta('composition')` + WeakMap 지연 소비 기반 한글 IME 보호, `ED-05` 크로스-태그 검색 및 `closeHistory` 분리 단건/일괄 `Transaction` 치환, `closest('[data-entity-id]')` `O(1)` 호버 판정).
   - **스냅샷·Diff·타이프라이터·성능**: 스냅샷 복원 `closeHistory` + `setContent` Undo 보장, `editor.view.coordsAtPos` 타이프라이터 정렬, `DiffViewPane` 문단 개행 보존 및 1.2만 자+ Diff `4.4ms` 달성, `WorkspacePage.tsx` `episodes` `localStorage` 400ms 디바운스(이탈/숨김/전환 시 즉시 동기 플러시 · 기존 P0/P1 DB 가드 100% 보존), 210문단(12,492자) 일괄 입력 시 `React #185` `0`건 및 `"자동 저장 (0자 달성)"` 오탐 `0`건 검증 완료. `InfoPage.tsx`에 TipTap v3 & ProseMirror(MIT) 오픈소스 저작권 고지 반영.
-- **[결정 확정 / 이후 과제 — 2026-12-21] 인증 정책: 이메일 가입 배제 및 Google · Kakao 소셜 로그인 전용화**:
-  - **정책 결정**: Supabase 내장 SMTP(시간당 2건 제한), Custom SMTP/도메인 부담, 비밀번호 재설정·유출 비밀번호 차단(Pro 전용) 비용을 초기 배포에서 배제하고 **Google · Kakao 소셜 로그인 전용**으로 확정함.
-  - **DB 영향**: `public` 9개 테이블 모두 `auth.users.id` 기반이며 이메일/비밀번호 전용 컬럼·트리거 없음 → **DDL 수정 불필요** (단, 배포 시 Supabase 대시보드에서 `Enable Email provider` OFF 필수).
-  - **현재 상태**: 임시 구현은 롤백 완료되어 현 코드에는 `SignupPage.tsx` 및 이메일 로그인 폼이 잔존.
-  - **후속 과제**: ① 이메일 가입/로그인 코드·UI 제거 재적용(`redirectTo: ${origin}/app`, OAuth 에러 안내 포함) ② 로그인 화면 UI 디자인 보강 ③ Google Cloud Console OAuth `프로덕션` 게시 및 Kakao Developers 배포 도메인·Redirect URI·`카카오계정(이메일)` 동의항목 활성화 및 타인 계정 실전 테스트.
+- **[코드/UI 완료 · 운영 설정 후속 — 2026-12-22] QA 4/5회차 — 소셜 로그인 전용 전환 · env 누락 방어 · 보안 헤더 · 에러 리포팅 · 작품 일괄 ZIP 백업 (QA-19 · QA-12 · QA-21)**:
+  - **QA-19 (소셜 전용 인증 & env 방어)**: `SignupPage.tsx` 삭제 및 `/signup` → `/login` 리다이렉트, `LoginPage.tsx` Google·Kakao 전용화(`redirectTo: ${origin}/app`, Google 전용 `access_type: 'offline'`, OAuth `{ error }`·콜백 에러 안내, 자동 가입·약관/개인정보 링크 고지), `Header` 단일 `로그인` 버튼·`Footer` `/login`·`InfoPage` 이메일/비밀번호 수집 문구 제거·`MyPageModal` 배지 일반화, `src/lib/supabase.ts`·`App.tsx` 환경변수 누락 시 WSOD 방어 안내 UI 구축 (`src/` 내 이메일 가입/로그인 참조 `0`건, DB DDL 변경 `0`건).
+  - **QA-12 (배포 보안 HTTP 헤더)**: `vercel.json`에 `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` 추가.
+  - **QA-21 (에러 모니터링 & 작품 일괄 ZIP 백업)**: `src/lib/errorReporter.ts` + `ErrorBoundary.tsx` 연동(`VITE_SENTRY_DSN` 설정 시에만 `@sentry/browser` MIT 동적 로드, 미설정 시 무해·0 요청), `exportDocumentUtils.ts` + `EditorToolbar.tsx`에 `fflate` (MIT, 동적 로드, UTF-8 `0x0800` 지원) 기반 **'작품 전체 일괄 백업 (ZIP)'**(`.txt`/`.md`, 폴더 계층·순번·충돌 회피·순환/고아 구제·라이브 편집 플러시) 추가 및 `InfoPage.tsx` MIT 출처 고지 반영.
+  - **남은 운영 후속 과제**: ① Supabase 대시보드 `Enable Email provider` OFF 처리 및 `Redirect URLs`에 `${배포도메인}/app` 등록 확인 ② 로그인 화면 UI 디자인 보강 ③ Google Cloud Console `프로덕션` 게시 및 Kakao Developers 플랫폼·Redirect URI·`카카오계정(이메일)` 활성화.
+- **[추후 권장 (선택) — 2026-12-22] Sentry 클라이언트 에러 모니터링 연결키(`VITE_SENTRY_DSN`) 등록**:
+  - **현황**: `src/lib/errorReporter.ts` + `ErrorBoundary.tsx` 연동 기반은 구현 완료 상태이며, `VITE_SENTRY_DSN` 미설정 시 `@sentry/browser`가 로드되지 않아 성능·네트워크 영향이 0임. 초기 단계에서는 키 미등록으로 보류하고 실운영 트래픽 확보 후 적용 권장.
+  - **적용 절차**: Sentry 무료 Developer 플랜(월 5,000건) 프로젝트 생성 → `DSN` 복사 → Vercel `Settings → Environment Variables`에 `VITE_SENTRY_DSN` 등록 → `Redeploy` 1회 실행(코드 변경 불필요, `maxBreadcrumbs: 0` 및 `beforeSend` 스크러빙으로 원고·토큰 유출 차단 내장).
 
 이 문서는 개발 및 리팩토링 진행 시 모든 소스 파일의 위치와 상호 의존 관계의 지침서로 활용됩니다.

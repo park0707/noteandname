@@ -83,7 +83,7 @@ export default function Sidebar({
 
   return (
     <aside
-      className={`h-screen flex flex-col shrink-0 border-r transition-all duration-300 ${
+      className={`h-screen supports-[height:100dvh]:h-[100dvh] flex flex-col shrink-0 border-r transition-all duration-300 ${
         collapsed ? 'w-16' : 'w-60'
       } ${isDark ? 'bg-[#0D0E11] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`}
     >

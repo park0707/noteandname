@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, GitCommit } from 'lucide-react';
+import { X, GitCommit, ArrowRight } from 'lucide-react';
 import type { Episode } from '../../types';
 import { getOrderedDocumentList } from '../../utils';
 
@@ -214,8 +214,10 @@ export default function PlantForeshadowingModal({
                 isDark ? 'bg-[#121316] border-white/[0.06] text-gray-300' : 'bg-gray-50 border-black/[0.06] text-gray-700'
               }`}>
                 <span className="text-[10px] text-gray-500 font-semibold">목표 회수 회차 산정</span>
-                <span className="font-bold text-[#7480E2]">
-                  {selectedDocIndex}화 + {Math.max(1, offsetChapters)}화 ➔ <span className="text-emerald-400">{calculatedTargetChapter}화</span>
+                <span className="font-bold text-[#7480E2] inline-flex items-center flex-wrap gap-0.5">
+                  <span>{selectedDocIndex}화 + {Math.max(1, offsetChapters)}화</span>
+                  <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="text-emerald-400">{calculatedTargetChapter}화</span>
                 </span>
               </div>
             </div>

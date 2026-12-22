@@ -48,7 +48,7 @@ export default function Footer({ themeMode }: FooterProps) {
             <span className={`text-[10px] uppercase tracking-widest mb-1 opacity-50 ${isDark ? 'text-white' : 'text-[#121316]'}`}>지원</span>
             <a href="mailto:support@novelflow.io" className="hover:text-[#5E6AD2] transition-colors">고객 문의</a>
             <Link to="/info?tab=faq" className="hover:text-[#5E6AD2] transition-colors">자주 묻는 질문</Link>
-            <Link to="/signup" className="hover:text-[#5E6AD2] transition-colors">시작하기</Link>
+            <Link to="/login" className="hover:text-[#5E6AD2] transition-colors">시작하기</Link>
             <a href="#features" className="hover:text-[#5E6AD2] transition-colors">기능 소개</a>
           </div>
 

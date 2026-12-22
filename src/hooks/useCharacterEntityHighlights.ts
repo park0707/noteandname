@@ -361,6 +361,10 @@ export function useCharacterEntityHighlights({
   const hideGraceTimerRef = useRef<number | null>(null);
   const isPointerInCardRef = useRef<boolean>(false);
   const pendingHoverElRef = useRef<HTMLElement | null>(null);
+  const isTouchPinnedRef = useRef<boolean>(false);
+  const pinnedEntityElRef = useRef<HTMLElement | null>(null);
+  const lastPointerTypeRef = useRef<string>('');
+  const touchStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
   const [hoveredState, setHoveredState] = useState<HoveredCharacterTooltipState | null>(null);
 
@@ -417,6 +421,8 @@ export function useCharacterEntityHighlights({
   const dismissTooltipImmediately = useCallback(() => {
     clearTimers();
     isPointerInCardRef.current = false;
+    isTouchPinnedRef.current = false;
+    pinnedEntityElRef.current = null;
     setHoveredState(null);
   }, [clearTimers]);
 
@@ -475,11 +481,111 @@ export function useCharacterEntityHighlights({
       isComposingRef.current = false;
     };
 
+    const openTooltipForSpan = (capturedSpan: HTMLElement, capturedEntityId: string) => {
+      if (!capturedSpan.isConnected) return;
+      const ctx = resolveCtxRef.current;
+      const targetItem = ctx.trackedEntities.find(c => c.id === capturedEntityId);
+      if (!targetItem) return;
+
+      const rect = capturedSpan.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+
+      const snapshot = resolveCharacterSnapshot(
+        targetItem,
+        ctx.characterHistoryLogs,
+        ctx.orderedEpisodes,
+        ctx.activeEpisodeIndex,
+        ctx.effectiveYear,
+        ctx.chronologyConfig
+      );
+
+      setHoveredState({
+        snapshot,
+        anchorRect: {
+          top: rect.top,
+          bottom: rect.bottom,
+          left: rect.left,
+          right: rect.right,
+          width: rect.width,
+        },
+      });
+    };
+
     const handleImmediateDismiss = () => {
       dismissTooltipImmediately();
     };
 
+    const handleMouseDown = () => {
+      // 터치 탭 직후 발생하는 호환성 mousedown 이벤트가 방금 열린 토글 카드를 즉시 닫지 않도록 보호
+      if (lastPointerTypeRef.current === 'touch') return;
+      dismissTooltipImmediately();
+    };
+
+    const handleEditorPointerDown = (e: PointerEvent) => {
+      lastPointerTypeRef.current = e.pointerType || '';
+      if (e.pointerType === 'touch') {
+        touchStartRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+      } else {
+        touchStartRef.current = null;
+      }
+    };
+
+    const handleEditorPointerUp = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      if (!start || start.pointerId !== e.pointerId) return;
+      // 스크롤/드래그 제스처는 탭으로 취급하지 않음
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 12) return;
+      if (isComposingRef.current) return;
+      if (editor && !editor.isDestroyed && editor.view.composing) return;
+
+      const targetNode = e.target as globalThis.Node | null;
+      if (!attachedEl || !targetNode || !attachedEl.contains(targetNode)) return;
+
+      const rawEl =
+        targetNode instanceof Element ? targetNode : targetNode.parentElement ?? null;
+      const entitySpan = rawEl?.closest?.('[data-entity-id]') as HTMLElement | null;
+      const entityId =
+        entitySpan && attachedEl.contains(entitySpan)
+          ? entitySpan.getAttribute('data-entity-id')
+          : null;
+
+      if (entitySpan && entityId) {
+        clearTimers();
+        if (isTouchPinnedRef.current && pinnedEntityElRef.current === entitySpan) {
+          dismissTooltipImmediately();
+        } else {
+          isTouchPinnedRef.current = true;
+          pinnedEntityElRef.current = entitySpan;
+          openTooltipForSpan(entitySpan, entityId);
+        }
+      } else {
+        dismissTooltipImmediately();
+      }
+    };
+
+    const handleEditorPointerCancel = () => {
+      touchStartRef.current = null;
+    };
+
+    const handleDocumentPointerDown = (e: PointerEvent) => {
+      if (!isTouchPinnedRef.current) return;
+      const target = e.target as globalThis.Node | null;
+      const targetEl =
+        target instanceof Element ? target : target?.parentElement ?? null;
+      if (!targetEl) {
+        dismissTooltipImmediately();
+        return;
+      }
+      if (targetEl.closest('[data-entity-hover-card="true"]')) return;
+      const entitySpan = targetEl.closest('[data-entity-id]');
+      if (entitySpan && attachedEl?.contains(entitySpan)) return;
+      dismissTooltipImmediately();
+    };
+
     const handleMouseMove = (e: MouseEvent) => {
+      if (lastPointerTypeRef.current === 'touch') return;
       if (isComposingRef.current) return;
       if (editor && !editor.isDestroyed && editor.view.composing) return;
       if (rafId !== null) return;
@@ -523,33 +629,7 @@ export function useCharacterEntityHighlights({
 
           hoverIntentTimerRef.current = window.setTimeout(() => {
             hoverIntentTimerRef.current = null;
-            if (!capturedSpan.isConnected) return;
-            const ctx = resolveCtxRef.current;
-            const targetItem = ctx.trackedEntities.find(c => c.id === capturedEntityId);
-            if (!targetItem) return;
-
-            const rect = capturedSpan.getBoundingClientRect();
-            if (rect.width === 0 && rect.height === 0) return;
-
-            const snapshot = resolveCharacterSnapshot(
-              targetItem,
-              ctx.characterHistoryLogs,
-              ctx.orderedEpisodes,
-              ctx.activeEpisodeIndex,
-              ctx.effectiveYear,
-              ctx.chronologyConfig
-            );
-
-            setHoveredState({
-              snapshot,
-              anchorRect: {
-                top: rect.top,
-                bottom: rect.bottom,
-                left: rect.left,
-                right: rect.right,
-                width: rect.width,
-              },
-            });
+            openTooltipForSpan(capturedSpan, capturedEntityId);
           }, 120);
         } else {
           if (hoverIntentTimerRef.current !== null) {
@@ -571,6 +651,7 @@ export function useCharacterEntityHighlights({
     };
 
     const handleMouseLeaveEditor = () => {
+      if (isTouchPinnedRef.current) return;
       if (hoverIntentTimerRef.current !== null) {
         window.clearTimeout(hoverIntentTimerRef.current);
         hoverIntentTimerRef.current = null;
@@ -594,9 +675,13 @@ export function useCharacterEntityHighlights({
       editorEl.addEventListener('compositionend', handleCompositionEnd);
       editorEl.addEventListener('blur', handleEditorBlur);
       editorEl.addEventListener('keydown', handleImmediateDismiss);
-      editorEl.addEventListener('mousedown', handleImmediateDismiss);
+      editorEl.addEventListener('mousedown', handleMouseDown);
+      editorEl.addEventListener('pointerdown', handleEditorPointerDown);
+      editorEl.addEventListener('pointerup', handleEditorPointerUp);
+      editorEl.addEventListener('pointercancel', handleEditorPointerCancel);
       editorEl.addEventListener('mousemove', handleMouseMove);
       editorEl.addEventListener('mouseleave', handleMouseLeaveEditor);
+      document.addEventListener('pointerdown', handleDocumentPointerDown);
       attachedScrollContainer?.addEventListener('scroll', handleImmediateDismiss, { passive: true });
     };
 
@@ -619,18 +704,23 @@ export function useCharacterEntityHighlights({
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (mountRetryRafId !== null) window.cancelAnimationFrame(mountRetryRafId);
       isComposingRef.current = false;
+      touchStartRef.current = null;
       if (attachedEl) {
         attachedEl.removeEventListener('compositionstart', handleCompositionStart);
         attachedEl.removeEventListener('compositionend', handleCompositionEnd);
         attachedEl.removeEventListener('blur', handleEditorBlur);
         attachedEl.removeEventListener('keydown', handleImmediateDismiss);
-        attachedEl.removeEventListener('mousedown', handleImmediateDismiss);
+        attachedEl.removeEventListener('mousedown', handleMouseDown);
+        attachedEl.removeEventListener('pointerdown', handleEditorPointerDown);
+        attachedEl.removeEventListener('pointerup', handleEditorPointerUp);
+        attachedEl.removeEventListener('pointercancel', handleEditorPointerCancel);
         attachedEl.removeEventListener('mousemove', handleMouseMove);
         attachedEl.removeEventListener('mouseleave', handleMouseLeaveEditor);
       }
+      document.removeEventListener('pointerdown', handleDocumentPointerDown);
       attachedScrollContainer?.removeEventListener('scroll', handleImmediateDismiss);
     };
-  }, [editor, editorRef, enabled, dismissTooltipImmediately]);
+  }, [editor, editorRef, enabled, clearTimers, dismissTooltipImmediately]);
 
   const handleCardMouseEnter = useCallback(() => {
     isPointerInCardRef.current = true;

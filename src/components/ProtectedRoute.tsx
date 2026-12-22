@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, ExternalLink, Copy, Check, LogIn, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { safeGetItem } from '../lib/safeStorage';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -116,10 +117,13 @@ function extractCurrentManuscriptForCopy(): string {
   return '';
 }
 
-export default function ProtectedRoute({ children, themeMode = 'dark' }: ProtectedRouteProps) {
+export default function ProtectedRoute({ children, themeMode }: ProtectedRouteProps) {
   const { user, loading, sessionExpired, clearSessionExpired, recheckSession } = useAuth();
   const navigate = useNavigate();
-  const isDark = themeMode === 'dark';
+  const location = useLocation();
+  const effectiveThemeMode: 'dark' | 'light' =
+    themeMode ?? (safeGetItem('novelflow_theme_mode') === 'light' ? 'light' : 'dark');
+  const isDark = effectiveThemeMode === 'dark';
 
   const hasAuthorizedSessionRef = useRef(false);
   if (user) {
@@ -201,7 +205,11 @@ export default function ProtectedRoute({ children, themeMode = 'dark' }: Protect
   // 초기 세션 확인 중에는 판단 보류 (로딩 스피너)
   if (loading && !hasAuthorizedSessionRef.current) {
     return (
-      <div className="w-full min-h-screen flex items-center justify-center bg-[#08090A]">
+      <div
+        className={`w-full min-h-screen flex items-center justify-center ${
+          isDark ? 'bg-[#08090A]' : 'bg-white'
+        }`}
+      >
         <div className="w-8 h-8 rounded-full border-2 border-[#5E6AD2] border-t-transparent animate-spin" />
       </div>
     );
@@ -209,7 +217,15 @@ export default function ProtectedRoute({ children, themeMode = 'dark' }: Protect
 
   // 비로그인 최초 진입 또는 의도적 로그아웃 완료 시 로그인 페이지로 리다이렉트
   if (!user && !showSessionExpiredOverlay) {
-    return <Navigate to="/login" replace />;
+    const searchParams = new URLSearchParams(location.search);
+    const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const hasOAuthError = Boolean(
+      searchParams.get('error') ||
+        searchParams.get('error_description') ||
+        hashParams.get('error') ||
+        hashParams.get('error_description')
+    );
+    return <Navigate to={hasOAuthError ? '/login?error=oauth_failed' : '/login'} replace />;
   }
 
   // 정상 세션 또는 집필 중 세션 만료(언마운트 차단 + 복구 오버레이 모달)

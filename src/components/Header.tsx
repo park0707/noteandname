@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { Sun, Moon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 interface HeaderProps {
@@ -29,12 +30,14 @@ export default function Header({ themeMode, setThemeMode }: HeaderProps) {
         <div className="flex items-center gap-4 md:gap-4">
           {/* 테마 토글 */}
           <button
+            type="button"
             onClick={() => setThemeMode(themeMode === 'dark' ? 'light' : 'dark')}
-            className={`rounded-lg cursor-pointer text-2xl transition-all ${themeMode === 'dark' ? 'hover:bg-white/5 text-yellow-400' : 'hover:bg-black/5 text-slate-700'
+            className={`p-2 flex items-center justify-center rounded-lg cursor-pointer transition-all ${themeMode === 'dark' ? 'hover:bg-white/5 text-yellow-400' : 'hover:bg-black/5 text-slate-700'
               }`}
             title="다크/라이트 모드 전환"
+            aria-label="다크/라이트 모드 전환"
           >
-            {themeMode === 'dark' ? '☀️' : '🌙'}
+            {themeMode === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
           </button>
 
           {user ? (
@@ -54,22 +57,13 @@ export default function Header({ themeMode, setThemeMode }: HeaderProps) {
               </button>
             </>
           ) : (
-            /* 비로그인 상태: 로그인 + 회원가입 */
-            <>
-              <Link
-                to="/login"
-                className={`text-[20px] font-semibold transition-colors ${themeMode === 'dark' ? 'text-[#A1A1AA] hover:text-[#EDEDEF]' : 'text-[#555] hover:text-black'
-                  }`}
-              >
-                로그인
-              </Link>
-              <Link
-                to="/signup"
-                className="btn btn-primary px-5 py-2 text-[20px] rounded-lg hover:shadow-lg transition-all cursor-pointer"
-              >
-                회원가입
-              </Link>
-            </>
+            /* 비로그인 상태: 소셜 로그인 단일 진입 버튼 */
+            <Link
+              to="/login"
+              className="btn btn-primary px-5 py-2 text-[20px] rounded-lg hover:shadow-lg transition-all cursor-pointer"
+            >
+              로그인
+            </Link>
           )}
         </div>
       </div>

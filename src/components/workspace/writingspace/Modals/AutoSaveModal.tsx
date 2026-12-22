@@ -1,6 +1,17 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Settings, X } from 'lucide-react';
+
+const MIN_WORDS_THRESHOLD = 10;
+const MAX_WORDS_THRESHOLD = 100000;
+
+function clampWordsThreshold(raw: string, fallback: number): number {
+  const parsed = parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) {
+    return Math.min(MAX_WORDS_THRESHOLD, Math.max(MIN_WORDS_THRESHOLD, fallback || 1000));
+  }
+  return Math.min(MAX_WORDS_THRESHOLD, Math.max(MIN_WORDS_THRESHOLD, parsed));
+}
 
 interface AutoSaveModalProps {
   isDark: boolean;
@@ -31,6 +42,14 @@ export default function AutoSaveModal({
   setTempTimeInterval,
   saveAutoSaveConfig
 }: AutoSaveModalProps) {
+  const [wordsThresholdInput, setWordsThresholdInput] = useState(String(tempWordsThreshold));
+
+  useEffect(() => {
+    if (showAutoSaveModal) {
+      setWordsThresholdInput(String(tempWordsThreshold));
+    }
+  }, [showAutoSaveModal, tempWordsThreshold]);
+
   useEffect(() => {
     if (!showAutoSaveModal) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -90,8 +109,22 @@ export default function AutoSaveModal({
                 <span className="text-gray-400">조건: </span>
                 <input
                   type="number"
-                  value={tempWordsThreshold}
-                  onChange={e => setTempWordsThreshold(Math.max(10, parseInt(e.target.value) || 0))}
+                  min={MIN_WORDS_THRESHOLD}
+                  max={MAX_WORDS_THRESHOLD}
+                  value={wordsThresholdInput}
+                  onChange={e => setWordsThresholdInput(e.target.value)}
+                  onBlur={() => {
+                    const clamped = clampWordsThreshold(wordsThresholdInput, tempWordsThreshold);
+                    setWordsThresholdInput(String(clamped));
+                    setTempWordsThreshold(clamped);
+                  }}
+                  onKeyDown={e => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    }
+                  }}
                   className={`w-28 px-2.5 py-1 rounded border outline-none text-right ${isDark ? 'bg-white/[0.02] border-white/[0.08] text-white focus:border-[#5E6AD2]' : 'bg-black/[0.01] border-black/[0.08] text-black focus:border-[#5E6AD2]'}`}
                 />
                 <span className="text-gray-400">자 변동 시 저장</span>
@@ -118,7 +151,7 @@ export default function AutoSaveModal({
                   onChange={e => setTempTimeInterval(parseInt(e.target.value))}
                   className={`px-2.5 py-1 rounded border outline-none ${isDark ? 'bg-[#1E1F22] border-white/[0.08] text-white focus:border-[#5E6AD2]' : 'bg-white border-black/[0.08] text-black focus:border-[#5E6AD2]'}`}
                 >
-                  <option value={1}>1분 (테스트용)</option>
+                  <option value={1}>1분</option>
                   <option value={5}>5분</option>
                   <option value={10}>10분</option>
                   <option value={15}>15분</option>
@@ -143,7 +176,12 @@ export default function AutoSaveModal({
           </button>
           <button
             type="button"
-            onClick={() => saveAutoSaveConfig(tempWordsEnabled, tempWordsThreshold, tempTimeEnabled, tempTimeInterval)}
+            onClick={() => {
+              const clamped = clampWordsThreshold(wordsThresholdInput, tempWordsThreshold);
+              setWordsThresholdInput(String(clamped));
+              setTempWordsThreshold(clamped);
+              saveAutoSaveConfig(tempWordsEnabled, clamped, tempTimeEnabled, tempTimeInterval);
+            }}
             className="flex-1 py-2 rounded-xl text-xs font-bold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-all shadow-lg shadow-[#5E6AD2]/20"
           >
             적용

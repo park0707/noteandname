@@ -1,6 +1,7 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
+import { reportBoundaryError } from '../lib/errorReporter';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -29,7 +30,12 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error(`[ErrorBoundary:${this.props.scopeLabel || 'App'}]`, error, info.componentStack);
+    const scopeLabel = this.props.scopeLabel || 'App';
+    console.error(`[ErrorBoundary:${scopeLabel}]`, error, info.componentStack);
+    void reportBoundaryError(error, {
+      scopeLabel,
+      componentStack: info.componentStack ?? null,
+    });
   }
 
   private handleReset = () => {

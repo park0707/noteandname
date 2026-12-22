@@ -11,7 +11,9 @@ import {
   FileText,
   MoreVertical,
   ChevronRight,
-  GitCommit
+  GitCommit,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import type { Episode, Foreshadowing } from '../types';
 import { getOrderedDocumentList, isDescendantFolder } from '../utils';
@@ -83,7 +85,19 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
   const { showAlert } = useAlertConfirm();
   const [writingSearchQuery, setWritingSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [showAddMenu, setShowAddMenu] = useState(false);
+
+  useEffect(() => {
+    if (!writingSearchQuery.trim()) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(writingSearchQuery);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [writingSearchQuery]);
   const [addMenuCoords, setAddMenuCoords] = useState<ClampedPopoverPosition | null>(null);
   const [contextMenuCoords, setContextMenuCoords] = useState<ClampedPopoverPosition | null>(null);
   const addButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -415,7 +429,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
         charCount = getPlainTextCountsFromHtml(htmlContent).withSpaces;
       } else {
         htmlContent = convertPlainTextToHtml(entry.content);
-        charCount = entry.content.length;
+        charCount = getPlainTextCountsFromHtml(htmlContent).withSpaces;
       }
 
       const newDoc: Episode = {
@@ -452,6 +466,58 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
     showAlert(`로컬 가져오기 완료: 총 ${files.length}개의 파일이 성공적으로 임포트되었습니다!`);
   };
 
+  const sortSiblingItems = (a: Episode, b: Episode) => {
+    if (a.isFolder && !b.isFolder) return -1;
+    if (!a.isFolder && b.isFolder) return 1;
+    if (a.orderIndex !== undefined && b.orderIndex !== undefined && a.orderIndex !== b.orderIndex) {
+      return a.orderIndex - b.orderIndex;
+    }
+    return a.title.localeCompare(b.title, 'ko', { numeric: true, sensitivity: 'base' });
+  };
+
+  const handleMoveItemOrder = (targetItem: Episode, direction: 'up' | 'down') => {
+    const targetParentId = targetItem.parentId || null;
+    const siblingItems = episodes
+      .filter(ep => (targetParentId === null ? !ep.parentId : ep.parentId === targetParentId))
+      .sort(sortSiblingItems);
+
+    const folders = siblingItems.filter(ep => ep.isFolder);
+    const docs = siblingItems.filter(ep => !ep.isFolder);
+    const group = targetItem.isFolder ? folders : docs;
+    const currentIdx = group.findIndex(ep => ep.id === targetItem.id);
+    const swapIdx = direction === 'up' ? currentIdx - 1 : currentIdx + 1;
+    if (currentIdx === -1 || swapIdx < 0 || swapIdx >= group.length) return;
+
+    const reorderedGroup = [...group];
+    const temp = reorderedGroup[currentIdx];
+    reorderedGroup[currentIdx] = reorderedGroup[swapIdx];
+    reorderedGroup[swapIdx] = temp;
+
+    const reorderedAll = targetItem.isFolder
+      ? [...reorderedGroup, ...docs]
+      : [...folders, ...reorderedGroup];
+
+    const nowIso = new Date().toISOString();
+    const orderMap: { [id: string]: number } = {};
+    reorderedAll.forEach((item, index) => {
+      orderMap[item.id] = index;
+    });
+
+    const updated = episodes.map(ep => {
+      if (ep.id in orderMap) {
+        return {
+          ...ep,
+          orderIndex: orderMap[ep.id],
+          updatedAt: nowIso,
+        };
+      }
+      return ep;
+    });
+
+    props.setEpisodes(updated);
+    setContextMenuId(null);
+  };
+
   const orderedDocs = getOrderedDocumentList(episodes);
 
   const renderTree = (parentId: string | null = null, depth: number = 0) => {
@@ -462,16 +528,15 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
       return ep.parentId === parentId;
     });
 
-    const sortedItems = [...currentItems].sort((a, b) => {
-      if (a.isFolder && !b.isFolder) return -1;
-      if (!a.isFolder && b.isFolder) return 1;
-      if (a.orderIndex !== undefined && b.orderIndex !== undefined && a.orderIndex !== b.orderIndex) {
-        return a.orderIndex - b.orderIndex;
-      }
-      return a.title.localeCompare(b.title, 'ko', { numeric: true, sensitivity: 'base' });
-    });
+    const sortedItems = [...currentItems].sort(sortSiblingItems);
+    const folderSiblings = sortedItems.filter(item => item.isFolder);
+    const docSiblings = sortedItems.filter(item => !item.isFolder);
 
     return sortedItems.map(ep => {
+      const sameTypeGroup = ep.isFolder ? folderSiblings : docSiblings;
+      const sameTypeIdx = sameTypeGroup.findIndex(item => item.id === ep.id);
+      const canMoveUp = sameTypeIdx > 0;
+      const canMoveDown = sameTypeIdx >= 0 && sameTypeIdx < sameTypeGroup.length - 1;
       const isExpanded = expandedFolderIds.includes(ep.id);
       const isRenaming = renamingId === ep.id;
 
@@ -586,7 +651,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                       setContextMenuId(null);
                     } else {
                       const rect = e.currentTarget.getBoundingClientRect();
-                      const estHeight = ep.isFolder ? 182 : 76;
+                      const estHeight = ep.isFolder ? 244 : 138;
                       const sidebarRect = containerRef?.current?.getBoundingClientRect() ?? null;
                       // 하단 휴지통 버튼 영역(약 48px)을 침범하지 않도록 boundary bottom 보정 (DOMRect getter 명시 복사)
                       const menuBoundaryRect = sidebarRect
@@ -639,6 +704,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                       }`}
                     >
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setRenamingId(ep.id);
@@ -648,6 +714,30 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                         className={`w-full text-left px-3 py-1.5 transition-colors ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'}`}
                       >
                         이름 수정
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canMoveUp}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleMoveItemOrder(ep, 'up');
+                        }}
+                        className={`w-full text-left px-3 py-1.5 transition-colors flex items-center gap-2 disabled:opacity-35 disabled:cursor-not-allowed ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'}`}
+                      >
+                        <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                        <span>위로 이동</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canMoveDown}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleMoveItemOrder(ep, 'down');
+                        }}
+                        className={`w-full text-left px-3 py-1.5 transition-colors flex items-center gap-2 disabled:opacity-35 disabled:cursor-not-allowed ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-black/[0.04]'}`}
+                      >
+                        <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                        <span>아래로 이동</span>
                       </button>
                       <button
                         onClick={(e) => {
@@ -716,7 +806,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
   };
 
   const renderSearchResults = () => {
-    const query = writingSearchQuery.trim().toLowerCase();
+    const query = debouncedSearchQuery.trim().toLowerCase();
     const matched = episodes.filter(ep => {
       const matchesTitle = ep.title.toLowerCase().includes(query);
       if (matchesTitle) return true;
@@ -741,7 +831,20 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
             : isDark ? 'text-gray-400 hover:bg-white/[0.02] hover:text-white' : 'text-gray-600 hover:bg-black/[0.02] hover:text-black'
             }`}
           onClick={() => {
-            if (!ep.isFolder) {
+            if (ep.isFolder) {
+              const idsToExpand: string[] = [];
+              const visited = new Set<string>();
+              let currentId: string | null | undefined = ep.id;
+              while (currentId && !visited.has(currentId)) {
+                visited.add(currentId);
+                idsToExpand.push(currentId);
+                const found = episodes.find(item => item.id === currentId);
+                currentId = found?.parentId;
+              }
+              setExpandedFolderIds(prev => Array.from(new Set([...prev, ...idsToExpand])));
+              setWritingSearchQuery('');
+              setDebouncedSearchQuery('');
+            } else {
               setSelectedEpisodeId(ep.id);
             }
           }}
@@ -912,7 +1015,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
               </div>
 
               <div className="flex flex-col gap-1">
-                {writingSearchQuery.trim() ? renderSearchResults() : renderTree(null)}
+                {debouncedSearchQuery.trim() ? renderSearchResults() : renderTree(null)}
               </div>
             </div>
           </div>

@@ -162,9 +162,9 @@ function TermsContent({ isDark }: { isDark: boolean }) {
       </Section>
 
       <Section title="제4조 (회원 가입 및 계정)" isDark={isDark}>
-        <P>① 이용자는 서비스가 정한 가입 양식에 따라 회원 정보를 기입하고 본 약관에 동의함으로써 회원가입을 신청합니다.</P>
-        <P>② 회원은 가입 시 입력한 정보가 변경되었을 경우 즉시 수정해야 하며, 이를 이행하지 않아 발생한 불이익에 대해 서비스는 책임지지 않습니다.</P>
-        <P>③ 회원 계정과 비밀번호에 관한 관리 책임은 회원 본인에게 있습니다.</P>
+        <P>① 이용자는 서비스가 지원하는 외부 소셜 계정(Google, Kakao 등 OAuth 인증)으로 로그인하고 본 약관에 동의함으로써 회원가입 및 계정 생성을 완료합니다.</P>
+        <P>② 회원은 연동된 소셜 계정의 정보가 변경되었을 경우 이를 최신 상태로 유지해야 하며, 이를 이행하지 않아 발생한 불이익에 대해 서비스는 책임지지 않습니다.</P>
+        <P>③ 회원의 연동 소셜 계정 관리 및 보안에 관한 책임은 회원 본인에게 있습니다.</P>
       </Section>
 
       <Section title="제5조 (회원의 의무)" isDark={isDark}>
@@ -207,7 +207,6 @@ function PrivacyContent({ isDark }: { isDark: boolean }) {
       <Section title="1. 수집하는 개인정보 항목" isDark={isDark}>
         <P>서비스는 회원가입 및 서비스 제공을 위해 다음의 개인정보를 수집합니다:</P>
         <ul>
-          <Li><b>이메일 회원가입:</b> 이메일 주소, 비밀번호(암호화 저장)</Li>
           <Li><b>구글 로그인:</b> 이메일 주소, 이름, 프로필 사진 (구글 OAuth 제공 항목)</Li>
           <Li><b>카카오 로그인:</b> 이메일 주소 (카카오 OAuth 제공 항목)</Li>
           <Li><b>서비스 이용 중 자동 수집:</b> 접속 IP, 접속 일시, 브라우저 정보, 서비스 이용 기록</Li>
@@ -503,6 +502,18 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
                 <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
                 <td className="px-3 py-2 font-mono">Copyright (c) Dom Christie</td>
                 <td className="px-3 py-2">HTML → Markdown (.md) 원고 내보내기</td>
+              </tr>
+              <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
+                <td className="px-3 py-2 font-semibold">fflate</td>
+                <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
+                <td className="px-3 py-2 font-mono">Copyright (c) 2026 Arjun Barrett</td>
+                <td className="px-3 py-2">작품 전체 원고 일괄 ZIP 압축 백업</td>
+              </tr>
+              <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
+                <td className="px-3 py-2 font-semibold">Sentry JavaScript SDK (@sentry/browser)</td>
+                <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
+                <td className="px-3 py-2 font-mono">Copyright (c) 2019 Functional Software, Inc. dba Sentry</td>
+                <td className="px-3 py-2">클라이언트 런타임 오류 모니터링(선택 연동)</td>
               </tr>
             </tbody>
           </table>

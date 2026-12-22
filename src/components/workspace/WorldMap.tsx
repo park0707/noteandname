@@ -960,7 +960,7 @@ export default function WorldMap({
 
     setElements(prevEntry.elements);
     setCharacterPositions(prevEntry.characterPositions);
-  }, [undoStack, elements, characterPositions]);
+  }, [undoStack, elements, characterPositions, setElements]);
 
   // 다시 실행 (Redo)
   const handleRedo = useCallback(() => {
@@ -977,7 +977,7 @@ export default function WorldMap({
 
     setElements(nextEntry.elements);
     setCharacterPositions(nextEntry.characterPositions);
-  }, [redoStack, elements, characterPositions]);
+  }, [redoStack, elements, characterPositions, setElements]);
 
   // --- 복수 선택 / 그룹화 유틸리티 함수들 ---
   const selectSingleElement = useCallback((id: string | null) => {
@@ -1181,7 +1181,7 @@ export default function WorldMap({
     const newAllMembers = collectAllMemberElements([groupId]).map(m => m.id);
     setSelectedElementId(groupId);
     setSelectedElementIds(newAllMembers.length > 0 ? newAllMembers : [groupId]);
-  }, [selectedElementIds, elements, currentMapId, pushHistory, getTopLevelGroupOrElement, collectAllMemberElements]);
+  }, [selectedElementIds, elements, currentMapId, pushHistory, getTopLevelGroupOrElement, collectAllMemberElements, setElements]);
 
   const handleUngroupElements = useCallback((groupIdsToUngroup: string[], memberIdsToRelease: string[]) => {
     pushHistory();
@@ -1213,7 +1213,7 @@ export default function WorldMap({
     if (selectedElementId && groupIdsToUngroup.includes(selectedElementId)) {
       setSelectedElementId(null);
     }
-  }, [currentMapId, pushHistory, selectedElementId]);
+  }, [currentMapId, pushHistory, selectedElementId, setElements]);
 
   const handleLeaveGroup = useCallback((elementId: string) => {
     const el = elements.find(item => item.id === elementId);
@@ -1233,7 +1233,7 @@ export default function WorldMap({
       }
       return item;
     }));
-  }, [elements, pushHistory]);
+  }, [elements, pushHistory, setElements]);
 
   const handleUngroupSelected = useCallback(() => {
     if (selectedElementIds.length === 0) return;
@@ -1281,7 +1281,7 @@ export default function WorldMap({
     selectSingleElement(null);
     setSelectedElementIds([]);
     setIsDetailOpen(false);
-  }, [isReadOnly, selectedElementIds, selectedElementId, pushHistory, selectSingleElement]);
+  }, [isReadOnly, selectedElementIds, selectedElementId, pushHistory, selectSingleElement, setElements]);
 
   // 요소 레이어 순서 조절 핸들러 (맨 위로 / 위로 / 아래로 / 맨 뒤로)
   const handleMoveElementToFront = useCallback((id: string) => {
@@ -1294,7 +1294,7 @@ export default function WorldMap({
       const rest = prev.filter(el => el.id !== id);
       return [...rest, target];
     });
-  }, [isReadOnly, pushHistory]);
+  }, [isReadOnly, pushHistory, setElements]);
 
   const handleMoveElementForward = useCallback((id: string) => {
     if (isReadOnly) return;
@@ -1308,7 +1308,7 @@ export default function WorldMap({
       next[idx + 1] = temp;
       return next;
     });
-  }, [isReadOnly, pushHistory]);
+  }, [isReadOnly, pushHistory, setElements]);
 
   const handleMoveElementBackward = useCallback((id: string) => {
     if (isReadOnly) return;
@@ -1322,7 +1322,7 @@ export default function WorldMap({
       next[idx - 1] = temp;
       return next;
     });
-  }, [isReadOnly, pushHistory]);
+  }, [isReadOnly, pushHistory, setElements]);
 
   const handleMoveElementToBack = useCallback((id: string) => {
     if (isReadOnly) return;
@@ -1334,7 +1334,7 @@ export default function WorldMap({
       const rest = prev.filter(el => el.id !== id);
       return [target, ...rest];
     });
-  }, [isReadOnly, pushHistory]);
+  }, [isReadOnly, pushHistory, setElements]);
 
   // 레이어 스택 모달 내 드래그 앤 드롭 요소 재배치 핸들러
   const handleReorderElement = useCallback((draggedId: string, targetId: string) => {
@@ -1350,7 +1350,7 @@ export default function WorldMap({
       next.splice(targetIdx, 0, draggedItem);
       return next;
     });
-  }, [isReadOnly, pushHistory]);
+  }, [isReadOnly, pushHistory, setElements]);
 
   const getCursorClass = useCallback((): string => {
     if (isPanning) return 'cursor-grabbing [&_*]:!cursor-grabbing';

@@ -187,18 +187,27 @@
     *   **복선 퀵뷰 사이드 패널**: 에디터 우측에 현재 회차에 등록된 복선 목록을 요약(제목·상태·해소 여부)으로 표시하여, 이미 심은 복선을 놓치지 않고 확인할 수 있도록 지원.
     *   **해소 연결 (Cross-link)**: 특정 복선의 '해소' 구절이 다른 회차에 작성될 때 해당 에피소드에서도 복선 해소 구절로 마킹할 수 있는 Cross-link 기능.
 
-#### ⑧ 인증 정책 확정 — 이메일 가입 배제 및 소셜 로그인 전용 전환 (결정 확정 · 이후 구현 과제)
-*   **결정 일자**: 2026-12-21
+#### ⑧ 인증 정책 확정 — 이메일 가입 배제 및 소셜 로그인 전용 전환 (코드/UI 전환 완료 · 운영 콘솔 설정 후속)
+*   **결정 일자**: 2026-12-21 / **코드 반영 일자**: 2026-12-22 (QA 4/5회차)
 *   **최종 결정**: 초기 배포에서는 **이메일/비밀번호 회원가입 및 로그인을 배제**하고, **Google · Kakao 소셜 로그인 전용**으로 운영합니다.
 *   **배제 사유**: Supabase 내장 SMTP의 시간당 2건 하드캡, Custom SMTP/개인 도메인 초기 구축 부담, 비밀번호 재설정·유출 비밀번호 차단(Pro 플랜 전용) 관리 비용을 제거하고, 한국 웹 소설 작가층에 익숙한 소셜 1초 로그인으로 초기 진입 장벽과 스팸 가입을 줄이기 위함입니다.
-*   **현재 코드 상태**: 테스트 적용 후 롤백되어 있어 현재 코드베이스에는 이메일 가입/로그인 UI(`SignupPage.tsx`, `LoginPage.tsx` 이메일 폼)가 아직 남아 있습니다.
+*   **현재 코드 상태**: **코드/UI 소셜 전용 전환 완료** (`SignupPage.tsx` 삭제, `/signup` → `/login` 리다이렉트, `LoginPage.tsx` Google·Kakao 전용 전환 및 `redirectTo: ${origin}/app`·`access_type: 'offline'` Google 조건부 전달·OAuth 에러 안내·약관/개인정보 고지 반영, `Header`/`Footer`/`InfoPage`/`MyPageModal` 정리, `src/lib/supabase.ts`·`App.tsx` 환경변수 누락 방어 완료, `src/` 내 이메일 가입/로그인 참조 `0`건).
 *   **이후 과제 체크리스트**:
-    1. **코드/UI 재적용**: `SignupPage.tsx` 삭제, `LoginPage.tsx` 소셜 로그인 전용 전환(`redirectTo: ${origin}/app`, OAuth `{ error }` 안내 포함), `/signup` → `/login` 리다이렉트, `Header`/`Footer`/`InfoPage`/`MyPageModal` 문구 정리.
+    1. ~~**코드/UI 재적용**~~ **(✅ 완료 — 2026-12-22)**: `SignupPage.tsx` 삭제, `LoginPage.tsx` 소셜 로그인 전용 전환(`redirectTo: ${origin}/app`, OAuth `{ error }` 안내 포함), `/signup` → `/login` 리다이렉트, `Header`/`Footer`/`InfoPage`/`MyPageModal` 문구 정리, 환경변수 누락 방어.
     2. **Supabase Email Provider 차단**: 대시보드 `Authentication → Sign In / Providers → Email`에서 `Enable Email provider` OFF 처리(API 직접 가입 차단) 및 `URL Configuration → Redirect URLs`에 배포 도메인 등록 확인. *(※ `public` 테이블은 모두 `auth.users.id` 기반이므로 DB DDL 수정 불필요)*
     3. **로그인 화면 UI 디자인 보강**: 이메일 입력 폼 제거 후 화면이 휑해 보이지 않도록 로고·카드 박스·서비스 핵심 안내 요소 추가 등 디자인 보강.
     4. **Google / Kakao 소셜 로그인 운영 활성화 및 실전 검증**:
         *   **Google Cloud Console**: OAuth 동의 화면 게시 상태를 `프로덕션 중(In production)`으로 전환하고 승인된 리디렉션 URI(`https://azeukbbjzijetykdmqdy.supabase.co/auth/v1/callback`) 확인.
         *   **Kakao Developers**: `앱 설정 → 플랫폼(Web)` 배포 도메인 등록, 카카오 로그인 활성화 `ON`, Redirect URI 등록, `동의항목`에서 `카카오계정(이메일)` 활성화(필요 시 개인 개발자 비즈 앱 전환) 확인.
         *   **최종 실전 테스트**: 시크릿 창에서 개발자 콘솔 미등록 타인 Google/Kakao 계정으로 `/app` 진입 검증.
+
+#### ⑨ 운영 안정화 권장 과제 — Sentry 에러 모니터링 연결키(`VITE_SENTRY_DSN`) 등록 (선택 · 추후 적용 권장)
+*   **현재 코드 상태**: `src/lib/errorReporter.ts` 및 `src/components/ErrorBoundary.tsx` 연동 코드 구현 완료 (DSN 미설정 시 `@sentry/browser` 미로드 · 네트워크 요청 0건으로 완전 무해 유지).
+*   **보류 사유**: 초기 배포 시점에는 즉시 연동하지 않고 추후 실사용자 트래픽 유입 단계에서 선택 적용하기로 결정(2026-12-22).
+*   **추후 적용 권장 절차 (무료 Developer 플랜 월 5,000건)**:
+    1. [sentry.io](https://sentry.io) 가입 후 `Browser JavaScript` (또는 `React`) 프로젝트 생성 → `Project Settings → Client Keys (DSN)`에서 DSN 복사.
+    2. **Vercel 대시보드** → `Settings → Environment Variables`에 Key `VITE_SENTRY_DSN` / Value 복사한 DSN 등록 (`Production` 체크).
+    3. Vercel `Deployments`에서 최신 배포 **Redeploy** 1회 실행 시 코드 수정 없이 즉시 활성화됨 *(※ 원고 본문·URL 토큰·쿠키·브레드크럼은 `beforeSend`에서 자동 스크러빙됨)*.
+
 
 

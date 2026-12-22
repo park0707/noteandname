@@ -2887,6 +2887,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
               foreshadowings={foreshadowings}
               setForeshadowings={setForeshadowings}
               selectedProjectId={selectedProject.id}
+              selectedProjectName={selectedProject.name}
               activeEpisodeIndex={activeEpisodeIndex}
               episodes={episodes}
               selectedEpisodeId={selectedEpisodeId}

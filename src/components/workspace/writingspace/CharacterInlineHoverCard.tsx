@@ -147,6 +147,7 @@ export default function CharacterInlineHoverCard({
   return createPortal(
     <div
       ref={cardRef}
+      data-entity-hover-card="true"
       style={positionStyle}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}

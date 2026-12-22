@@ -6,9 +6,15 @@ import {
   Navigate,
   useNavigate,
 } from 'react-router-dom';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { AuthProvider } from './context/AuthContext';
 import { AlertConfirmProvider } from './context/AlertConfirmContext';
 import { safeGetItem, safeSetItem } from './lib/safeStorage';
+import {
+  isSupabaseConfigured,
+  missingSupabaseEnvKeys,
+  SUPABASE_CONFIG_ERROR_MESSAGE,
+} from './lib/supabase';
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
 
@@ -18,7 +24,6 @@ import Features from './components/Features';
 import Footer from './components/Footer';
 
 const LoginPage = lazy(() => import('./pages/LoginPage'));
-const SignupPage = lazy(() => import('./pages/SignupPage'));
 const WorkspacePage = lazy(() => import('./pages/WorkspacePage'));
 const InfoPage = lazy(() => import('./pages/InfoPage'));
 
@@ -100,11 +105,6 @@ function LoginRoute() {
   return <LoginPage themeMode={themeMode} />;
 }
 
-function SignupRoute() {
-  const { themeMode } = useThemeMode();
-  return <SignupPage themeMode={themeMode} />;
-}
-
 function WorkspaceRoute() {
   const { themeMode, setThemeMode } = useThemeMode();
   return (
@@ -121,7 +121,7 @@ const router = createBrowserRouter([
     children: [
       { path: '/', element: <LandingRoute /> },
       { path: '/login', element: <LoginRoute /> },
-      { path: '/signup', element: <SignupRoute /> },
+      { path: '/signup', element: <Navigate to="/login" replace /> },
       { path: '/info', element: <PublicInfoRoute /> },
       { path: '/app', element: <WorkspaceRoute /> },
       { path: '*', element: <Navigate to="/" replace /> },
@@ -140,6 +140,63 @@ export default function App() {
   useEffect(() => {
     safeSetItem(THEME_STORAGE_KEY, themeMode);
   }, [themeMode]);
+
+  if (!isSupabaseConfigured) {
+    const isDark = themeMode === 'dark';
+    return (
+      <div
+        role="alert"
+        className={`w-full min-h-screen font-sans flex items-center justify-center p-6 ${
+          isDark ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'
+        }`}
+      >
+        <div
+          className={`w-full max-w-md rounded-2xl border p-6 shadow-xl ${
+            isDark
+              ? 'bg-[#121316] border-white/[0.08]'
+              : 'bg-white border-black/[0.08]'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h1 className="text-sm font-bold tracking-tight">
+                서비스 환경 설정 오류
+              </h1>
+              <p
+                className={`mt-1.5 text-xs leading-relaxed ${
+                  isDark ? 'text-gray-400' : 'text-gray-600'
+                }`}
+              >
+                {SUPABASE_CONFIG_ERROR_MESSAGE}
+              </p>
+              <div
+                className={`mt-3 px-3 py-2 rounded-lg text-[11px] font-mono break-all ${
+                  isDark
+                    ? 'bg-white/[0.04] text-amber-300 border border-white/[0.06]'
+                    : 'bg-black/[0.04] text-amber-700 border border-black/[0.06]'
+                }`}
+              >
+                누락 항목: {missingSupabaseEnvKeys.join(', ')}
+              </div>
+            </div>
+          </div>
+          <div className="mt-5 flex justify-end">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>다시 시도</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`w-full min-h-screen font-sans selection:bg-[#5E6AD2]/30 selection:text-white transition-colors duration-300 ${themeMode === 'dark' ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'

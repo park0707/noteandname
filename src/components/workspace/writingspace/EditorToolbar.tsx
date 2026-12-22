@@ -35,6 +35,7 @@ import {
   AlertCircle,
   RotateCcw,
   Trash2,
+  FolderArchive,
 } from 'lucide-react';
 import type { Foreshadowing, Episode } from '../types';
 import { getOrderedDocumentList } from '../utils';
@@ -47,7 +48,12 @@ import {
   computeClampedPopoverPosition,
   type ClampedPopoverPosition,
 } from './editorUtils';
-import { exportHtmlToDocxBlob, exportHtmlToMarkdown } from './exportDocumentUtils';
+import {
+  exportHtmlToDocxBlob,
+  exportHtmlToMarkdown,
+  exportProjectEpisodesToZipBlob,
+  sanitizeExportFileName,
+} from './exportDocumentUtils';
 import PlantForeshadowingModal from './Modals/PlantForeshadowingModal';
 import ResolveForeshadowingModal from './Modals/ResolveForeshadowingModal';
 import ForeshadowingListModal from './Modals/ForeshadowingListModal';
@@ -104,6 +110,7 @@ interface EditorToolbarProps {
   foreshadowings?: Foreshadowing[];
   setForeshadowings?: Dispatch<SetStateAction<Foreshadowing[]>>;
   selectedProjectId?: string;
+  selectedProjectName?: string;
   activeEpisodeIndex?: number;
   episodes?: Episode[];
   selectedEpisodeId?: string | null;
@@ -127,6 +134,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     foreshadowings,
     setForeshadowings,
     selectedProjectId,
+    selectedProjectName,
     activeEpisodeIndex = 1,
     episodes = [],
     selectedEpisodeId = null,
@@ -205,6 +213,10 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const bgColorMenuPortalRef = useRef<HTMLDivElement | null>(null);
 
   const [showExportDropdown, setShowExportDropdown] = useState(false);
+  const [isExportingZip, setIsExportingZip] = useState(false);
+  const isExportingZipRef = useRef(false);
+  const episodesRef = useRef<Episode[]>(episodes);
+  episodesRef.current = episodes;
   const [showSnapshotDropdown, setShowSnapshotDropdown] = useState(false);
   const [showForeshadowingDropdown, setShowForeshadowingDropdown] = useState(false);
   const [fontDropdownCoords, setFontDropdownCoords] = useState<ClampedPopoverPosition | null>(null);
@@ -487,7 +499,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
       const objectUrl = URL.createObjectURL(blob);
       const downloadLink = document.createElement('a');
       downloadLink.href = objectUrl;
-      downloadLink.download = `${docTitle}.${extension}`;
+      downloadLink.download = `${sanitizeExportFileName(docTitle, 'Untitled')}.${extension}`;
       document.body.appendChild(downloadLink);
       downloadLink.click();
       document.body.removeChild(downloadLink);
@@ -497,6 +509,74 @@ export default function EditorToolbar(props: EditorToolbarProps) {
       showAlert('원고 파일 생성 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
     } finally {
       setShowExportDropdown(false);
+    }
+  };
+
+  const handleExportProjectZip = async (format: 'txt' | 'md') => {
+    if (isExportingZipRef.current) return;
+    isExportingZipRef.current = true;
+    setShowExportDropdown(false);
+    setIsExportingZip(true);
+
+    try {
+      // Split View 포함 모든 열려 있는 에디터의 0~200ms 미커밋 입력을 즉시 동기화 후 최신 episodesRef 반영 대기
+      const flushDetail = { hadPending: false };
+      window.dispatchEvent(
+        new CustomEvent('novelflow:flush-editor-sync', { detail: flushDetail })
+      );
+      if (flushDetail.hadPending) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+
+      const latestEpisodes = episodesRef.current;
+      const scopeRoot: ParentNode = containerRef?.current ?? document;
+      const hasLiveEditor = Boolean(editor && !editor.isDestroyed);
+      const titleInput = scopeRoot.querySelector('input[placeholder="제목 없음"]') as HTMLInputElement | null;
+      const liveEpisodeOverride =
+        selectedEpisodeId && hasLiveEditor && editor
+          ? {
+              id: selectedEpisodeId,
+              title: titleInput?.value?.trim() || undefined,
+              html: editor.getHTML(),
+            }
+          : null;
+
+      const activeDocCount = latestEpisodes.filter(ep => !ep.isFolder && !ep.deletedAt).length;
+      if (activeDocCount === 0) {
+        showAlert('백업할 활성 회차 원고가 없습니다.');
+        return;
+      }
+
+      const { blob, exportedCount, suggestedFileName } = await exportProjectEpisodesToZipBlob({
+        projectName: selectedProjectName,
+        episodes: latestEpisodes,
+        format,
+        liveEpisodeOverride,
+      });
+
+      if (exportedCount === 0) {
+        showAlert('백업할 활성 회차 원고가 없습니다.');
+        return;
+      }
+
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const downloadLink = document.createElement('a');
+        downloadLink.href = objectUrl;
+        const zipBaseName = suggestedFileName.replace(/\.zip$/i, '');
+        downloadLink.download = `${sanitizeExportFileName(zipBaseName, 'Novelflow_백업')}.zip`;
+        document.body.appendChild(downloadLink);
+        downloadLink.click();
+        document.body.removeChild(downloadLink);
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
+      }
+    } catch (error) {
+      console.error('작품 전체 ZIP 백업 실패:', error);
+      showAlert('작품 전체 백업(ZIP) 파일 생성 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      isExportingZipRef.current = false;
+      setIsExportingZip(false);
     }
   };
 
@@ -962,9 +1042,21 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     >
                       <RotateCcw className="w-2.5 h-2.5" />
                     </button>
-                    {['#EDEDEF', '#EF4444', '#F97316', '#FACC15', '#22C55E', '#3B82F6', '#A855F7', '#121316'].map(color => (
-                      <div
+                    {[
+                      { color: '#EDEDEF', label: '밝은 회색' },
+                      { color: '#EF4444', label: '빨간색' },
+                      { color: '#F97316', label: '주황색' },
+                      { color: '#FACC15', label: '노란색' },
+                      { color: '#22C55E', label: '초록색' },
+                      { color: '#3B82F6', label: '파란색' },
+                      { color: '#A855F7', label: '보라색' },
+                      { color: '#121316', label: '검정색' },
+                    ].map(({ color, label }) => (
+                      <button
                         key={color}
+                        type="button"
+                        aria-label={`글자 색상: ${label}`}
+                        title={label}
                         onMouseDown={e => e.preventDefault()}
                         onClick={() => { execFormat('foreColor', color); setShowColorPicker(false); }}
                         className="w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border border-black/20"
@@ -1020,14 +1112,25 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     }}
                     className={`z-[9980] p-2 rounded-lg border shadow-xl flex gap-1 ${isDark ? 'bg-[#1E1F22] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`}
                   >
-                    {['transparent', '#3F3F46', '#FCA5A5', '#FED7AA', '#FEF08A', '#86EFAC', '#93C5FD', '#C084FC'].map(color => (
-                      <div
+                    {[
+                      { color: 'transparent', label: '형광펜 지우기', title: '지우기' },
+                      { color: '#3F3F46', label: '형광펜 색상: 진한 회색', title: '진한 회색' },
+                      { color: '#FCA5A5', label: '형광펜 색상: 연한 빨강', title: '연한 빨강' },
+                      { color: '#FED7AA', label: '형광펜 색상: 연한 주황', title: '연한 주황' },
+                      { color: '#FEF08A', label: '형광펜 색상: 연한 노랑', title: '연한 노랑' },
+                      { color: '#86EFAC', label: '형광펜 색상: 연한 초록', title: '연한 초록' },
+                      { color: '#93C5FD', label: '형광펜 색상: 연한 파랑', title: '연한 파랑' },
+                      { color: '#C084FC', label: '형광펜 색상: 연한 보라', title: '연한 보라' },
+                    ].map(({ color, label, title }) => (
+                      <button
                         key={color}
+                        type="button"
+                        aria-label={label}
                         onMouseDown={e => e.preventDefault()}
                         onClick={() => { execFormat('hiliteColor', color); setShowBgColorPicker(false); }}
                         className="w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border border-black/20"
                         style={{ backgroundColor: color }}
-                        title={color === 'transparent' ? '지우기' : undefined}
+                        title={title}
                       />
                     ))}
                   </div>,
@@ -1290,11 +1393,12 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               <div className="relative flex items-center shrink-0" ref={exportDropdownRef}>
                 <button
                   type="button"
+                  disabled={isExportingZip}
                   onClick={() => {
                     if (!showExportDropdown && exportDropdownRef.current) {
                       const rect = exportDropdownRef.current.getBoundingClientRect();
                       setExportDropdownCoords(
-                        computeClampedPopoverPosition(rect, 128, 132, {
+                        computeClampedPopoverPosition(rect, 236, 188, {
                           align: 'left',
                           gap: 4,
                           boundaryRect: getBoundaryRect(),
@@ -1303,11 +1407,17 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     }
                     setShowExportDropdown(!showExportDropdown);
                   }}
-                  className={`p-1.5 rounded shrink-0 whitespace-nowrap transition-colors ${getToolbarBtnClass(false)} flex items-center gap-1`}
-                  title="원고 내보내기"
+                  className={`p-1.5 rounded shrink-0 whitespace-nowrap transition-colors disabled:opacity-50 ${getToolbarBtnClass(false)} flex items-center gap-1`}
+                  title="원고 내보내기 및 작품 전체 백업"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="text-[10px] font-semibold">내보내기</span>
+                  {isExportingZip ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span className="text-[10px] font-semibold">
+                    {isExportingZip ? '백업 중...' : '내보내기'}
+                  </span>
                 </button>
 
                 {showExportDropdown &&
@@ -1320,11 +1430,12 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         top: `${exportDropdownCoords.top}px`,
                         left: `${exportDropdownCoords.left}px`,
                       }}
-                      className={`fixed z-[9980] w-32 py-1 rounded-lg border shadow-xl text-xs flex flex-col backdrop-blur-md font-sans ${
+                      className={`fixed z-[9980] w-[236px] py-1.5 rounded-xl border shadow-xl text-xs flex flex-col backdrop-blur-md font-sans ${
                         isDark ? 'bg-[#1E1F22]/95 border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white/95 border-black/[0.08] text-gray-800 shadow-black/10'
                       }`}
                     >
                       <button
+                        type="button"
                         onClick={() => {
                           setShowExportDropdown(false);
                           handleExportDocument('txt');
@@ -1336,6 +1447,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         TXT 파일
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           setShowExportDropdown(false);
                           handleExportDocument('md');
@@ -1347,6 +1459,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         Markdown
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           setShowExportDropdown(false);
                           handleExportDocument('docx');
@@ -1357,6 +1470,47 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                       >
                         MS Word
                       </button>
+
+                      <div
+                        className={`my-1 border-t ${
+                          isDark ? 'border-white/[0.08]' : 'border-black/[0.08]'
+                        }`}
+                      />
+
+                      <div className="px-1.5 py-0.5 flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={isExportingZip}
+                          onClick={() => {
+                            void handleExportProjectZip('txt');
+                          }}
+                          title="현재 작품의 모든 활성 회차를 폴더 구조대로 .txt ZIP 일괄 백업"
+                          className={`flex-1 min-w-0 text-left px-2 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 font-semibold disabled:opacity-50 ${
+                            isDark
+                              ? 'text-[#A5AEFF] hover:bg-[#5E6AD2]/15'
+                              : 'text-[#4F5BC0] hover:bg-[#5E6AD2]/10'
+                          }`}
+                        >
+                          <FolderArchive className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">작품 전체 일괄 백업 (ZIP)</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isExportingZip}
+                          onClick={() => {
+                            void handleExportProjectZip('md');
+                          }}
+                          title="현재 작품의 모든 활성 회차를 폴더 구조대로 Markdown(.md) ZIP 일괄 백업"
+                          aria-label="작품 전체 일괄 백업 (ZIP, Markdown)"
+                          className={`px-1.5 py-1 rounded-md text-[10px] font-bold border shrink-0 transition-colors disabled:opacity-50 ${
+                            isDark
+                              ? 'border-white/[0.12] text-gray-300 hover:bg-white/[0.08] hover:text-white'
+                              : 'border-black/[0.12] text-gray-600 hover:bg-black/[0.06] hover:text-black'
+                          }`}
+                        >
+                          MD
+                        </button>
+                      </div>
                     </div>,
                     document.body
                   )}

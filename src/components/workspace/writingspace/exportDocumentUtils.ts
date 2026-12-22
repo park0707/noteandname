@@ -1,4 +1,5 @@
 import { sanitizeEditorHtml, parseCssColorToRgb } from '../../../lib/htmlSanitizer';
+import type { Episode } from '../types';
 
 interface InlineStyleContext {
   bold?: boolean;
@@ -77,13 +78,8 @@ function cleanFontFamilyName(raw: string | null | undefined): string | undefined
   return first && first.length > 0 ? first : undefined;
 }
 
-/**
- * Turndown (MIT)을 동적 import하여 HTML을 표준 Markdown으로 변환합니다.
- * 초기 번들 크기 및 에디터 런타임/IME에 영향을 주지 않습니다.
- */
-export async function exportHtmlToMarkdown(docTitle: string, rawHtml: string): Promise<string> {
+async function createConfiguredTurndownService() {
   const { default: TurndownService } = await import('turndown');
-  const safeHtml = sanitizeEditorHtml(rawHtml || '');
 
   const turndown = new TurndownService({
     headingStyle: 'atx',
@@ -110,8 +106,311 @@ export async function exportHtmlToMarkdown(docTitle: string, rawHtml: string): P
     },
   });
 
+  return turndown;
+}
+
+/**
+ * Turndown (MIT)을 동적 import하여 HTML을 표준 Markdown으로 변환합니다.
+ * 초기 번들 크기 및 에디터 런타임/IME에 영향을 주지 않습니다.
+ */
+export async function exportHtmlToMarkdown(docTitle: string, rawHtml: string): Promise<string> {
+  const turndown = await createConfiguredTurndownService();
+  const safeHtml = sanitizeEditorHtml(rawHtml || '');
   const bodyMd = turndown.turndown(safeHtml).replace(/\u200B/g, '').trim();
   return `# ${docTitle}\n\n${bodyMd}`;
+}
+
+/**
+ * 에디터 HTML을 문단 개행이 보존된 순수 텍스트(.txt)로 안전 변환합니다.
+ */
+export function convertHtmlToPlainTextForExport(rawHtml: string): string {
+  const safeHtml = sanitizeEditorHtml(rawHtml || '');
+  if (!safeHtml) return '';
+
+  const withBreaks = safeHtml
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|h[1-6]|li|blockquote)>/gi, '\n\n')
+    .replace(/<hr\s*\/?>/gi, '\n---\n\n');
+
+  if (typeof DOMParser !== 'undefined') {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(withBreaks, 'text/html');
+    return (doc.body.textContent || '')
+      .replace(/\u200B/g, '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\r\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  return withBreaks
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/\u200B/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+function stripControlCharacters(input: string): string {
+  let result = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    result += code < 32 ? '_' : input[i];
+  }
+  return result;
+}
+
+/**
+ * Windows/macOS/Linux 파일 다운로드 시 금지 문자를 치환하고 길이를 제한합니다.
+ */
+export function sanitizeExportFileName(raw: string | null | undefined, fallback = 'Untitled'): string {
+  const cleaned = stripControlCharacters(raw || '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .trim()
+    .slice(0, 100)
+    .trim();
+  return cleaned || fallback;
+}
+
+/**
+ * OS(Windows/macOS/Linux) 및 ZIP 경로에서 안전한 파일/폴더 세그먼트 이름을 생성합니다.
+ */
+export function sanitizeZipPathSegment(raw: string | null | undefined, fallback: string): string {
+  const cleaned = stripControlCharacters(raw || '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+
+  if (!cleaned) return fallback;
+  const shortened = Array.from(cleaned).slice(0, 80).join('').replace(/[.\s]+$/g, '');
+  if (!shortened) return fallback;
+  return WINDOWS_RESERVED_NAMES.test(shortened)
+    ? shortened.replace(/^([^.]+)/, '$1_')
+    : shortened;
+}
+
+export interface ProjectZipBackupOptions {
+  projectName?: string;
+  episodes: Episode[];
+  format: 'txt' | 'md';
+  liveEpisodeOverride?: {
+    id: string;
+    title?: string;
+    html: string;
+  } | null;
+}
+
+export interface ProjectZipBackupResult {
+  blob: Blob;
+  exportedCount: number;
+  suggestedFileName: string;
+}
+
+interface OrderedZipEntry {
+  episode: Episode;
+  folderSegments: string[];
+}
+
+function sortEpisodesInLevel(items: Episode[]): Episode[] {
+  return [...items].sort((a, b) => {
+    if (a.isFolder && !b.isFolder) return -1;
+    if (!a.isFolder && b.isFolder) return 1;
+    if (a.orderIndex !== undefined && b.orderIndex !== undefined && a.orderIndex !== b.orderIndex) {
+      return a.orderIndex - b.orderIndex;
+    }
+    return a.title.localeCompare(b.title, 'ko', { numeric: true, sensitivity: 'base' });
+  });
+}
+
+function collectOrderedActiveEpisodesWithFolders(episodes: Episode[]): OrderedZipEntry[] {
+  const activeItems = episodes.filter(ep => !ep.deletedAt);
+  const activeFolderById: { [id: string]: Episode } = {};
+  activeItems.forEach(item => {
+    if (item.isFolder) {
+      activeFolderById[item.id] = item;
+    }
+  });
+
+  const visitedFolders = new Set<string>();
+  const visitedDocIds = new Set<string>();
+  const orderedEntries: OrderedZipEntry[] = [];
+  // 루트 레벨 일반 폴더와 순환 구제 폴더가 동일 이름으로 병합되지 않도록 공용 Set 사용
+  const rootUsedFolderNames = new Set<string>();
+
+  const getUniqueFolderName = (
+    rawTitle: string,
+    usedSiblingNames: Set<string>
+  ): string => {
+    const base = sanitizeZipPathSegment(rawTitle, '폴더');
+    let candidate = base;
+    let suffix = 2;
+    while (usedSiblingNames.has(candidate.toLowerCase())) {
+      candidate = `${base} (${suffix})`;
+      suffix += 1;
+    }
+    usedSiblingNames.add(candidate.toLowerCase());
+    return candidate;
+  };
+
+  const traverse = (parentId: string | null, folderSegments: string[]) => {
+    const children = activeItems.filter(item => {
+      if (parentId === null) {
+        // 루트 항목 + 삭제·누락된 상위 폴더를 참조하는 고아 항목을 루트로 안전 구제
+        return !item.parentId || !activeFolderById[item.parentId];
+      }
+      return item.parentId === parentId;
+    });
+
+    const sorted = sortEpisodesInLevel(children);
+    const usedFolderNames = parentId === null ? rootUsedFolderNames : new Set<string>();
+
+    sorted.forEach(item => {
+      if (item.isFolder) {
+        if (visitedFolders.has(item.id)) return;
+        visitedFolders.add(item.id);
+        const uniqueFolder = getUniqueFolderName(item.title, usedFolderNames);
+        traverse(item.id, [...folderSegments, uniqueFolder]);
+      } else {
+        if (visitedDocIds.has(item.id)) return;
+        visitedDocIds.add(item.id);
+        orderedEntries.push({
+          episode: item,
+          folderSegments,
+        });
+      }
+    });
+  };
+
+  traverse(null, []);
+
+  // 순환 참조(A -> B -> A) 등으로 루트에서 도달하지 못한 활성 폴더/회차도 단 1건도 누락하지 않고 보존
+  const unvisitedFolders = sortEpisodesInLevel(
+    activeItems.filter(item => item.isFolder && !visitedFolders.has(item.id))
+  );
+  unvisitedFolders.forEach(folder => {
+    if (visitedFolders.has(folder.id)) return;
+    visitedFolders.add(folder.id);
+    const uniqueFolder = getUniqueFolderName(folder.title, rootUsedFolderNames);
+    traverse(folder.id, [uniqueFolder]);
+  });
+
+  const unvisitedDocs = sortEpisodesInLevel(
+    activeItems.filter(item => !item.isFolder && !visitedDocIds.has(item.id))
+  );
+  unvisitedDocs.forEach(doc => {
+    if (visitedDocIds.has(doc.id)) return;
+    visitedDocIds.add(doc.id);
+    orderedEntries.push({
+      episode: doc,
+      folderSegments: [],
+    });
+  });
+
+  return orderedEntries;
+}
+
+/**
+ * fflate (MIT)을 동적 import하여 현재 프로젝트의 모든 활성 회차를
+ * 폴더 계층 및 순번 구조 그대로 .txt 또는 .md ZIP 아카이브로 생성합니다.
+ */
+export async function exportProjectEpisodesToZipBlob(
+  options: ProjectZipBackupOptions
+): Promise<ProjectZipBackupResult> {
+  const { projectName, episodes, format, liveEpisodeOverride } = options;
+
+  const orderedEntries = collectOrderedActiveEpisodesWithFolders(episodes);
+  const now = new Date();
+  const dateStamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+  const safeProjectName = sanitizeExportFileName(
+    sanitizeZipPathSegment(projectName, 'Novelflow_작품'),
+    'Novelflow_작품'
+  );
+  const rawZipBaseName = `${safeProjectName}_백업_${dateStamp}_${format.toUpperCase()}`;
+  const suggestedFileName = `${sanitizeExportFileName(rawZipBaseName, `Novelflow_백업_${dateStamp}_${format.toUpperCase()}`)}.zip`;
+
+  if (orderedEntries.length === 0) {
+    return {
+      blob: new Blob([], { type: 'application/zip' }),
+      exportedCount: 0,
+      suggestedFileName,
+    };
+  }
+
+  const [{ zipSync, strToU8 }, turndown] = await Promise.all([
+    import('fflate'),
+    format === 'md' ? createConfiguredTurndownService() : Promise.resolve(null),
+  ]);
+
+  const padWidth = Math.max(2, String(orderedEntries.length).length);
+  const extension = format === 'md' ? 'md' : 'txt';
+  const usedPathsLower = new Set<string>();
+  // 모든 디렉터리 접두 경로도 충돌 검사 집합에 등록해 파일명과 폴더명 동일 충돌 원천 차단
+  orderedEntries.forEach(entry => {
+    let acc = '';
+    entry.folderSegments.forEach(seg => {
+      acc = acc ? `${acc}/${seg}` : seg;
+      usedPathsLower.add(acc.toLowerCase());
+    });
+  });
+  const zipInput: Record<string, Uint8Array> = {};
+
+  orderedEntries.forEach((entry, index) => {
+    const isLiveOverride =
+      Boolean(liveEpisodeOverride) && liveEpisodeOverride?.id === entry.episode.id;
+    const rawTitle =
+      (isLiveOverride && liveEpisodeOverride?.title?.trim()) ||
+      entry.episode.title ||
+      '제목 없음';
+    const rawHtml =
+      isLiveOverride && liveEpisodeOverride !== null && liveEpisodeOverride !== undefined
+        ? liveEpisodeOverride.html
+        : entry.episode.content || '';
+
+    const orderPrefix = String(index + 1).padStart(padWidth, '0');
+    const safeTitle = sanitizeZipPathSegment(rawTitle, '제목 없음');
+    const dirPrefix =
+      entry.folderSegments.length > 0 ? `${entry.folderSegments.join('/')}/` : '';
+
+    let filePath = `${dirPrefix}${orderPrefix}_${safeTitle}.${extension}`;
+    let collisionSuffix = 2;
+    while (usedPathsLower.has(filePath.toLowerCase())) {
+      filePath = `${dirPrefix}${orderPrefix}_${safeTitle} (${collisionSuffix}).${extension}`;
+      collisionSuffix += 1;
+    }
+    usedPathsLower.add(filePath.toLowerCase());
+
+    let fileContent: string;
+    if (format === 'md' && turndown) {
+      const safeHtml = sanitizeEditorHtml(rawHtml);
+      const bodyMd = turndown.turndown(safeHtml).replace(/\u200B/g, '').trim();
+      fileContent = `# ${rawTitle}\n\n${bodyMd}`;
+    } else {
+      fileContent = convertHtmlToPlainTextForExport(rawHtml);
+    }
+
+    zipInput[filePath] = strToU8(fileContent);
+  });
+
+  const zippedBytes = zipSync(zipInput, { level: 6 });
+  const blob = new Blob([new Uint8Array(zippedBytes)], { type: 'application/zip' });
+
+  return {
+    blob,
+    exportedCount: orderedEntries.length,
+    suggestedFileName,
+  };
 }
 
 /**

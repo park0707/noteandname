@@ -2025,17 +2025,31 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
       const epKey = `novelflow_episodes_${projectId}`;
       const epSyncedKey = getEpisodesDbSyncedKey(projectId);
 
-      // Supabase DB 연동
+      // Supabase DB 연동 (1,000행 단위 range 페이지네이션으로 초장편 누락 방지)
       try {
-        const { data, error } = await supabase
-          .from('episodes')
-          .select('*')
-          .eq('project_id', projectId)
-          .is('deleted_at', null)
-          .order('updated_at', { ascending: true });
+        const PAGE_SIZE = 1000;
+        const fetchPage = (from: number, to: number) =>
+          supabase
+            .from('episodes')
+            .select('*')
+            .eq('project_id', projectId)
+            .is('deleted_at', null)
+            .order('updated_at', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to);
+        const allRows: NonNullable<Awaited<ReturnType<typeof fetchPage>>['data']> = [];
 
-        if (isCancelled) return;
-        if (error) throw error;
+        let from = 0;
+        while (true) {
+          const { data: pageData, error } = await fetchPage(from, from + PAGE_SIZE - 1);
+          if (isCancelled) return;
+          if (error) throw error;
+          if (!pageData || pageData.length === 0) break;
+          allRows.push(...pageData);
+          if (pageData.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+        }
+        const data = allRows;
 
         let localEpisodes: Episode[] = [];
         const localEpMap: { [key: string]: Episode } = {};
@@ -3435,7 +3449,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   }, [showConfirm]);
 
   return (
-    <div className={`w-full h-screen flex overflow-hidden ${isDark ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'}`}>
+    <div className={`w-full h-screen supports-[height:100dvh]:h-[100dvh] flex overflow-hidden ${isDark ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'}`}>
       <Sidebar
         themeMode={themeMode}
         setThemeMode={setThemeMode}

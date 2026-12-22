@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { X, Folder, LogOut, Mail } from 'lucide-react';
+import { X, Folder, LogOut, UserCheck } from 'lucide-react';
 
 interface MyPageModalProps {
   themeMode: 'dark' | 'light';
@@ -73,8 +73,8 @@ export function MyPageContent({
     }
     return (
       <span className="flex items-center gap-1.5">
-        <Mail className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0" />
-        <span>이메일로 로그인됨</span>
+        <UserCheck className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0" />
+        <span>계정으로 로그인됨</span>
       </span>
     );
   };
