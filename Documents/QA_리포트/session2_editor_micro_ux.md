@@ -5,23 +5,23 @@
 - **대상 QA ID**: `B-01` ~ `B-12` (12종 전수)
 - **실행 환경**: 실 Chromium (`chromium-1228`, Playwright) + 로컬 `vite v8.1.0` 모듈 하네스 (원본 `WritingSpace` · `EditorToolbar` · `MainEditorCanvas` · `FindReplaceBar` · `SettingsModal` · `createEditorExtensions` · `DEFAULT_FONTS` 무변조 실행)
 - **기준선 문서**: `Documents/Coding_Rules.md`, `Documents/작업 로그/2026-12-21/작업 로그.md`, `Documents/작업 로그/2026-12-22/작업 로그.md`
-- **앱 소스 코드 변경 여부**: **없음 (`src/` 무수정 준수 — 임시 스크립트는 아티팩트 `scratch/` 전용, 백그라운드 Vite 서버·Chromium 종료 완료)**
+- **앱 소스 코드 변경 여부**: 1차 전수 감사 시 무수정 → 후속 보완 지시에 따라 `EditorToolbar.tsx` 단일 파일(`B-03` `DEF-201~204`) 외과적 수정 및 `B-03` 재검증 완료 (백그라운드 Vite 서버·Chromium 종료 완료)
 
 ---
 
 ## 0. 게이트 최종 판정
 
-> **판정: `CONDITIONAL PASS` (통과 기준 충족 — Blocker 0건 · Critical 0건 · B-01~B-12 전 항목 실측 완료)**
+> **판정: `PASS` (배포 2차 게이트 완전 통과 — Blocker 0건 · Critical 0건 · B-01~B-12 12/12 전 항목 PASS)**
+> *(1차 감사 `CONDITIONAL PASS` [11/12 PASS, `B-03` Medium 2 · Low 2 검출] → `EditorToolbar.tsx` 보완 패치 및 `B-03` 실 Chromium 재검증 `PASS` 완료)*
 
 | 필수 통과 기준 | 기준값 | 실측 결과 | 충족 |
 |:---|:---|:---|:---:|
 | Blocker 결함 | 0건 | **0건** | PASS |
 | Critical 결함 | 0건 | **0건** | PASS |
-| B-01 ~ B-12 전 항목 실측 | 12/12 완료 | **12/12 완료** (`PASS` 11건 · `FAIL` 1건[`B-03` Medium 2 · Low 2]) | PASS |
+| B-01 ~ B-12 전 항목 실측 | 12/12 완료 | **12/12 완료 (`PASS` 12건 · `FAIL` 0건)** — `B-03` 보완 재검증 통과 | PASS |
 | 런타임 Console / Page Error | 0건 | **Console Error 0건 · Page Error 0건** | PASS |
 
-- **요약**: 20종 웹폰트·커스텀 폰트(Split View 동기화 포함)·인라인/문단 서식·서식지우기·17종 스와치 접근성·연속 한글 IME 0ms 조합 및 하이라이트 비간섭·Undo/Redo 격리·외부/내부 붙여넣기 & XSS 방어·크로스-태그 검색/치환/`pre_replace_backup`·제목/연도/연호 인라인 편집·집중/타이프라이터/좁은 창 툴바 스크롤은 **전 항목 정상 통과**했습니다.
-- **발견 결함**: `B-03`(폰트 크기 `<input>`)에서 **Medium 2건**(한글 IME 조합 중 `Enter` 미방어, `mixed` 다중 크기 선택 + 비숫자 입력 시 `16px` 덮어쓰기 오염) 및 **Low 2건**(음수/오타 `-5` 입력 시 `100px` 급변, `▲`/`▼` 스핀 버튼 `type="button"`/`aria-label`/`title` 누락)이 실측 재현되어 하단 3절에 상세 증빙과 함께 기록했습니다.
+- **요약**: 20종 웹폰트·커스텀 폰트(Split View 동기화 포함)·인라인/문단 서식·서식지우기·17종 스와치 접근성·연속 한글 IME 0ms 조합 및 하이라이트 비간섭·Undo/Redo 격리·외부/내부 붙여넣기 & XSS 방어·크로스-태그 검색/치환/`pre_replace_backup`·제목/연도/연호 인라인 편집·집중/타이프라이터/좁은 창 툴바 스크롤에 이어, 1차 감사에서 검출된 `B-03`(폰트 크기 `<input>` 및 스핀 버튼) 결함 4건(`DEF-201` ~ `DEF-204`)까지 외과적 패치 및 재테스트를 통해 **12/12 전 항목 `PASS`**를 달성했습니다.
 
 ---
 
@@ -31,7 +31,7 @@
 |:---:|:---|:---:|:---|
 | **B-01** | 기본 폰트 20종 전수 (HTTP 200 · `document.fonts` · 선택 격리 · 단일 웨이트 Bold/Italic) | **PASS** | `DEFAULT_FONTS` **20/20** `document.fonts.load` 성공(`loaded400: true`), Google Fonts CSS `HTTP 200` (`16` 패밀리 포함), `src/index.css` CDN URL **11/11 `HTTP 200`**, 브라우저 실측 폰트 네트워크 응답 **87/87 `HTTP 200`** (비-200 **0건**). 문단1 `나눔명조` 변경 시 문단1 `"Nanum Myeongjo"` / 문단2 `"Nanum Gothic"`(인라인 `<span>` 미생성) / 제목 `<input>` `Outfit, sans-serif` 비오염. 단일 웨이트 8종(`RIDIBatang`, `Song Myung`, `Gowun Dodum`, `Black Han Sans`, `Jua`, `Do Hyeon`, `Nanum Pen Script`, `Yeon Sung`) 전원 `<strong>`/`<em>` 적용 시 `fontWeight: 700`, `fontStyle: italic`, `fontSynthesis: weight style small-caps`, 렌더링 박스 폭 `90.3~134.4px` · 높이 `16~24px` 정상(깨짐 0건) |
 | **B-02** | 커스텀 폰트 (1.6MB·`.txt` 차단, `.woff2` 업로드·복원·최근 3종·삭제·Split View 동기화) | **PASS** | `1.60MB` `.woff2` → `role="alertdialog"` `'폰트 용량 초과 (최대 1.5MB)'` 차단. `.txt` → `'지원하지 않는 파일 형식'` 차단. 정상 `MyCustomNovelFont.woff2`(`180,600B`) 업로드 → 라이선스 확인 후 즉시 적용(`computed: MyCustomNovelFont`), `document.fonts` `loaded: true`, `recentFontIds` 길이 **3건** 상한 유지, Split View 패널 2 드롭다운 즉시 노출(`true`). 새로고침 후 `localStorage`·`document.fonts`·드롭다운 복원 확인. `Trash2`(`aria-label="MyCustomNovelFont 폰트 삭제"`) 삭제 시 패널 1/패널 2 모두 `0건`, `localStorage` `null`, `recentFontIds` 자동 제거, `document.fonts` 제거 확인 |
-| **B-03** | 폰트 크기 & 고정폭 툴바 (`1~100`/`0`/`101`/`abc`/`▲▼`/`mixed`/X좌표 0px/IME·0 엣지) | **FAIL** | 정상 입력 `1`→`1px`, `16`→`16px`, `40`→`40px`, `100`→`100px`, `101`→`100px` 클램핑, `0`·`00`·빈칸은 블러 시 직전값(`40px`/`24px`/`16px`/`mixed:''`) 복구. `▲/▼` 스핀 `16→17→16`, 상한 `100→100`, 하한 `1→1`. 다중 선택 `mixed` 시 인풋 `""` · 폰트 `'여러 폰트'`. **`송명 9px`↔`IBM Plex Sans KR 100px` 전환 시 툴바 우측 버튼 X좌표 최대 이동량 `0px`** (`fontBtn: 136px`, `sizeInput: 44px`, `Bold: 487px`, `AlignLeft: 620px`, `서식지우기: 901.67px`, `찾기: 1130.08px` 완전 고정). **결함 검출**: ① IME 조합 중 `Enter` 가드 누락(`blurredDuringComposingEnter: true`, **DEF-201**), ② `mixed` 상태에서 비숫자(`a`) 입력 시 `'16'` 치환 후 블러 때 `p0(30px)→16px` 오염(**DEF-202**), ③ `-5` 입력 시 `245→100px` 급변(**DEF-203**), ④ `▲/▼` 스핀 버튼 `type`/`aria-label`/`title` 누락(**DEF-204**) |
+| **B-03** | 폰트 크기 & 고정폭 툴바 (`1~100`/`0`/`101`/`abc`/`▲▼`/`mixed`/X좌표 0px/IME·0 엣지) | **PASS** *(1차 FAIL → 패치 후 재검증 PASS)* | 정상 입력 `1`→`1px`, `16`→`16px`, `40`→`40px`, `100`→`100px`, `101`/`999`→`100px` 클램핑, `0`·`00`·`abc`·빈칸은 블러 시 직전값(`24px`/`mixed:''`) 복구, `01`→`1`(`1px`), `024`→`24`(`24px`) 정규화, `Escape` 입력 취소 시 직전값(`24px`) 복원 및 열린 찾기 바 유지(`findBarStillOpen: true`). `▲/▼` 스핀 `16→17→16`, 상한 `100→100`, 하한 `1→1`. 다중 선택 `mixed` 시 인풋 `""` · 폰트 `'여러 폰트'`. **`송명 9px`↔`IBM Plex Sans KR 100px`↔`mixed` 전환 시 툴바 우측 버튼 X좌표 최대 이동량 `0px`** (`fontBtn: 136px`, `sizeInput: 44px`, `Bold: 487px`, `AlignLeft: 620px`, `서식지우기: 901.67px`, `찾기: 1130.08px` 완전 고정). **보완 재검증**: ① 한글 IME 조합 중 `Enter` 시 `blurredDuringComposingEnter: false`, `stillFocused: true`(`DEF-201` 해소), ② `mixed` 상태에서 `abc`/한글(`한`) 입력 후 `Enter` 시 `inputVal: ""`, `p0: 30px`, `p1: 16px` 보존(`DEF-202` 해소), ③ `-5`/`a5` 입력 시 `5px` 정확 반영(`DEF-203` 해소), ④ 인풋 `aria-label="글자 크기"`·`inputMode="numeric"` 및 스핀 버튼 `type="button"`·`aria-label`·`title` 구비(`DEF-204` 해소) |
 | **B-04** | 인라인 서식 & 서식지우기 (`Ctrl+B/I/U`, 취소선, `aria-pressed`, `나눔명조 30px` 보존) | **PASS** | `Ctrl+B`→`I`→`U`→취소선 순차 중첩 시 `aria-pressed="true"` 4/4 동기화, 중첩 중 `Ctrl+I` 단독 해제 시 `italic="false"`·나머지 3종 `"true"` 유지. `나눔명조 30px`+`B/I/U/S`+`#EF4444`+`#FEF08A` 상태에서 `[서식지우기]` 실행 후 결과 HTML: `<span style="font-size: 30px; font-family: &quot;Nanum Myeongjo&quot;;">첫 번째 문단입니다.</span>` (`<strong>/<em>/<u>/<s>/color/background-color` 전량 제거, `aria-pressed` 6/6 `"false"`, `Nanum Myeongjo`·`30px` 100% 보존) |
 | **B-05** | 글자색·형광펜·스와치 접근성 (8색+초기화, 7색+지우기, 17종 버튼 접근성) | **PASS** | 글자색 팝오버 9개(초기화 `RotateCcw` 1 + 색상 8) + 형광펜 팝오버 8개(지우기 1 + 색상 7) = **총 17/17 `<button type="button">`**, **17/17 한글 `aria-label` 보유**. 글자색 8/8 적용(`aria-pressed="true"`) 및 `기본 색상 초기화` 해제(`aria-pressed="false"`, 인라인 span 제거), 형광펜 7/7 적용(`aria-pressed="true"`) 및 `형광펜 지우기` 해제(`aria-pressed="false"`) 확인 |
 | **B-06** | 문단 서식 (정렬 4종 · 들여쓰기 0~6 · 줄간격 5종 · 편집 폭 3종 · 새로고침 영속화) | **PASS** | 정렬 4종(`left`/`center`/`right`/`justify`) 클릭 시 각각 `aria-pressed="true"` 및 `computedTextAlign` 일치. 들여쓰기 `0→6`단계 `margin-left`: `0px→40px→80px→120px→160px→200px→240px` (`0`단계 `outdentDisabled: true`, `6`단계 `indentDisabled: true`), 내어쓰기 `6→0` 복원 정상. 줄간격 5종(`1.2/1.5/1.8/2.0/2.5`) 및 `SettingsModal` 편집 폭 3종(`narrow: 576px / max-w-xl`, `normal: 768px / max-w-3xl`, `wide: 1024px / max-w-5xl`) 라이브 동기화 + 새로고침 후 `lineHeight=2.5`, `maxWidth=1024px(max-w-5xl)` 영속화 확인 |
@@ -101,17 +101,35 @@
 
 ---
 
-## 4. 권장 후속 조치 (비차단 · 소규모 외과적 패치 후보)
+## 4. `B-03` 결함 4건(`DEF-201` ~ `DEF-204`) 보완 패치 및 단독 재검증 결과
 
-본 세션은 Read-Only QA 감사이므로 코드를 수정하지 않았습니다. 출시 전/후 정리 회차에서 아래 1개 파일(`EditorToolbar.tsx`)의 30줄 이내 패치로 `DEF-201` ~ `DEF-204` 4건을 일괄 해소할 수 있습니다:
+사용자 후속 지시에 따라 `src/components/workspace/writingspace/EditorToolbar.tsx` 단일 파일(`+72/-20 lines`)만 외과적으로 보완한 뒤 `B-03` 단독 Playwright E2E 재검증을 수행했습니다.
 
-1. **`EditorToolbar.tsx:803-809` (`DEF-201`)**: `onKeyDown` 최상단에 `if (e.nativeEvent.isComposing || e.keyCode === 229) return;` 추가.
-2. **`EditorToolbar.tsx:785-802` (`DEF-202`, `DEF-203`)**: `onChange`에서 비숫자 입력 시 `editorFontSize`로 덮어쓰지 않고 숫자 외 문자만 필터링(`valStr.replace(/\D/g, '')`)하거나 이전 `fontSizeInput` 유지(`mixed`일 때 `''` 유지).
-3. **`EditorToolbar.tsx:823-853` (`DEF-204`)**: 크기 증감 스핀 버튼 2개에 `type="button"`, `aria-label`, `title` 부여.
+### 4-1. 적용된 보완 내역 (`EditorToolbar.tsx`)
+1. **`DEF-201` 해소 (`isComposingFontSizeRef` + `onCompositionStart`/`End` + `onKeyDown` 가드)**:
+   - 한글 조합 중(`isComposing`)에는 `onChange`가 조합 버퍼(`"ㅎ"`)를 덮어쓰지 않고 그대로 유지하며, `onKeyDown`에서 `e.nativeEvent.isComposing || isComposingFontSizeRef.current || e.keyCode === 229`일 때 조기 반환하여 조합 중 `Enter`로 인한 강제 `blur()`를 원천 차단했습니다.
+   - `onCompositionEnd` 시점에 비숫자 문자를 정제(`replace(/\D/g, '')`)하고, `Escape` 취소 시 `skipFontSizeBlurCommitRef`로 언마운트/블러 재커밋 및 열린 `FindReplaceBar` 오닫힘(`e.stopPropagation()`)까지 방어했습니다.
+2. **`DEF-202` · `DEF-203` 해소 (비숫자 입력 시 `editorFontSize` 강제 치환 제거 → 순수 숫자 필터링)**:
+   - 비조합 `onChange`에서 비숫자 입력 시 `defaultSize`로 되돌리던 `else` 분기를 제거하고 `valStr.replace(/\D/g, '')`로 숫자만 추출하도록 개선했습니다.
+   - 결과: `mixed` 상태에서 `'abc'`/한글 입력 시 `""`이 유지되어 블러 시 `p0(30px)`/`p1(16px)`가 100% 보존되며, `24px` 상태에서 `"-5"` 입력 시 `245→100px` 급변 없이 `"5"`(`5px`)로 정확히 처리됩니다. 또한 `onBlur` 유효 커밋 시 `setFontSizeInput(normalized)`를 동기 호출해 동일 크기 선행 0(`"024"` → `"24"`)도 즉시 정규화됩니다.
+3. **`DEF-204` 해소 (접근성 및 폼 타입 명시)**:
+   - 크기 `<input>`에 `inputMode="numeric"`, `aria-label="글자 크기"`를 부여하고, 우측 `▲`/`▼` 스핀 버튼 2개에 각각 `type="button"`, `aria-label="글자 크기 키우기" / "글자 크기 줄이기"`, `title`을 부여했습니다.
+
+### 4-2. `B-03` 재검증 실측표 (Before vs After)
+
+| 세부 검증 케이스 | 패치 전 (1차 감사) | 패치 후 (재검증 실측) | 판정 |
+|:---|:---|:---|:---:|
+| 한글 IME 조합 중(`"ㅎ"`) 버퍼 및 조합 중 `Enter` (`DEF-201`) | 버퍼 `"24"` 강제 덮어쓰기, `blurredDuringComposingEnter: true` | 버퍼 `"ㅎ"` 유지, `blurredDuringComposingEnter: false`, `stillFocused: true`, 조합 완료·Enter 후 `"24"`(`24px`) 복원 | **PASS** |
+| `mixed`(`30px`+`16px`) + `'abc'` / 한글 `'한'` 입력 후 `Enter` (`DEF-202`) | 타이핑 중 `"16"` 치환 → `p0: 16px, p1: 16px` 덮어쓰기 오염 | 타이핑 중 `""` 유지 → `inputVal: ""`, **`p0: 30px, p1: 16px` 무손상 보존** | **PASS** |
+| `24px`에서 `"-5"` / `"a5"` 입력 후 `Enter` (`DEF-203`) | `"-"`가 `"24"`로 리셋 후 `"5"` 결합 → `"100"`(`100px`) 급변 | `valWhileTyping: "5"`, `valAfterEnter: "5"`, **`computedPx: "5px"`** | **PASS** |
+| `0` / `00` / `01` / `024` / `101` / `999` / `abc` / 빈칸 / `Escape` | `024`(동일 크기) 선행 0 잔류 가능 | `0`·`00`·`abc`·빈칸→`"24"` 복원, `01`→`"1"`(`1px`), `024`→`"24"`(`24px`), `101`·`999`→`"100"`(`100px`), `Escape`→`"24"` 복원 & 찾기 바 유지(`true`) | **PASS** |
+| 스핀 버튼 `▲/▼` 클램핑 및 접근성 (`DEF-204`) | `type`/`aria-label`/`title` 전부 `null` | `16→17→16`, `100→100`, `1→1` 정상 + `<input aria-label="글자 크기" inputmode="numeric">` 및 2버튼 `type="button"`, `aria-label`, `title` 완비 | **PASS** |
+| 고정폭 툴바 X좌표 (`송명/9` ↔ `IBM Plex Sans KR/100` ↔ `mixed`) | `maxShift: 0px` | `maxShift: 0px` (`Bold: 487`, `AlignLeft: 620`, `서식지우기: 901.67`, `찾기: 1130.08`) | **PASS** |
+| 정적 무결성 (`npx tsc -b` / `npm run lint` / `npm run build`) | 0 에러 / 0 경고 | `tsc -b` **0 에러**, `oxlint` **0 warnings, 0 errors**, `vite build` **성공** | **PASS** |
 
 ---
 
 ## 5. 세션 2 게이트 판정 요약
 
-- **판정**: **`CONDITIONAL PASS`** (통과 기준 충족: **Blocker 0건 · Critical 0건 · B-01~B-12 전 항목 실측 완료**)
-- **환경 정리 확인**: 임시 Playwright·Vite 하네스 스크립트는 아티팩트 `scratch/` 디렉터리에만 격리 생성되었으며, 로컬 Vite 서버(`4179`, `4180`) 및 Chromium 프로세스 종료·`src/` 무수정 상태 확인 완료.
+- **최종 판정**: **`PASS`** (**Blocker 0건 · Critical 0건 · Medium 0건 · Low 0건 · B-01~B-12 12/12 전 항목 PASS**)
+- **환경 정리 확인**: 임시 Playwright·Vite 하네스 스크립트는 아티팩트 `scratch/` 디렉터리에만 격리 생성되었으며, 로컬 Vite 서버(`4179`, `4180`, `4181`) 및 Chromium 프로세스 종료 확인 완료.

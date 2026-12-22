@@ -36,6 +36,7 @@ import type {
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
+import { safeSetItem } from '../../lib/safeStorage';
 import { calculateSimilarity } from './utils';
 import { formatLegacyCharacterMetaSummary } from '../../hooks/useCharacterEntityHighlights';
 import JamoSimilarityReportModal from './archive/JamoSimilarityReportModal';
@@ -159,16 +160,26 @@ export default function ArchiveManager({
             : [];
           setCustomTags(dbTags);
           setIgnoredSimilarityPairs(dbIgnored);
-          localStorage.setItem(tagKey, JSON.stringify(dbTags));
-          localStorage.setItem(ignoredKey, JSON.stringify(dbIgnored));
+          safeSetItem(tagKey, JSON.stringify(dbTags));
+          safeSetItem(ignoredKey, JSON.stringify(dbIgnored));
         } else if (localTags.length > 0 || localIgnored.length > 0) {
           // DB 행이 아직 없고 기존 로컬 설정이 존재하면 최초 1회 자동 이관
-          await supabase.from('archive_settings').upsert({
+          const { error: migrateErr } = await supabase.from('archive_settings').upsert({
             project_id: projectId,
             custom_tags: localTags,
             ignored_similarity_pairs: localIgnored,
             updated_at: new Date().toISOString(),
           });
+          if (migrateErr) {
+            window.dispatchEvent(
+              new CustomEvent('novelflow:aux-sync-warning', {
+                detail: {
+                  domain: '아카이브 설정',
+                  message: '아카이브 태그·유사도 설정 서버 이관에 실패했습니다. (이 기기에만 임시 저장됨)',
+                },
+              })
+            );
+          }
         }
       } catch (err) {
         console.error('Failed to sync archive_settings from Supabase:', err);
@@ -191,8 +202,8 @@ export default function ArchiveManager({
 
     const tagKey = `novelflow_custom_tags_${projectId}`;
     const ignoredKey = `novelflow_ignored_similarity_${projectId}`;
-    localStorage.setItem(tagKey, JSON.stringify(customTags));
-    localStorage.setItem(ignoredKey, JSON.stringify(ignoredSimilarityPairs));
+    safeSetItem(tagKey, JSON.stringify(customTags));
+    safeSetItem(ignoredKey, JSON.stringify(ignoredSimilarityPairs));
 
     if (!user) return;
 
@@ -207,6 +218,14 @@ export default function ArchiveManager({
         if (error) throw error;
       } catch (err) {
         console.error('Failed to upsert archive_settings to Supabase:', err);
+        window.dispatchEvent(
+          new CustomEvent('novelflow:aux-sync-warning', {
+            detail: {
+              domain: '아카이브 설정',
+              message: '아카이브 태그·유사도 설정 서버 동기화에 실패했습니다. (이 기기에만 임시 저장됨)',
+            },
+          })
+        );
       }
     }, 500);
 

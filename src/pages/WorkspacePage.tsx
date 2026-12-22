@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useBlocker } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import {
@@ -459,14 +460,15 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   }, []);
 
   const reportAuxSyncError = useCallback((domain: string, customMessage?: string) => {
-    const now = Date.now();
-    const lastAt = lastAuxWarningAtByDomainRef.current[domain] ?? 0;
-    if (now - lastAt < 4000) return;
-    lastAuxWarningAtByDomainRef.current[domain] = now;
-
     const message =
       customMessage ||
       `${domain} 서버 동기화에 실패했습니다. (로컬에 임시 보관 중 · 네트워크 또는 로그인 상태를 확인해 주세요)`;
+    const throttleKey = `${domain}::${message}`;
+    const now = Date.now();
+    const lastAt = lastAuxWarningAtByDomainRef.current[throttleKey] ?? 0;
+    if (now - lastAt < 4000) return;
+    lastAuxWarningAtByDomainRef.current[throttleKey] = now;
+
     setAuxSyncWarning({ domain, message });
 
     if (auxSyncWarningTimerRef.current) {
@@ -474,12 +476,17 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     }
     auxSyncWarningTimerRef.current = setTimeout(() => {
       auxSyncWarningTimerRef.current = null;
-      setAuxSyncWarning(prev => (prev?.domain === domain ? null : prev));
+      setAuxSyncWarning(prev => (prev?.domain === domain && prev?.message === message ? null : prev));
     }, 8000);
   }, []);
 
   const clearAuxSyncError = useCallback((domain: string) => {
-    delete lastAuxWarningAtByDomainRef.current[domain];
+    const prefix = `${domain}::`;
+    Object.keys(lastAuxWarningAtByDomainRef.current).forEach(key => {
+      if (key === domain || key.startsWith(prefix)) {
+        delete lastAuxWarningAtByDomainRef.current[key];
+      }
+    });
     setAuxSyncWarning(prev => (prev?.domain === domain ? null : prev));
   }, []);
 
@@ -3478,58 +3485,6 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
       />
       <main className="flex-1 flex flex-col overflow-hidden">
         <div className="flex-1 flex flex-col overflow-hidden">
-          {storageQuotaWarning && (
-            <div
-              role="status"
-              aria-live="polite"
-              className={`px-4 py-2 border-b flex items-center justify-between gap-3 text-xs shrink-0 ${
-                isDark
-                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-200'
-                  : 'bg-amber-50 border-amber-300/60 text-amber-900'
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                <span className="truncate">
-                  브라우저 로컬 백업 공간이 부족합니다 — 커스텀 폰트 정리 권장 (클라우드 저장은 정상 동작합니다)
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setStorageQuotaWarning(false)}
-                title="알림 닫기"
-                aria-label="로컬 용량 경고 닫기"
-                className="p-1 rounded-lg opacity-70 hover:opacity-100 transition-opacity shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-          {auxSyncWarning && (
-            <div
-              role="status"
-              aria-live="polite"
-              className={`px-4 py-2 border-b flex items-center justify-between gap-3 text-xs shrink-0 ${
-                isDark
-                  ? 'bg-red-500/12 border-red-500/25 text-red-200'
-                  : 'bg-red-50 border-red-200 text-red-800'
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
-                <span className="truncate">{auxSyncWarning.message}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAuxSyncWarning(null)}
-                title="알림 닫기"
-                aria-label="동기화 경고 닫기"
-                className="p-1 rounded-lg opacity-70 hover:opacity-100 transition-opacity shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
           {selectedProject ? (
             <div className="flex-1 flex flex-col overflow-hidden">
               {remoteTabUpdatedNotice && (
@@ -3738,6 +3693,67 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         onOverwriteServer={() => { void handleOverwriteServerConflict(); }}
         onLoadServerLatest={handleLoadServerLatestConflict}
       />
+
+      {/* DEF-301: 모달 백드롭(z-[9990]) 뒤로 가려지지 않도록 최상위 포털 플로팅 배너 승격 (alertdialog z-[9999] 미만) */}
+      {typeof document !== 'undefined' &&
+        (storageQuotaWarning || auxSyncWarning) &&
+        createPortal(
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9998] w-[calc(100%-24px)] max-w-2xl flex flex-col gap-2 pointer-events-none font-sans">
+            {storageQuotaWarning && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`pointer-events-auto px-4 py-2.5 rounded-xl border shadow-2xl backdrop-blur-md flex items-center justify-between gap-3 text-xs ${
+                  isDark
+                    ? 'bg-[#2A2112]/95 border-amber-500/40 text-amber-200 shadow-black/70'
+                    : 'bg-amber-50/95 border-amber-300 text-amber-900 shadow-black/15'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span className="truncate">
+                    브라우저 로컬 백업 공간이 부족합니다 — 커스텀 폰트 정리 권장 (클라우드 저장은 정상 동작합니다)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStorageQuotaWarning(false)}
+                  title="알림 닫기"
+                  aria-label="로컬 용량 경고 닫기"
+                  className="p-1 rounded-lg opacity-70 hover:opacity-100 transition-opacity shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+            {auxSyncWarning && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`pointer-events-auto px-4 py-2.5 rounded-xl border shadow-2xl backdrop-blur-md flex items-center justify-between gap-3 text-xs ${
+                  isDark
+                    ? 'bg-[#2A1517]/95 border-red-500/40 text-red-200 shadow-black/70'
+                    : 'bg-red-50/95 border-red-300 text-red-800 shadow-black/15'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                  <span className="truncate">{auxSyncWarning.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAuxSyncWarning(null)}
+                  title="알림 닫기"
+                  aria-label="동기화 경고 닫기"
+                  className="p-1 rounded-lg opacity-70 hover:opacity-100 transition-opacity shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

@@ -32,6 +32,7 @@ import {
   Loader2,
   Save,
   Settings,
+  History,
   AlertCircle,
   RotateCcw,
   Trash2,
@@ -323,6 +324,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const [fontSizeInput, setFontSizeInput] = useState(
     currentFontSize === 'mixed' ? '' : currentFontSize.toString()
   );
+  const isComposingFontSizeRef = useRef(false);
+  const skipFontSizeBlurCommitRef = useRef(false);
   const [targetWordCountInput, setTargetWordCountInput] = useState(String(targetWordCount));
 
   useEffect(() => {
@@ -780,37 +783,81 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             <div className={`flex items-center border rounded-lg overflow-hidden ${isDark ? 'border-white/[0.08]' : 'border-black/[0.08]'}`}>
               <input
                 type="text"
+                inputMode="numeric"
+                aria-label="글자 크기"
                 value={fontSizeInput}
                 onMouseDown={() => saveSelection()}
+                onFocus={() => {
+                  skipFontSizeBlurCommitRef.current = false;
+                }}
+                onCompositionStart={() => {
+                  isComposingFontSizeRef.current = true;
+                }}
+                onCompositionEnd={e => {
+                  isComposingFontSizeRef.current = false;
+                  const digitsOnly = e.currentTarget.value.replace(/\D/g, '');
+                  if (digitsOnly === '') {
+                    setFontSizeInput('');
+                  } else {
+                    const val = parseInt(digitsOnly, 10);
+                    setFontSizeInput(!Number.isNaN(val) && val > 100 ? '100' : digitsOnly);
+                  }
+                }}
                 onChange={e => {
                   const valStr = e.target.value;
-                  if (valStr === '' || /^[0-9]+$/.test(valStr)) {
-                    const val = parseInt(valStr);
-                    if (!isNaN(val)) {
-                      if (val > 100) {
-                        setFontSizeInput('100');
-                      } else {
-                        setFontSizeInput(valStr);
-                      }
-                    } else {
-                      setFontSizeInput('');
-                    }
+                  if (
+                    isComposingFontSizeRef.current ||
+                    (e.nativeEvent as InputEvent).isComposing
+                  ) {
+                    setFontSizeInput(valStr);
+                    return;
+                  }
+                  const digitsOnly = valStr.replace(/\D/g, '');
+                  if (digitsOnly === '') {
+                    setFontSizeInput('');
+                    return;
+                  }
+                  const val = parseInt(digitsOnly, 10);
+                  if (!Number.isNaN(val)) {
+                    setFontSizeInput(val > 100 ? '100' : digitsOnly);
                   } else {
-                    const defaultSize = currentFontSize === 'mixed' ? editorFontSize : currentFontSize;
-                    setFontSizeInput(defaultSize.toString());
+                    setFontSizeInput('');
                   }
                 }}
                 onKeyDown={e => {
+                  if (
+                    e.nativeEvent.isComposing ||
+                    isComposingFontSizeRef.current ||
+                    e.keyCode === 229
+                  ) {
+                    return;
+                  }
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     e.stopPropagation();
                     e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    skipFontSizeBlurCommitRef.current = true;
+                    setFontSizeInput(
+                      currentFontSize === 'mixed' ? '' : currentFontSize.toString()
+                    );
+                    e.currentTarget.blur();
                   }
                 }}
-                onBlur={() => {
-                  const val = parseInt(fontSizeInput);
-                  if (!isNaN(val) && val > 0 && val <= 100) {
-                    execFormat('fontSize', val.toString());
+                onBlur={e => {
+                  isComposingFontSizeRef.current = false;
+                  if (skipFontSizeBlurCommitRef.current) {
+                    skipFontSizeBlurCommitRef.current = false;
+                    return;
+                  }
+                  const digitsOnly = e.currentTarget.value.replace(/\D/g, '');
+                  const val = digitsOnly !== '' ? parseInt(digitsOnly, 10) : NaN;
+                  if (!Number.isNaN(val) && val > 0 && val <= 100) {
+                    const normalized = Math.min(100, val).toString();
+                    setFontSizeInput(normalized);
+                    execFormat('fontSize', normalized);
                   } else if (currentFontSize === 'mixed') {
                     setFontSizeInput('');
                   } else {
@@ -821,6 +868,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               />
               <div className={`flex flex-col border-l shrink-0 ${isDark ? 'border-white/[0.08]' : 'border-black/[0.08]'}`}>
                 <button
+                  type="button"
+                  aria-label="글자 크기 키우기"
+                  title="글자 크기 키우기"
                   onClick={() => {
                     const baseSize = currentFontSize === 'mixed' ? editorFontSize : currentFontSize;
                     const nextSize = Math.min(100, baseSize + 1);
@@ -836,6 +886,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                   <ChevronUp className="w-2.5 h-2.5" />
                 </button>
                 <button
+                  type="button"
+                  aria-label="글자 크기 줄이기"
+                  title="글자 크기 줄이기"
                   onClick={() => {
                     const baseSize = currentFontSize === 'mixed' ? editorFontSize : currentFontSize;
                     const nextSize = Math.max(1, baseSize - 1);
@@ -1688,12 +1741,13 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
               <div className="relative shrink-0" ref={snapshotDropdownRef}>
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     if (!showSnapshotDropdown && snapshotDropdownRef.current) {
                       const rect = snapshotDropdownRef.current.getBoundingClientRect();
                       setSnapshotDropdownCoords(
-                        computeClampedPopoverPosition(rect, 148, 92, {
+                        computeClampedPopoverPosition(rect, 156, 136, {
                           align: 'right',
                           gap: 4,
                           boundaryRect: getBoundaryRect(),
@@ -1718,11 +1772,12 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         top: `${snapshotDropdownCoords.top}px`,
                         left: `${snapshotDropdownCoords.left}px`,
                       }}
-                      className={`fixed z-[9980] py-1 w-[148px] rounded-xl border shadow-2xl flex flex-col gap-0.5 backdrop-blur-md font-sans ${
+                      className={`fixed z-[9980] py-1 w-[156px] rounded-xl border shadow-2xl flex flex-col gap-0.5 backdrop-blur-md font-sans ${
                         isDark ? 'bg-[#1E1F22]/95 border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white/95 border-black/[0.08] text-gray-800 shadow-black/10'
                       }`}
                     >
                       <button
+                        type="button"
                         onClick={() => {
                           setShowSnapshotDropdown(false);
                           handleCreateSnapshot();
@@ -1733,6 +1788,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         <span>수동 저장</span>
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           setShowSnapshotDropdown(false);
                           handleOpenAutoSaveModal();
@@ -1742,20 +1798,30 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         <Settings className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                         <span>자동 저장 설정</span>
                       </button>
+                      <div className={`my-1 border-t ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`} />
+                      <button
+                        type="button"
+                        disabled={historySnapshotsCount === 0}
+                        onClick={() => {
+                          setShowSnapshotDropdown(false);
+                          setShowHistoryModal(true);
+                        }}
+                        className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors h-8 flex items-center gap-2 whitespace-nowrap leading-normal disabled:opacity-40 disabled:cursor-not-allowed ${
+                          historySnapshotsCount > 0 ? hoverBgClass : ''
+                        } ${
+                          historySnapshotsCount > 0
+                            ? isDark ? 'text-[#A5AEFF]' : 'text-[#4F5BC0]'
+                            : isDark ? 'text-gray-500' : 'text-gray-400'
+                        }`}
+                        title={historySnapshotsCount > 0 ? '버전 기록 목록 열기' : '저장된 스냅샷이 없습니다'}
+                      >
+                        <History className="w-3.5 h-3.5 shrink-0" />
+                        <span>버전 이력 ({historySnapshotsCount})</span>
+                      </button>
                     </div>,
                     document.body
                   )}
               </div>
-
-              {historySnapshotsCount > 0 && (
-                <button
-                  onClick={() => setShowHistoryModal(true)}
-                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#5E6AD2]/10 text-[#7480E2] hover:bg-[#5E6AD2]/20 shrink-0 whitespace-nowrap"
-                  title="버전 기록 목록 열기"
-                >
-                  이력 ({historySnapshotsCount})
-                </button>
-              )}
             </div>
           </div>
 
