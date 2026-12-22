@@ -26,10 +26,16 @@ export interface SettingsModalProps {
   themeMode: 'dark' | 'light';
   setThemeMode?: (mode: 'dark' | 'light') => void;
   selectedProjectId?: string | null;
+  targetWordCount?: number;
+  onTargetWordCountChange?: (nextCount: number) => void;
   onClose: () => void;
   onBeforeSignOut?: () => Promise<boolean>;
   initialTab?: SettingsTabId;
 }
+
+const TARGET_WORD_COUNT_PRESETS = [3000, 5000, 10000];
+const MIN_TARGET_WORD_COUNT = 500;
+const MAX_TARGET_WORD_COUNT = 100000;
 
 const LINE_HEIGHT_OPTIONS = [
   { value: '1.2', label: '1.2 (좁게)' },
@@ -63,6 +69,8 @@ export default function SettingsModal({
   themeMode,
   setThemeMode,
   selectedProjectId = null,
+  targetWordCount = 5000,
+  onTargetWordCountChange,
   onClose,
   onBeforeSignOut,
   initialTab = 'appearance',
@@ -86,8 +94,11 @@ export default function SettingsModal({
     const saved = safeGetItem(`novelflow_char_tooltip_enabled_${selectedProjectId}`);
     return saved === null ? true : saved === 'true';
   });
+  const [targetWordCountDraft, setTargetWordCountDraft] = useState<string>(
+    String(targetWordCount)
+  );
 
-  // 모달이 열릴 때마다 최신 저장소 값 재동기화
+  // 모달이 열릴 때마다 최신 저장소 값 재동기화 (targetWordCount 변경 시 활성 탭 초기화 방지)
   useEffect(() => {
     if (!isOpen) return;
     setActiveTab(initialTab);
@@ -100,6 +111,11 @@ export default function SettingsModal({
       setCharTooltipEnabled(savedTooltip === null ? true : savedTooltip === 'true');
     }
   }, [isOpen, initialTab, selectedProjectId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setTargetWordCountDraft(String(targetWordCount));
+  }, [isOpen, targetWordCount]);
 
   // ESC 닫기 (한글 IME 조합 중 및 alertdialog 노출 중 차단)
   useEffect(() => {
@@ -154,6 +170,21 @@ export default function SettingsModal({
       value: next,
       projectId: selectedProjectId,
     });
+  };
+
+  const commitTargetWordCount = (rawValue?: string) => {
+    if (!onTargetWordCountChange) return;
+    const source = rawValue !== undefined ? rawValue : targetWordCountDraft;
+    const parsed = parseInt(source.replace(/,/g, '').trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setTargetWordCountDraft(String(targetWordCount));
+      return;
+    }
+    const clamped = Math.min(MAX_TARGET_WORD_COUNT, Math.max(MIN_TARGET_WORD_COUNT, parsed));
+    setTargetWordCountDraft(String(clamped));
+    if (clamped !== targetWordCount) {
+      onTargetWordCountChange(clamped);
+    }
   };
 
   return createPortal(
@@ -448,6 +479,81 @@ export default function SettingsModal({
                           className="w-4 h-4 rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2] cursor-pointer"
                         />
                       </label>
+                    )}
+
+                    {/* 회차 목표 글자 수 (작품별) */}
+                    {selectedProjectId && onTargetWordCountChange && (
+                      <div
+                        className={`p-4 rounded-xl border flex flex-col gap-3 ${
+                          isDark
+                            ? 'border-white/[0.06] bg-white/[0.02]'
+                            : 'border-black/[0.06] bg-black/[0.02]'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <p className="text-xs font-bold">회차 목표 글자 수 (현재 작품)</p>
+                            <p className={`text-[11px] mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                              자수 통계 달성도 기준 (500 ~ 100,000자 · 클라우드 자동 동기화)
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <input
+                              type="number"
+                              min={MIN_TARGET_WORD_COUNT}
+                              max={MAX_TARGET_WORD_COUNT}
+                              step={500}
+                              aria-label="회차 목표 글자 수"
+                              value={targetWordCountDraft}
+                              onChange={e => setTargetWordCountDraft(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  commitTargetWordCount();
+                                }
+                              }}
+                              onBlur={() => commitTargetWordCount()}
+                              className={`w-28 px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums border outline-none ${
+                                isDark
+                                  ? 'bg-[#161719] border-white/[0.1] text-white focus:border-[#5E6AD2]'
+                                  : 'bg-white border-black/[0.1] text-[#121316] focus:border-[#5E6AD2]'
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => commitTargetWordCount()}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors cursor-pointer"
+                            >
+                              적용
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`text-[11px] mr-1 ${isDark ? 'text-[#71717A]' : 'text-[#71717A]'}`}>
+                            빠른 설정:
+                          </span>
+                          {TARGET_WORD_COUNT_PRESETS.map(preset => {
+                            const isSelected = targetWordCount === preset;
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => commitTargetWordCount(String(preset))}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-[#5E6AD2] border-[#5E6AD2] text-white'
+                                    : isDark
+                                      ? 'border-white/[0.08] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-white'
+                                      : 'border-black/[0.08] text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
+                                }`}
+                              >
+                                {preset.toLocaleString()}자
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
 
                     <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#71717A]' : 'text-[#71717A]'}`}>

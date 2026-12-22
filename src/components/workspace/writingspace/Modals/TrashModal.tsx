@@ -10,6 +10,7 @@ interface TrashModalProps {
   trashEpisodes: Episode[];
   handleSidebarRestoreEpisode: (id: string) => void;
   handleSidebarPermanentlyDeleteEpisode: (id: string) => void;
+  handleSidebarEmptyTrash?: () => void;
 }
 
 export default function TrashModal(props: TrashModalProps) {
@@ -20,6 +21,7 @@ export default function TrashModal(props: TrashModalProps) {
     trashEpisodes,
     handleSidebarRestoreEpisode,
     handleSidebarPermanentlyDeleteEpisode,
+    handleSidebarEmptyTrash,
   } = props;
 
   useEffect(() => {
@@ -90,7 +92,24 @@ export default function TrashModal(props: TrashModalProps) {
           )}
         </div>
 
-        <div className="flex justify-end pt-3 border-t border-gray-500/10 shrink-0">
+        <div className="flex items-center justify-between gap-2 pt-3 border-t border-gray-500/10 shrink-0">
+          {handleSidebarEmptyTrash ? (
+            <button
+              type="button"
+              disabled={trashEpisodes.length === 0}
+              onClick={() => handleSidebarEmptyTrash()}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                isDark
+                  ? 'border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20'
+                  : 'border-red-300 bg-red-50 text-red-600 hover:bg-red-100'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>휴지통 비우기</span>
+            </button>
+          ) : (
+            <div />
+          )}
           <button
             type="button"
             onClick={() => setShowTrashModal(false)}

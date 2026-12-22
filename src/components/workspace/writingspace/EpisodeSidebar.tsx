@@ -210,9 +210,53 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
     let updated = [...episodes];
 
     if (dropPosition === 'inside' && targetItem.isFolder) {
+      const nowIso = new Date().toISOString();
+      const existingChildren = updated
+        .filter(ep => ep.parentId === targetItem.id && ep.id !== draggedId)
+        .sort((a, b) => {
+          if (a.isFolder && !b.isFolder) return -1;
+          if (!a.isFolder && b.isFolder) return 1;
+          if (a.orderIndex !== undefined && b.orderIndex !== undefined && a.orderIndex !== b.orderIndex) {
+            return a.orderIndex - b.orderIndex;
+          }
+          return a.title.localeCompare(b.title, 'ko', { numeric: true, sensitivity: 'base' });
+        });
+
+      const hasMissingOrder = existingChildren.some(child => child.orderIndex === undefined);
+      const reindexedOrderMap: { [id: string]: number } = {};
+      let nextOrderIndex: number;
+
+      if (hasMissingOrder) {
+        // 기존 자식 중 orderIndex 누락 항목이 섞여 있으면 현재 표시 순서를 0..n-1로 정규화해 역전 방지
+        existingChildren.forEach((child, idx) => {
+          if (child.orderIndex !== idx) {
+            reindexedOrderMap[child.id] = idx;
+          }
+        });
+        nextOrderIndex = existingChildren.length;
+      } else {
+        const maxOrderIndex = existingChildren.reduce(
+          (max, ep) => (ep.orderIndex !== undefined && ep.orderIndex > max ? ep.orderIndex : max),
+          -1
+        );
+        nextOrderIndex = maxOrderIndex + 1;
+      }
+
       updated = updated.map(ep => {
         if (ep.id === draggedId) {
-          return { ...ep, parentId: targetItem.id, updatedAt: new Date().toISOString() };
+          return {
+            ...ep,
+            parentId: targetItem.id,
+            orderIndex: nextOrderIndex,
+            updatedAt: nowIso,
+          };
+        }
+        if (ep.id in reindexedOrderMap) {
+          return {
+            ...ep,
+            orderIndex: reindexedOrderMap[ep.id],
+            updatedAt: nowIso,
+          };
         }
         return ep;
       });

@@ -34,6 +34,7 @@ import {
   Settings,
   AlertCircle,
   RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import type { Foreshadowing, Episode } from '../types';
 import { getOrderedDocumentList } from '../utils';
@@ -65,6 +66,7 @@ interface EditorToolbarProps {
   allFonts: FontOption[];
   groupedFonts: Record<string, FontOption[]>;
   handleFontUpload: (file: File) => Promise<void>;
+  handleDeleteUploadedFont?: (fontId: string) => Promise<void> | void;
   showFontDropdown: boolean;
   setShowFontDropdown: (show: boolean) => void;
   showStatsDropdown: boolean;
@@ -86,6 +88,7 @@ interface EditorToolbarProps {
   charCountWithoutSpaces: number;
   manuscriptPages?: number;
   targetWordCount: number;
+  onTargetWordCountChange?: (nextCount: number) => void;
   progressPercent: number;
   themeStyles: any;
   showColorPicker: boolean;
@@ -137,6 +140,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     allFonts,
     groupedFonts,
     handleFontUpload,
+    handleDeleteUploadedFont,
     showFontDropdown,
     setShowFontDropdown,
     showStatsDropdown,
@@ -157,6 +161,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     charCountWithSpaces,
     charCountWithoutSpaces,
     targetWordCount,
+    onTargetWordCountChange,
     progressPercent,
     themeStyles,
     showColorPicker,
@@ -306,10 +311,33 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const [fontSizeInput, setFontSizeInput] = useState(
     currentFontSize === 'mixed' ? '' : currentFontSize.toString()
   );
+  const [targetWordCountInput, setTargetWordCountInput] = useState(String(targetWordCount));
 
   useEffect(() => {
     setFontSizeInput(currentFontSize === 'mixed' ? '' : currentFontSize.toString());
   }, [currentFontSize]);
+
+  useEffect(() => {
+    setTargetWordCountInput(String(targetWordCount));
+  }, [targetWordCount, showStatsDropdown]);
+
+  const commitTargetWordCountInput = useCallback(
+    (raw?: string) => {
+      if (!onTargetWordCountChange) return;
+      const source = raw !== undefined ? raw : targetWordCountInput;
+      const parsed = parseInt(source.replace(/,/g, '').trim(), 10);
+      if (!Number.isFinite(parsed)) {
+        setTargetWordCountInput(String(targetWordCount));
+        return;
+      }
+      const clamped = Math.min(100000, Math.max(500, parsed));
+      setTargetWordCountInput(String(clamped));
+      if (clamped !== targetWordCount) {
+        onTargetWordCountChange(clamped);
+      }
+    },
+    [onTargetWordCountChange, targetWordCountInput, targetWordCount]
+  );
 
   const closeAllPopovers = useCallback(() => {
     setShowExportDropdown(false);
@@ -563,6 +591,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     >
                       + 폰트 업로드 하기
                     </button>
+                    <p className="mt-1 text-[10px] text-center text-gray-500">
+                      최대 1.5MB · .woff2 권장
+                    </p>
                   </div>
 
                   {/* 최근 사용 폰트 */}
@@ -603,20 +634,43 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         </div>
                         <div className="flex flex-col gap-0.5 mt-0.5">
                           {fonts.map(font => (
-                            <button
+                            <div
                               key={font.id}
-                              type="button"
-                              onClick={() => {
-                                execFormat('fontName', font.family);
-                                setShowFontDropdown(false);
-                              }}
-                              onMouseDown={e => e.preventDefault()}
-                              className={`w-full text-left px-2 py-1.5 rounded-lg text-xs ${hoverBgClass} transition-colors ${
-                                currentFontFamily === font.family ? 'text-[#7480E2] font-bold' : ''
-                              }`}
+                              className={`flex items-center gap-1 rounded-lg ${hoverBgClass} transition-colors`}
                             >
-                              {font.label}
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  execFormat('fontName', font.family);
+                                  setShowFontDropdown(false);
+                                }}
+                                onMouseDown={e => e.preventDefault()}
+                                className={`flex-1 min-w-0 text-left px-2 py-1.5 text-xs truncate ${
+                                  currentFontFamily === font.family ? 'text-[#7480E2] font-bold' : ''
+                                }`}
+                              >
+                                {font.label}
+                              </button>
+                              {font.source === 'upload' && handleDeleteUploadedFont && (
+                                <button
+                                  type="button"
+                                  onMouseDown={e => e.preventDefault()}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    void handleDeleteUploadedFont(font.id);
+                                  }}
+                                  title="커스텀 폰트 삭제"
+                                  aria-label={`${font.label} 폰트 삭제`}
+                                  className={`p-1 mr-1 rounded transition-colors shrink-0 ${
+                                    isDark
+                                      ? 'text-gray-500 hover:text-red-400 hover:bg-red-500/10'
+                                      : 'text-gray-400 hover:text-red-600 hover:bg-red-50'
+                                  }`}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
                           ))}
                         </div>
                       </div>
@@ -1058,7 +1112,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                 if (!showStatsDropdown && statsDropdownRef.current) {
                   const rect = statsDropdownRef.current.getBoundingClientRect();
                   setStatsDropdownCoords(
-                    computeClampedPopoverPosition(rect, 240, 210, {
+                    computeClampedPopoverPosition(rect, 256, onTargetWordCountChange ? 304 : 210, {
                       align: 'right',
                       gap: 6,
                       boundaryRect: getBoundaryRect(),
@@ -1086,7 +1140,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     top: `${statsDropdownCoords.top}px`,
                     left: `${statsDropdownCoords.left}px`,
                   }}
-                  className={`fixed z-[9980] p-4 rounded-xl border shadow-2xl w-60 flex flex-col gap-3 font-sans ${isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white border-black/[0.08] text-gray-800 shadow-black/10'}`}
+                  className={`fixed z-[9980] p-4 rounded-xl border shadow-2xl w-64 flex flex-col gap-3 font-sans ${isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200 shadow-black/80' : 'bg-white border-black/[0.08] text-gray-800 shadow-black/10'}`}
                 >
                   <h4 className="text-xs font-bold border-b border-gray-500/15 pb-1.5">
                     상세 자수 통계
@@ -1111,6 +1165,64 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         <div className="h-full bg-[#5E6AD2] rounded-full" style={{ width: `${progressPercent}%` }} />
                       </div>
                     </div>
+
+                    {onTargetWordCountChange && (
+                      <div className="border-t border-gray-500/15 pt-2.5 mt-1 flex flex-col gap-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-gray-500">목표 글자수 수정</span>
+                          <span className="text-[10px] text-gray-500">500 ~ 100,000자</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={500}
+                            max={100000}
+                            step={500}
+                            aria-label="목표 글자수"
+                            value={targetWordCountInput}
+                            onChange={e => setTargetWordCountInput(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitTargetWordCountInput();
+                              }
+                            }}
+                            onBlur={() => commitTargetWordCountInput()}
+                            className={`flex-1 min-w-0 px-2 py-1 rounded-lg text-xs font-semibold tabular-nums border outline-none ${
+                              isDark
+                                ? 'bg-[#161719] border-white/[0.1] text-white focus:border-[#5E6AD2]'
+                                : 'bg-[#F8F8FA] border-black/[0.1] text-[#121316] focus:border-[#5E6AD2]'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => commitTargetWordCountInput()}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors shrink-0 cursor-pointer"
+                          >
+                            적용
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {[3000, 5000, 10000].map(preset => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => commitTargetWordCountInput(String(preset))}
+                              className={`flex-1 py-1 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer ${
+                                targetWordCount === preset
+                                  ? 'bg-[#5E6AD2] border-[#5E6AD2] text-white'
+                                  : isDark
+                                    ? 'border-white/[0.08] text-gray-400 hover:bg-white/[0.05] hover:text-white'
+                                    : 'border-black/[0.08] text-gray-600 hover:bg-black/[0.04] hover:text-black'
+                              }`}
+                            >
+                              {preset.toLocaleString()}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>,
                 document.body

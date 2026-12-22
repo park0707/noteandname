@@ -2,9 +2,10 @@ import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
-import { EditorState } from '@tiptap/pm/state';
+import { EditorState, TextSelection } from '@tiptap/pm/state';
+import { DOMParser as PMDOMParser } from '@tiptap/pm/model';
 import { closeHistory } from '@tiptap/pm/history';
-import { FileText, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { FileText, CheckCircle2, AlertCircle, Loader2, Columns2 } from 'lucide-react';
 import type {
   Project,
   Episode,
@@ -17,7 +18,7 @@ import type {
 } from './types';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { safeSetItem } from '../../lib/safeStorage';
+import { safeSetItem, notifyStorageQuotaExceeded } from '../../lib/safeStorage';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 
 // Import custom hooks
@@ -75,6 +76,23 @@ import {
 
 const EDITOR_SYNC_DEBOUNCE_MS = 200;
 
+function writeLocalOrWarn(key: string, value: string): boolean {
+  const ok = safeSetItem(key, value);
+  if (!ok) {
+    notifyStorageQuotaExceeded(key);
+  }
+  return ok;
+}
+
+function emitAuxSyncWarning(domain: string, message?: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent('novelflow:aux-sync-warning', {
+      detail: { domain, message },
+    })
+  );
+}
+
 function countPlainText(text: string): { withSpaces: number; withoutSpaces: number } {
   if (!text) return { withSpaces: 0, withoutSpaces: 0 };
   const clean = text.includes('\u200B') ? text.replace(/\u200B/g, '') : text;
@@ -90,6 +108,8 @@ interface WritingSpaceProps {
   setActiveFeature: (feat: string) => void;
   episodes: Episode[];
   setEpisodes: Dispatch<SetStateAction<Episode[]>>;
+  trashEpisodes?: Episode[];
+  setTrashEpisodes?: Dispatch<SetStateAction<Episode[]>>;
   selectedEpisodeId: string | null;
   setSelectedEpisodeId: (id: string | null) => void;
   editorSaveStatus: 'saved' | 'saving' | 'error';
@@ -101,6 +121,7 @@ interface WritingSpaceProps {
   relationNodes: Node[];
   isDark: boolean;
   targetWordCount?: number;
+  onTargetWordCountChange?: (nextCount: number) => void;
   foreshadowings?: Foreshadowing[];
   setForeshadowings?: Dispatch<SetStateAction<Foreshadowing[]>>;
   archiveItems?: ArchiveItem[];
@@ -111,6 +132,7 @@ interface WritingSpaceProps {
   onChronologyConfigChange?: (config: ProjectChronologyConfig) => void;
   onOpenCharacterTimeline?: (characterId: string) => void;
   isFocusedPanel?: boolean;
+  isSharedEpisodeInSplit?: boolean;
 }
 
 export default function WritingSpace(props: WritingSpaceProps) {
@@ -118,6 +140,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
     selectedProject,
     episodes,
     setEpisodes,
+    trashEpisodes: externalTrashEpisodes,
+    setTrashEpisodes: externalSetTrashEpisodes,
     selectedEpisodeId,
     setSelectedEpisodeId,
     editorSaveStatus,
@@ -128,6 +152,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     onEpisodesRestored,
     isDark,
     targetWordCount = 5000,
+    onTargetWordCountChange,
     foreshadowings,
     setForeshadowings,
     archiveItems = [],
@@ -138,6 +163,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     onChronologyConfigChange,
     onOpenCharacterTimeline,
     isFocusedPanel = true,
+    isSharedEpisodeInSplit = false,
   } = props;
 
   const isFocusedPanelRef = useRef(isFocusedPanel);
@@ -191,12 +217,15 @@ export default function WritingSpace(props: WritingSpaceProps) {
     handleTitleChange,
     handleMoveToTrash,
     handleSidebarRestoreEpisode,
-    handleSidebarPermanentlyDeleteEpisode
+    handleSidebarPermanentlyDeleteEpisode,
+    handleSidebarEmptyTrash
   } = useEpisodes(selectedProject, episodes, setEpisodes, selectedEpisodeId, setSelectedEpisodeId, {
     onEnsureEpisodesPersisted,
     onEpisodesSoftDeleted,
     onEpisodesRestored,
     getLatestEpisodeContent: getLatestEpisodeContentForTrash,
+    externalTrashEpisodes,
+    externalSetTrashEpisodes,
   });
 
   // 2. 패널 독립 TipTap 에디터 인스턴스 (shouldRerenderOnTransaction: false · IME 보호 · 디바운스 동기화)
@@ -334,6 +363,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     allFonts,
     groupedFonts,
     handleFontUpload,
+    handleDeleteUploadedFont,
     undo,
     redo,
   } = useEditorFormat(tiptapEditor);
@@ -380,7 +410,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     (nextVal: boolean) => {
       setCharacterTooltipEnabled(nextVal);
       if (selectedProject.id) {
-        safeSetItem(`novelflow_char_tooltip_enabled_${selectedProject.id}`, String(nextVal));
+        writeLocalOrWarn(`novelflow_char_tooltip_enabled_${selectedProject.id}`, String(nextVal));
       }
     },
     [selectedProject.id]
@@ -901,11 +931,57 @@ export default function WritingSpace(props: WritingSpaceProps) {
       return;
     }
 
+    // QA-14: 동일 회차 외부/반대쪽 Split View 동기화 시 커서(selection)·스크롤 위치·로컬 Undo 스택 보존
+    const prevFrom = tiptapEditor.state.selection.from;
+    const prevTo = tiptapEditor.state.selection.to;
+    let scrollContainer: Element | null = null;
+    let prevScrollTop: number | null = null;
+    try {
+      const dom = tiptapEditor.view.dom as HTMLElement | null;
+      scrollContainer = dom?.closest('.editor-scroll-container') ?? null;
+      prevScrollTop = scrollContainer ? scrollContainer.scrollTop : null;
+    } catch {
+      scrollContainer = null;
+    }
+
     isHydratingRef.current = true;
     try {
+      if (typeof DOMParser !== 'undefined') {
+        const parsedHtmlDoc = new DOMParser().parseFromString(normalizedHtml, 'text/html');
+        const parsedPmDoc = PMDOMParser.fromSchema(tiptapEditor.schema).parse(parsedHtmlDoc.body);
+        const tr = tiptapEditor.state.tr
+          .replaceWith(0, tiptapEditor.state.doc.content.size, parsedPmDoc.content)
+          .setMeta('addToHistory', false)
+          .setMeta('preventUpdate', true);
+
+        const maxPos = tr.doc.content.size;
+        const clampedFrom = Math.max(0, Math.min(prevFrom, maxPos));
+        const clampedTo = Math.max(0, Math.min(prevTo, maxPos));
+        const nextSelection =
+          clampedFrom === clampedTo
+            ? TextSelection.near(tr.doc.resolve(clampedFrom))
+            : TextSelection.between(
+                tr.doc.resolve(clampedFrom),
+                tr.doc.resolve(clampedTo)
+              );
+        tr.setSelection(nextSelection);
+        tiptapEditor.view.dispatch(tr);
+      } else {
+        tiptapEditor.commands.setContent(normalizedHtml, { emitUpdate: false });
+      }
+    } catch {
       tiptapEditor.commands.setContent(normalizedHtml, { emitUpdate: false });
     } finally {
       isHydratingRef.current = false;
+    }
+
+    if (scrollContainer && prevScrollTop !== null) {
+      const targetContainer = scrollContainer;
+      const savedTop = prevScrollTop;
+      targetContainer.scrollTop = savedTop;
+      requestAnimationFrame(() => {
+        targetContainer.scrollTop = savedTop;
+      });
     }
     lastSyncedHtmlRef.current = { episodeId: selectedEpisodeId, html: tiptapEditor.getHTML() };
     setLiveCharCounts(countPlainText(tiptapEditor.getText({ blockSeparator: '' })));
@@ -1068,7 +1144,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
           });
 
           setHistorySnapshots(filtered);
-          safeSetItem(snapKey, JSON.stringify(filtered));
+          writeLocalOrWarn(snapKey, JSON.stringify(filtered));
 
           // Background cleanup: Delete non-bookmarked versions older than 30 days from database for this episode
           const cleanupDateString = thirtyDaysAgo.toISOString();
@@ -1120,7 +1196,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
   useEffect(() => {
     if (selectedEpisodeId && loadedEpisodeIdRef.current === selectedEpisodeId) {
       const snapKey = `novelflow_snapshots_${selectedProject.id}_${selectedEpisodeId}`;
-      safeSetItem(snapKey, JSON.stringify(historySnapshots));
+      writeLocalOrWarn(snapKey, JSON.stringify(historySnapshots));
     }
   }, [historySnapshots, selectedEpisodeId, selectedProject.id]);
 
@@ -1181,7 +1257,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
           setAutoSaveWordsThreshold(resolved.wordsThreshold);
           setAutoSaveTimeEnabled(resolved.timeEnabled);
           setAutoSaveTimeInterval(resolved.timeInterval);
-          safeSetItem(configKey, JSON.stringify(resolved));
+          writeLocalOrWarn(configKey, JSON.stringify(resolved));
         } else {
           await supabase
             .from('projects')
@@ -1274,7 +1350,13 @@ export default function WritingSpace(props: WritingSpaceProps) {
                 const persisted = onEnsureEpisodesPersistedRef.current
                   ? await onEnsureEpisodesPersistedRef.current([selectedEpisodeId])
                   : true;
-                if (!persisted) return;
+                if (!persisted) {
+                  emitAuxSyncWarning(
+                    '자동 스냅샷',
+                    '시간 자동 스냅샷 클라우드 저장에 실패했습니다. (이 기기에 임시 보관 중)'
+                  );
+                  return;
+                }
                 const { error } = await supabase
                   .from('episode_versions')
                   .insert({
@@ -1289,6 +1371,10 @@ export default function WritingSpace(props: WritingSpaceProps) {
                 if (error) throw error;
               } catch (err) {
                 console.error('Failed to auto-save time snapshot to Supabase:', err);
+                emitAuxSyncWarning(
+                  '자동 스냅샷',
+                  '시간 자동 스냅샷 클라우드 저장에 실패했습니다. (이 기기에 임시 보관 중)'
+                );
               }
             }
           }
@@ -1972,9 +2058,9 @@ export default function WritingSpace(props: WritingSpaceProps) {
       try {
         const savedRaw = localStorage.getItem(snapKey);
         const existing: Snapshot[] = savedRaw ? JSON.parse(savedRaw) : [];
-        safeSetItem(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
+        writeLocalOrWarn(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
       } catch {
-        safeSetItem(snapKey, JSON.stringify([backupSnap]));
+        writeLocalOrWarn(snapKey, JSON.stringify([backupSnap]));
       }
 
       dbBackupRows.push({
@@ -2179,16 +2265,24 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
     if (selectedProject.id) {
       const configKey = `novelflow_autosave_config_${selectedProject.id}`;
-      safeSetItem(configKey, JSON.stringify(nextCfg));
+      writeLocalOrWarn(configKey, JSON.stringify(nextCfg));
 
       if (user) {
-        supabase
-          .from('projects')
-          .update({ editor_autosave_config: nextCfg })
-          .eq('id', selectedProject.id)
-          .then(({ error }) => {
-            if (error) console.error('Failed to update autosave config in Supabase:', error);
-          });
+        void (async () => {
+          try {
+            const { error } = await supabase
+              .from('projects')
+              .update({ editor_autosave_config: nextCfg })
+              .eq('id', selectedProject.id);
+            if (error) throw error;
+          } catch (err) {
+            console.error('Failed to update autosave config in Supabase:', err);
+            emitAuxSyncWarning(
+              '자동 저장 설정',
+              '자동 저장 설정을 서버에 반영하지 못했습니다. (이 기기에만 적용됨)'
+            );
+          }
+        })();
       }
     }
     setShowAutoSaveModal(false);
@@ -2259,7 +2353,13 @@ export default function WritingSpace(props: WritingSpaceProps) {
             const persisted = onEnsureEpisodesPersistedRef.current
               ? await onEnsureEpisodesPersistedRef.current([targetEpisodeId])
               : true;
-            if (!persisted) return;
+            if (!persisted) {
+              emitAuxSyncWarning(
+                '자동 스냅샷',
+                '글자수 자동 스냅샷 클라우드 저장에 실패했습니다. (이 기기에 임시 보관 중)'
+              );
+              return;
+            }
             const { error } = await supabase
               .from('episode_versions')
               .insert({
@@ -2274,6 +2374,10 @@ export default function WritingSpace(props: WritingSpaceProps) {
             if (error) throw error;
           } catch (err) {
             console.error('Failed to auto-save snapshot to Supabase:', err);
+            emitAuxSyncWarning(
+              '자동 스냅샷',
+              '글자수 자동 스냅샷 클라우드 저장에 실패했습니다. (이 기기에 임시 보관 중)'
+            );
           }
         })();
       }
@@ -2446,7 +2550,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       type: 'manual',
       createdAt: new Date().toISOString()
     };
-    setHistorySnapshots(prev => [newSnap, ...prev]);
+    setHistorySnapshots(prev => [newSnap, ...prev].slice(0, 50));
     lastSnapshotWordCountRef.current = snapshotCharCount;
     setLastSnapshotWordCount(snapshotCharCount);
     setShowSnapshotInputModal(false);
@@ -2577,6 +2681,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
   };
 
   const handleUpdateSnapshotInfo = async (snapId: string, updates: Partial<Snapshot>) => {
+    const targetEpisodeId = selectedEpisodeId;
+    const prevSnapshot = historySnapshots.find(snap => snap.id === snapId) ?? null;
     setHistorySnapshots(prev =>
       prev.map(snap =>
         snap.id === snapId ? { ...snap, ...updates } : snap
@@ -2585,7 +2691,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
     if (user) {
       try {
-        const dbUpdates: any = {};
+        const dbUpdates: { name?: string; memo?: string; is_bookmarked?: boolean } = {};
         if (updates.name !== undefined) dbUpdates.name = updates.name;
         if (updates.memo !== undefined) dbUpdates.memo = updates.memo;
         if (updates.isBookmarked !== undefined) dbUpdates.is_bookmarked = updates.isBookmarked;
@@ -2597,11 +2703,23 @@ export default function WritingSpace(props: WritingSpaceProps) {
         if (error) throw error;
       } catch (err) {
         console.error('Failed to update snapshot in Supabase:', err);
+        if (prevSnapshot && activeEpisodeRef.current?.id === targetEpisodeId) {
+          setHistorySnapshots(prev =>
+            prev.map(snap => (snap.id === snapId ? prevSnapshot : snap))
+          );
+        }
+        emitAuxSyncWarning(
+          '스냅샷',
+          '스냅샷 정보 수정에 실패하여 이전 상태로 복원되었습니다.'
+        );
       }
     }
   };
 
   const handleDeleteSnapshot = async (snapId: string) => {
+    const targetEpisodeId = selectedEpisodeId;
+    const removedIdx = historySnapshots.findIndex(snap => snap.id === snapId);
+    const removedSnapshot = removedIdx >= 0 ? historySnapshots[removedIdx] : null;
     setHistorySnapshots(prev => prev.filter(snap => snap.id !== snapId));
 
     if (user) {
@@ -2613,6 +2731,18 @@ export default function WritingSpace(props: WritingSpaceProps) {
         if (error) throw error;
       } catch (err) {
         console.error('Failed to delete snapshot from Supabase:', err);
+        if (removedSnapshot && activeEpisodeRef.current?.id === targetEpisodeId) {
+          setHistorySnapshots(prev => {
+            if (prev.some(s => s.id === snapId)) return prev;
+            const restored = [...prev];
+            restored.splice(Math.min(removedIdx, restored.length), 0, removedSnapshot);
+            return restored;
+          });
+        }
+        emitAuxSyncWarning(
+          '스냅샷',
+          '스냅샷 삭제에 실패하여 항목이 유지되었습니다.'
+        );
       }
     }
   };
@@ -2719,6 +2849,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
               allFonts={allFonts}
               groupedFonts={groupedFonts}
               handleFontUpload={handleFontUpload}
+              handleDeleteUploadedFont={handleDeleteUploadedFont}
               showFontDropdown={showFontDropdown}
               setShowFontDropdown={setShowFontDropdown}
               showStatsDropdown={showStatsDropdown}
@@ -2740,6 +2871,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
               charCountWithoutSpaces={charCountWithoutSpaces}
               manuscriptPages={manuscriptPages}
               targetWordCount={targetWordCount}
+              onTargetWordCountChange={onTargetWordCountChange}
               progressPercent={progressPercent}
               themeStyles={themeStyles}
               showColorPicker={showColorPicker}
@@ -2764,6 +2896,24 @@ export default function WritingSpace(props: WritingSpaceProps) {
               isExtractingCharacters={isExtractingCharacters}
               containerRef={writingContainerRef}
             />
+
+            {/* QA-14: Split View 동일 회차 동시 열림 실시간 동기화 안내 배지 */}
+            {isSharedEpisodeInSplit && !isDiffMode && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`px-3 py-1.5 border-b flex items-center gap-2 text-[11px] shrink-0 ${
+                  isDark
+                    ? 'bg-[#5E6AD2]/10 border-[#5E6AD2]/25 text-[#C7D2FE]'
+                    : 'bg-[#5E6AD2]/8 border-[#5E6AD2]/20 text-[#3730A3]'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0" />
+                <span className="truncate">
+                  다른 분할 화면에도 같은 회차가 열려 있습니다 · 편집 내용이 실시간 동기화되며 커서 위치가 보존됩니다.
+                </span>
+              </div>
+            )}
 
             {/* 찾기 및 바꾸기 바 */}
             {showFindReplace && (
@@ -2896,6 +3046,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
         trashEpisodes={trashEpisodes}
         handleSidebarRestoreEpisode={handleSidebarRestoreEpisode}
         handleSidebarPermanentlyDeleteEpisode={handleSidebarPermanentlyDeleteEpisode}
+        handleSidebarEmptyTrash={handleSidebarEmptyTrash}
       />
 
       {/* 4. 버전 기록(스냅샷) 모달 */}

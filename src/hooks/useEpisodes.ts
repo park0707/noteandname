@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { Project, Episode } from '../components/workspace/types';
 import { supabase } from '../lib/supabase';
-import { safeSetItem } from '../lib/safeStorage';
+import { safeSetItem, notifyStorageQuotaExceeded } from '../lib/safeStorage';
 import { useAuth } from '../context/AuthContext';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 import { getRecursiveDescendants } from '../components/workspace/utils';
@@ -12,6 +12,8 @@ export interface UseEpisodesOptions {
   onEpisodesSoftDeleted?: (deletedIds: string[]) => void;
   onEpisodesRestored?: (restoredEpisodes: Episode[]) => void;
   getLatestEpisodeContent?: (epId: string) => { content: string; charCount: number } | null;
+  externalTrashEpisodes?: Episode[];
+  externalSetTrashEpisodes?: Dispatch<SetStateAction<Episode[]>>;
 }
 
 export function useEpisodes(
@@ -30,8 +32,14 @@ export function useEpisodes(
   const [contextMenuId, setContextMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renamingValue, setRenamingValue] = useState('');
-  const [trashEpisodes, setTrashEpisodes] = useState<Episode[]>([]);
+  const [localTrashEpisodes, setLocalTrashEpisodes] = useState<Episode[]>([]);
   const [showTrashModal, setShowTrashModal] = useState(false);
+
+  const hasExternalTrash = Boolean(
+    options?.externalTrashEpisodes !== undefined && options?.externalSetTrashEpisodes
+  );
+  const trashEpisodes = hasExternalTrash ? options!.externalTrashEpisodes! : localTrashEpisodes;
+  const setTrashEpisodes = hasExternalTrash ? options!.externalSetTrashEpisodes! : setLocalTrashEpisodes;
 
   const loadedTrashProjectIdRef = useRef<string | null>(null);
   const prevTrashProjectIdRef = useRef<string | null>(null);
@@ -39,15 +47,16 @@ export function useEpisodes(
   const optionsRef = useRef<UseEpisodesOptions | undefined>(options);
   optionsRef.current = options;
 
-  // 1. 휴지통 로드 (로드 완료 전 초기 [] 로컬 덮어쓰기 차단 가드 포함)
+  // 1. 휴지통 로드 (상위 WorkspacePage 공유 상태가 전달된 경우 중복 로드 생략)
   useEffect(() => {
+    if (hasExternalTrash) return;
     const projectId = selectedProject.id;
     const isProjectChanged = prevTrashProjectIdRef.current !== projectId;
 
     if (isProjectChanged) {
       prevTrashProjectIdRef.current = projectId;
       loadedTrashProjectIdRef.current = null;
-      setTrashEpisodes([]);
+      setLocalTrashEpisodes([]);
     }
 
     if (!userId) return;
@@ -85,8 +94,10 @@ export function useEpisodes(
             deletedAt: d.deleted_at,
             updatedAt: d.updated_at || d.deleted_at || new Date().toISOString()
           }));
-          setTrashEpisodes(dbTrash);
-          safeSetItem(trashKey, JSON.stringify(dbTrash));
+          setLocalTrashEpisodes(dbTrash);
+          if (!safeSetItem(trashKey, JSON.stringify(dbTrash))) {
+            notifyStorageQuotaExceeded(trashKey);
+          }
         }
       } catch (err) {
         if (isCancelled) return;
@@ -96,7 +107,7 @@ export function useEpisodes(
           try {
             const parsed = JSON.parse(savedTrash);
             if (Array.isArray(parsed)) {
-              setTrashEpisodes(parsed as Episode[]);
+              setLocalTrashEpisodes(parsed as Episode[]);
             }
           } catch (e) {
             console.error(e);
@@ -113,14 +124,17 @@ export function useEpisodes(
     return () => {
       isCancelled = true;
     };
-  }, [selectedProject.id, userId]);
+  }, [selectedProject.id, userId, hasExternalTrash]);
 
-  // 2. 휴지통 로컬스토리지 싱크 (DB/폴백 로드 완료 가드 통과 시에만 기록)
+  // 2. 휴지통 로컬스토리지 싱크 (상위 공유 상태 미사용 시에만 로컬 기록)
   useEffect(() => {
+    if (hasExternalTrash) return;
     if (loadedTrashProjectIdRef.current !== selectedProject.id) return;
     const trashKey = `novelflow_trash_${selectedProject.id}`;
-    safeSetItem(trashKey, JSON.stringify(trashEpisodes));
-  }, [trashEpisodes, selectedProject.id]);
+    if (!safeSetItem(trashKey, JSON.stringify(localTrashEpisodes))) {
+      notifyStorageQuotaExceeded(trashKey);
+    }
+  }, [localTrashEpisodes, selectedProject.id, hasExternalTrash]);
 
   // 3. 에피소드 추가 (작업 3: 순번 자동 넘버링 추가)
   const handleAddNewItem = useCallback((parentId: string | null = null, isFolder: boolean = false) => {
@@ -318,7 +332,7 @@ export function useEpisodes(
     } finally {
       isTrashActionInFlightRef.current = false;
     }
-  }, [episodes, selectedEpisodeId, setSelectedEpisodeId, userId, setEpisodes, selectedProject.id, showAlert]);
+  }, [episodes, selectedEpisodeId, setSelectedEpisodeId, userId, setEpisodes, setTrashEpisodes, selectedProject.id, showAlert]);
 
   // 6. 휴지통 복구 (DB UPDATE 완료 확인 후 반영 · 실패 시 원복 및 알림)
   const handleSidebarRestoreEpisode = useCallback(async (epId: string) => {
@@ -369,23 +383,29 @@ export function useEpisodes(
       });
 
       // Supabase DB 싱크 완료 확인 (Soft-Delete 복구: deleted_at = null, 고아 항목은 parent_id = null 승격)
+      const confirmedUpdatedAtById: { [id: string]: string } = {};
       if (promotedIds.length > 0) {
-        const { error: promotedError } = await supabase
+        const { data: promotedRows, error: promotedError } = await supabase
           .from('episodes')
           .update({ deleted_at: null, parent_id: null, updated_at: nowIso })
           .eq('project_id', selectedProject.id)
           .not('deleted_at', 'is', null)
-          .in('id', promotedIds);
+          .in('id', promotedIds)
+          .select('id, updated_at');
         if (promotedError) throw promotedError;
+        (promotedRows || []).forEach((r: { id: string; updated_at: string }) => {
+          confirmedUpdatedAtById[r.id] = r.updated_at;
+        });
       }
 
       if (regularIds.length > 0) {
-        const { error: restoreError } = await supabase
+        const { data: regularRows, error: restoreError } = await supabase
           .from('episodes')
           .update({ deleted_at: null, updated_at: nowIso })
           .eq('project_id', selectedProject.id)
           .not('deleted_at', 'is', null)
-          .in('id', regularIds);
+          .in('id', regularIds)
+          .select('id, updated_at');
         if (restoreError) {
           // 부분 성공 시 이미 복구된 promotedIds 원복 시도
           for (const backup of promotedBackup) {
@@ -397,11 +417,20 @@ export function useEpisodes(
           }
           throw restoreError;
         }
+        (regularRows || []).forEach((r: { id: string; updated_at: string }) => {
+          confirmedUpdatedAtById[r.id] = r.updated_at;
+        });
       }
 
+      const syncedRestoredItems = restoredItems.map(item =>
+        confirmedUpdatedAtById[item.id]
+          ? { ...item, updatedAt: confirmedUpdatedAtById[item.id] }
+          : item
+      );
+
       // DB 복구 완료 후 중앙 추적맵 동기화 및 로컬 상태 반영
-      optionsRef.current?.onEpisodesRestored?.(restoredItems);
-      setEpisodes(prev => [...prev.filter(ep => !restoreIds.includes(ep.id)), ...restoredItems]);
+      optionsRef.current?.onEpisodesRestored?.(syncedRestoredItems);
+      setEpisodes(prev => [...prev.filter(ep => !restoreIds.includes(ep.id)), ...syncedRestoredItems]);
       setTrashEpisodes(prev => prev.filter(ep => !restoreIds.includes(ep.id)));
 
       if (!toRestore.isFolder) {
@@ -416,7 +445,7 @@ export function useEpisodes(
     } finally {
       isTrashActionInFlightRef.current = false;
     }
-  }, [episodes, trashEpisodes, selectedProject?.id, setSelectedEpisodeId, userId, setEpisodes, showAlert]);
+  }, [episodes, trashEpisodes, selectedProject?.id, setSelectedEpisodeId, userId, setEpisodes, setTrashEpisodes, showAlert]);
 
   // 7. 휴지통 영구 삭제 (DB DELETE 완료 확인 후 로컬 반영 · 실패 시 롤백 및 알림)
   const handleSidebarPermanentlyDeleteEpisode = useCallback(async (epId: string) => {
@@ -461,7 +490,7 @@ export function useEpisodes(
     } finally {
       isTrashActionInFlightRef.current = false;
     }
-  }, [trashEpisodes, userId, selectedProject.id, showConfirm, showAlert]);
+  }, [trashEpisodes, userId, selectedProject.id, setTrashEpisodes, showConfirm, showAlert]);
 
   // 8. 휴지통 비우기 (DB DELETE 완료 확인 후 로컬 반영 · 실패 시 롤백 및 알림)
   const handleSidebarEmptyTrash = useCallback(async () => {
@@ -497,7 +526,7 @@ export function useEpisodes(
     } finally {
       isTrashActionInFlightRef.current = false;
     }
-  }, [trashEpisodes, userId, selectedProject.id, showConfirm, showAlert]);
+  }, [trashEpisodes, userId, selectedProject.id, setTrashEpisodes, showConfirm, showAlert]);
 
   return {
     expandedFolderIds,

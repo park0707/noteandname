@@ -57,6 +57,8 @@ export default function ProjectSettingsModal({
     try {
       await onSubmit(trimmedName, description.trim());
       onClose();
+    } catch {
+      // 상위에서 showAlert 안내; 입력 보존을 위해 모달 유지
     } finally {
       setLoading(false);
     }

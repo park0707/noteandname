@@ -3,7 +3,7 @@ import { useEditorState } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import type { FontOption } from '../lib/fonts';
 import { DEFAULT_FONTS } from '../lib/fonts';
-import { safeSetItem } from '../lib/safeStorage';
+import { safeSetItem, safeRemoveItem } from '../lib/safeStorage';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 
 export interface EditorActiveFormatState {
@@ -40,6 +40,9 @@ const DEFAULT_ACTIVE_FORMATS: EditorActiveFormatState = {
 
 export const DEFAULT_EDITOR_FONT_SIZE = 16;
 export const DEFAULT_EDITOR_FONT_FAMILY = 'Nanum Gothic';
+export const MAX_CUSTOM_FONT_SIZE_BYTES = Math.round(1.5 * 1024 * 1024); // 1.5MB
+
+const UPLOADED_FONTS_CHANGED_EVENT = 'novelflow:uploaded-fonts-changed';
 
 const UNSET_SENTINEL_FAMILY = '__default_family__';
 const UNSET_SENTINEL_SIZE = -1;
@@ -171,6 +174,7 @@ export function useEditorFormat(editor: Editor | null = null) {
 
   const editorRef = useRef<HTMLDivElement | null>(null);
   const savedSelectionRef = useRef<{ from: number; to: number } | null>(null);
+  const uploadedFontFacesRef = useRef<{ [fontId: string]: FontFace }>({});
 
   // TipTap useEditorState 기반 선택적 서식 구독 (shouldRerenderOnTransaction: false와 페어링)
   const subscribedFormats = useEditorState({
@@ -286,23 +290,33 @@ export function useEditorFormat(editor: Editor | null = null) {
     safeSetItem('novelflow_recent_fonts', JSON.stringify(recentFontIds));
   }, [recentFontIds]);
 
-  // 커스텀 폰트 로드 (arrayBuffer 기반 복원)
+  // 커스텀 폰트 로드 및 Split View 패널 간 실시간 동기화 (arrayBuffer 기반 복원)
   useEffect(() => {
+    let isCancelled = false;
+
     const loadUploadedFonts = async () => {
       try {
         const saved = JSON.parse(localStorage.getItem('novelflow_uploaded_fonts') || '[]');
+        const items = Array.isArray(saved) ? saved : [];
+        const activeIdSet = new Set<string>();
         const restored: FontOption[] = [];
-        for (const item of saved) {
+
+        for (const item of items) {
+          if (!item || typeof item.id !== 'string' || typeof item.family !== 'string') continue;
+          activeIdSet.add(item.id);
           try {
-            const response = await fetch(item.dataUrl);
-            const buffer = await response.arrayBuffer();
-            const fontFace = new FontFace(item.family, buffer);
-            await fontFace.load();
-            (document.fonts as unknown as { add: (face: FontFace) => void }).add(fontFace);
+            if (!uploadedFontFacesRef.current[item.id] && typeof item.dataUrl === 'string') {
+              const response = await fetch(item.dataUrl);
+              const buffer = await response.arrayBuffer();
+              const fontFace = new FontFace(item.family, buffer);
+              await fontFace.load();
+              (document.fonts as unknown as { add: (face: FontFace) => void }).add(fontFace);
+              uploadedFontFacesRef.current[item.id] = fontFace;
+            }
 
             restored.push({
               id: item.id,
-              label: item.label,
+              label: item.label || item.family,
               family: item.family,
               category: 'uploaded',
               source: 'upload',
@@ -311,12 +325,39 @@ export function useEditorFormat(editor: Editor | null = null) {
             console.error('업로드 폰트 복원 실패', error);
           }
         }
-        setUploadedFonts(restored);
+
+        Object.keys(uploadedFontFacesRef.current).forEach(existingId => {
+          if (!activeIdSet.has(existingId)) {
+            const face = uploadedFontFacesRef.current[existingId];
+            if (face && typeof document !== 'undefined' && 'delete' in document.fonts) {
+              try {
+                (document.fonts as unknown as { delete: (f: FontFace) => boolean }).delete(face);
+              } catch {
+                // ignore font removal error
+              }
+            }
+            delete uploadedFontFacesRef.current[existingId];
+          }
+        });
+
+        if (!isCancelled) {
+          setUploadedFonts(restored);
+        }
       } catch (error) {
         console.error('업로드 폰트 로드 실패', error);
       }
     };
-    loadUploadedFonts();
+
+    void loadUploadedFonts();
+
+    const handleUploadedFontsChanged = () => {
+      void loadUploadedFonts();
+    };
+    window.addEventListener(UPLOADED_FONTS_CHANGED_EVENT, handleUploadedFontsChanged);
+    return () => {
+      isCancelled = true;
+      window.removeEventListener(UPLOADED_FONTS_CHANGED_EVENT, handleUploadedFontsChanged);
+    };
   }, []);
 
   const allFonts = useMemo(() => [...DEFAULT_FONTS, ...uploadedFonts], [uploadedFonts]);
@@ -337,6 +378,20 @@ export function useEditorFormat(editor: Editor | null = null) {
   }, []);
 
   const handleFontUpload = async (file: File) => {
+    if (!/\.(ttf|otf|woff|woff2)$/i.test(file.name)) {
+      showAlert('지원하지 않는 파일 형식입니다. ttf, otf, woff, woff2 폰트 파일을 선택해 주세요.');
+      return;
+    }
+
+    if (file.size > MAX_CUSTOM_FONT_SIZE_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+      showAlert(
+        `폰트 파일 용량은 최대 1.5MB까지 업로드할 수 있습니다. (현재 파일: ${sizeMb}MB)\n용량이 더 작은 .woff2 파일 사용을 권장합니다.`,
+        '폰트 용량 초과'
+      );
+      return;
+    }
+
     const confirmMsg = "업로드하시는 폰트 파일의 라이선스 및 상업적 이용 가능 여부는 사용자 본인의 책임 하에 있습니다. 계속 진행하시겠습니까?";
     if (!(await showConfirm(confirmMsg))) return;
 
@@ -347,6 +402,7 @@ export function useEditorFormat(editor: Editor | null = null) {
       const fontFace = new FontFace(family, buffer);
       await fontFace.load();
       (document.fonts as unknown as { add: (face: FontFace) => void }).add(fontFace);
+      uploadedFontFacesRef.current[fontId] = fontFace;
 
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -356,7 +412,7 @@ export function useEditorFormat(editor: Editor | null = null) {
       });
 
       const saved = JSON.parse(localStorage.getItem('novelflow_uploaded_fonts') || '[]');
-      const nextSaved = [...saved, { id: fontId, label: family, family, dataUrl }];
+      const nextSaved = [...(Array.isArray(saved) ? saved : []), { id: fontId, label: family, family, dataUrl }];
       const persisted = safeSetItem('novelflow_uploaded_fonts', JSON.stringify(nextSaved));
 
       const newFont: FontOption = {
@@ -373,6 +429,10 @@ export function useEditorFormat(editor: Editor | null = null) {
       }
       recordRecentFont(fontId);
 
+      if (persisted && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(UPLOADED_FONTS_CHANGED_EVENT));
+      }
+
       if (!persisted) {
         showAlert('브라우저 로컬 저장 용량이 가득 차 업로드한 폰트가 영구 저장되지 않을 수 있습니다. (현재 세션에서는 정상 사용 가능)');
       }
@@ -381,6 +441,50 @@ export function useEditorFormat(editor: Editor | null = null) {
       showAlert('폰트 업로드에 실패했습니다. ttf, otf, woff, woff2 파일인지 확인해 주세요.');
     }
   };
+
+  const handleDeleteUploadedFont = useCallback(
+    async (fontId: string) => {
+      const target = uploadedFonts.find(f => f.id === fontId);
+      if (!target) return;
+
+      const confirmed = await showConfirm(
+        `'${target.label}' 커스텀 폰트를 삭제하시겠습니까?\n이 브라우저에 저장된 폰트 파일이 제거됩니다.`
+      );
+      if (!confirmed) return;
+
+      try {
+        const saved = JSON.parse(localStorage.getItem('novelflow_uploaded_fonts') || '[]');
+        const nextSaved = Array.isArray(saved)
+          ? saved.filter((item: { id?: string }) => item?.id !== fontId)
+          : [];
+        if (nextSaved.length === 0) {
+          safeRemoveItem('novelflow_uploaded_fonts');
+        } else {
+          safeSetItem('novelflow_uploaded_fonts', JSON.stringify(nextSaved));
+        }
+      } catch (err) {
+        console.error('업로드 폰트 저장소 삭제 실패:', err);
+      }
+
+      const loadedFace = uploadedFontFacesRef.current[fontId];
+      if (loadedFace && typeof document !== 'undefined' && 'delete' in document.fonts) {
+        try {
+          (document.fonts as unknown as { delete: (f: FontFace) => boolean }).delete(loadedFace);
+        } catch {
+          // ignore
+        }
+      }
+      delete uploadedFontFacesRef.current[fontId];
+
+      setUploadedFonts(prev => prev.filter(f => f.id !== fontId));
+      setRecentFontIds(prev => prev.filter(id => id !== fontId));
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(UPLOADED_FONTS_CHANGED_EVENT));
+      }
+    },
+    [uploadedFonts, showConfirm]
+  );
 
   const clearFormat = useCallback(
     (handleContentInput?: () => void) => {
@@ -540,6 +644,7 @@ export function useEditorFormat(editor: Editor | null = null) {
     groupedFonts,
     recordRecentFont,
     handleFontUpload,
+    handleDeleteUploadedFont,
     pushHistory,
     undo,
     redo,

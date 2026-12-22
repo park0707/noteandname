@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import { Columns, Rows, X, Plus, ChevronDown } from 'lucide-react';
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import type { LayoutNode, PanelNode } from './layoutUtils';
+import { getAllPanels } from './layoutUtils';
 import type {
   Project,
   Episode,
@@ -58,6 +59,8 @@ interface WorkspaceLayoutManagerProps {
   setSelectedProject: (p: Project | null) => void;
   episodes: Episode[];
   setEpisodes: React.Dispatch<React.SetStateAction<Episode[]>>;
+  trashEpisodes?: Episode[];
+  setTrashEpisodes?: React.Dispatch<React.SetStateAction<Episode[]>>;
   editorSaveStatus: 'saved' | 'saving' | 'error';
   editorSaveError?: string | null;
   onRetryEpisodeSave?: () => void;
@@ -77,24 +80,29 @@ interface WorkspaceLayoutManagerProps {
   isDark: boolean;
   themeMode: 'dark' | 'light';
   targetWordCount: number;
+  onTargetWordCountChange?: (nextCount: number) => void;
 }
 
 export default function WorkspaceLayoutManager(props: WorkspaceLayoutManagerProps) {
   const { layoutTree } = props;
 
-  // 패널이 1개 초과인지 확인하여 닫기 버튼 활성화 여부 결정
-  const countPanels = (node: LayoutNode): number => {
-    if (node.type === 'panel') return 1;
-    return countPanels(node.children[0]) + countPanels(node.children[1]);
-  };
-  const totalPanels = countPanels(layoutTree);
-  const showCloseButton = totalPanels > 1;
+  // 패널이 1개 초과인지 확인하여 닫기 버튼 활성화 여부 결정 + 동일 회차 Split View 중복 열림 집계
+  const allPanels = getAllPanels(layoutTree);
+  const showCloseButton = allPanels.length > 1;
+  const sharedEpisodeCountMap: { [id: string]: number } = {};
+  allPanels.forEach(p => {
+    if (p.activeFeature === 'editor' && p.selectedEpisodeId) {
+      sharedEpisodeCountMap[p.selectedEpisodeId] =
+        (sharedEpisodeCountMap[p.selectedEpisodeId] || 0) + 1;
+    }
+  });
 
   return (
     <div className="w-full h-full flex overflow-hidden relative select-none">
       <LayoutNodeRenderer
         node={layoutTree}
         showCloseButton={showCloseButton}
+        sharedEpisodeCountMap={sharedEpisodeCountMap}
         {...props}
       />
     </div>
@@ -104,6 +112,7 @@ export default function WorkspaceLayoutManager(props: WorkspaceLayoutManagerProp
 interface LayoutNodeRendererProps extends WorkspaceLayoutManagerProps {
   node: LayoutNode;
   showCloseButton: boolean;
+  sharedEpisodeCountMap: { [id: string]: number };
 }
 
 function LayoutNodeRenderer(props: LayoutNodeRendererProps) {
@@ -158,6 +167,7 @@ function LayoutNodeRenderer(props: LayoutNodeRendererProps) {
 interface PanelRendererProps extends WorkspaceLayoutManagerProps {
   panel: PanelNode;
   showCloseButton: boolean;
+  sharedEpisodeCountMap: { [id: string]: number };
 }
 
 function PanelRenderer(props: PanelRendererProps) {
@@ -172,6 +182,8 @@ function PanelRenderer(props: PanelRendererProps) {
     setSelectedProject,
     episodes,
     setEpisodes,
+    trashEpisodes,
+    setTrashEpisodes,
     editorSaveStatus,
     editorSaveError,
     onRetryEpisodeSave,
@@ -191,7 +203,9 @@ function PanelRenderer(props: PanelRendererProps) {
     isDark,
     themeMode,
     showCloseButton,
+    sharedEpisodeCountMap,
     targetWordCount,
+    onTargetWordCountChange,
   } = props;
 
   const isFocused = focusedPanelId === panel.id;
@@ -429,6 +443,8 @@ function PanelRenderer(props: PanelRendererProps) {
                 setActiveFeature={handleSetActiveFeature}
                 episodes={episodes}
                 setEpisodes={setEpisodes}
+                trashEpisodes={trashEpisodes}
+                setTrashEpisodes={setTrashEpisodes}
                 selectedEpisodeId={panel.selectedEpisodeId}
                 setSelectedEpisodeId={handleSetSelectedEpisodeId}
                 editorSaveStatus={editorSaveStatus}
@@ -440,6 +456,7 @@ function PanelRenderer(props: PanelRendererProps) {
                 relationNodes={relationNodes}
                 isDark={isDark}
                 targetWordCount={targetWordCount}
+                onTargetWordCountChange={onTargetWordCountChange}
                 foreshadowings={foreshadowings}
                 setForeshadowings={setForeshadowings}
                 archiveItems={archiveItems}
@@ -453,6 +470,10 @@ function PanelRenderer(props: PanelRendererProps) {
                   handleSetActiveFeature('archive');
                 }}
                 isFocusedPanel={isFocused}
+                isSharedEpisodeInSplit={Boolean(
+                  panel.selectedEpisodeId &&
+                    (sharedEpisodeCountMap[panel.selectedEpisodeId] || 0) > 1
+                )}
               />
             )}
             {(panel.activeFeature === 'archive' || panel.activeFeature === 'history') && (

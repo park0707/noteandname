@@ -29,6 +29,40 @@ export function getAllPanelIds(node: LayoutNode): string[] {
 }
 
 /**
+ * 트리에 존재하는 모든 패널 노드 목록을 반환합니다.
+ */
+export function getAllPanels(node: LayoutNode): PanelNode[] {
+  if (node.type === 'panel') {
+    return [node];
+  }
+  return [
+    ...getAllPanels(node.children[0]),
+    ...getAllPanels(node.children[1]),
+  ];
+}
+
+/**
+ * 트리 내 모든 패널 노드를 순회하며 변환한 새 트리를 반환합니다. (변경 없는 노드는 참조 유지)
+ */
+export function mapPanels(
+  node: LayoutNode,
+  updater: (panel: PanelNode) => PanelNode
+): LayoutNode {
+  if (node.type === 'panel') {
+    return updater(node);
+  }
+  const nextLeft = mapPanels(node.children[0], updater);
+  const nextRight = mapPanels(node.children[1], updater);
+  if (nextLeft === node.children[0] && nextRight === node.children[1]) {
+    return node;
+  }
+  return {
+    ...node,
+    children: [nextLeft, nextRight],
+  };
+}
+
+/**
  * 트리 내에서 특정 ID를 가진 패널 노드를 찾아 반환합니다.
  */
 export function findPanel(node: LayoutNode, id: string): PanelNode | null {
