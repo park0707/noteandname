@@ -15,7 +15,12 @@ import {
 } from 'lucide-react';
 import type { Episode, Foreshadowing } from '../types';
 import { getOrderedDocumentList, isDescendantFolder } from '../utils';
-import { computeClampedPopoverPosition, type ClampedPopoverPosition } from './editorUtils';
+import {
+  computeClampedPopoverPosition,
+  getPlainTextCountsFromHtml,
+  type ClampedPopoverPosition,
+} from './editorUtils';
+import { sanitizeAndNormalizeEditorHtml } from './tiptap';
 import LocalImportModal from './Modals/LocalImportModal';
 import type { FileEntry } from './Modals/LocalImportModal';
 import { useAlertConfirm } from '../../../context/AlertConfirmContext';
@@ -346,15 +351,35 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
       // Create the document file
       const docId = crypto.randomUUID();
       const cleanTitle = fileName.replace(/\.[^/.]+$/, "");
-      const rawLength = entry.content.length;
-      const htmlContent = convertPlainTextToHtml(entry.content);
+      const lowerFileName = fileName.toLowerCase();
+      const isHtmlFile = lowerFileName.endsWith('.html') || lowerFileName.endsWith('.htm');
+
+      let htmlContent: string;
+      let charCount: number;
+
+      if (isHtmlFile) {
+        // QA-17 A안: 전체 문서(<body)면 불활성 DOMParser로 body만 추출(<head><title> 텍스트 누출 차단) 후
+        // DOMPurify XSS 살균 + TipTap 정규화 + 외부 중립 글자색/배경색 정제를 수행합니다.
+        let sourceHtml = entry.content;
+        if (/<body[\s>]/i.test(sourceHtml) && typeof DOMParser !== 'undefined') {
+          const parsedDoc = new DOMParser().parseFromString(sourceHtml, 'text/html');
+          sourceHtml = parsedDoc.body.innerHTML;
+        }
+        htmlContent = sanitizeAndNormalizeEditorHtml(sourceHtml, {
+          stripExternalPasteColors: true,
+        });
+        charCount = getPlainTextCountsFromHtml(htmlContent).withSpaces;
+      } else {
+        htmlContent = convertPlainTextToHtml(entry.content);
+        charCount = entry.content.length;
+      }
 
       const newDoc: Episode = {
         id: docId,
         projectId: rootFolder.projectId,
         title: cleanTitle,
         content: htmlContent,
-        charCount: rawLength,
+        charCount,
         updatedAt: new Date().toISOString(),
         isFolder: false,
         parentId: currentParentId

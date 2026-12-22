@@ -4,7 +4,7 @@ import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
-import { FileText } from 'lucide-react';
+import { FileText, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import type {
   Project,
   Episode,
@@ -96,6 +96,8 @@ interface WritingSpaceProps {
   editorSaveError?: string | null;
   onRetryEpisodeSave?: () => void;
   onEnsureEpisodesPersisted?: (episodeIds?: string[]) => Promise<boolean>;
+  onEpisodesSoftDeleted?: (deletedIds: string[]) => void;
+  onEpisodesRestored?: (restoredEpisodes: Episode[]) => void;
   relationNodes: Node[];
   isDark: boolean;
   targetWordCount?: number;
@@ -122,6 +124,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
     editorSaveError,
     onRetryEpisodeSave,
     onEnsureEpisodesPersisted,
+    onEpisodesSoftDeleted,
+    onEpisodesRestored,
     isDark,
     targetWordCount = 5000,
     foreshadowings,
@@ -153,6 +157,23 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const foundDocIdx = selectedEpisodeId ? orderedDocs.findIndex(ep => ep.id === selectedEpisodeId) : -1;
   const activeEpisodeIndex = foundDocIdx >= 0 ? foundDocIdx + 1 : 1;
 
+  const getLatestEpisodeContentForTrash = useCallback(
+    (epId: string): { content: string; charCount: number } | null => {
+      if (activeEpisodeRef.current?.id !== epId) return null;
+      const currentEditor = tiptapEditorRef.current;
+      if (currentEditor && !currentEditor.isDestroyed && hydratedEpisodeIdRef.current === epId) {
+        const html = currentEditor.getHTML();
+        const plain = currentEditor.getText({ blockSeparator: '' });
+        return {
+          content: html,
+          charCount: countPlainText(plain).withSpaces,
+        };
+      }
+      return null;
+    },
+    []
+  );
+
   // 1. 에피소드 및 휴지통 커스텀 훅
   const {
     expandedFolderIds,
@@ -171,7 +192,12 @@ export default function WritingSpace(props: WritingSpaceProps) {
     handleMoveToTrash,
     handleSidebarRestoreEpisode,
     handleSidebarPermanentlyDeleteEpisode
-  } = useEpisodes(selectedProject, episodes, setEpisodes, selectedEpisodeId, setSelectedEpisodeId);
+  } = useEpisodes(selectedProject, episodes, setEpisodes, selectedEpisodeId, setSelectedEpisodeId, {
+    onEnsureEpisodesPersisted,
+    onEpisodesSoftDeleted,
+    onEpisodesRestored,
+    getLatestEpisodeContent: getLatestEpisodeContentForTrash,
+  });
 
   // 2. 패널 독립 TipTap 에디터 인스턴스 (shouldRerenderOnTransaction: false · IME 보호 · 디바운스 동기화)
   const [liveCharCounts, setLiveCharCounts] = useState<{ withSpaces: number; withoutSpaces: number }>(
@@ -190,7 +216,14 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const commitEditorContentRef = useRef<(targetEpisodeId: string, html: string, plainText: string) => void>(
     () => {}
   );
-  const flushPendingSyncRef = useRef<(overrideEpisodeId?: string | null) => void>(() => {});
+  const flushPendingSyncRef = useRef<(overrideEpisodeId?: string | null, forceCheckDiff?: boolean) => boolean>(() => false);
+  const blurFlushTimerRef = useRef<number | null>(null);
+  const handleManualSaveRef = useRef<() => void>(() => {});
+  const manualSaveToastTimerRef = useRef<number | null>(null);
+  const [manualSaveToast, setManualSaveToast] = useState<{
+    status: 'saving' | 'saved' | 'local-only' | 'error';
+    label: string;
+  } | null>(null);
   const handleSelectionChangeRef = useRef<() => void>(() => {});
   const saveSelectionRef = useRef<() => void>(() => {});
   const typewriterModeRef = useRef<boolean>(false);
@@ -252,8 +285,18 @@ export default function WritingSpace(props: WritingSpaceProps) {
     },
     onBlur: ({ editor }) => {
       saveSelectionRef.current();
+      const targetId = activeEpisodeRef.current?.id ?? null;
       if (!editor.view.composing) {
-        flushPendingSyncRef.current();
+        flushPendingSyncRef.current(targetId, true);
+      } else {
+        // 한글 IME 조합 중 이탈 시 compositionend 반영 직후 마지막 음절까지 동기 회수
+        if (blurFlushTimerRef.current !== null) {
+          window.clearTimeout(blurFlushTimerRef.current);
+        }
+        blurFlushTimerRef.current = window.setTimeout(() => {
+          blurFlushTimerRef.current = null;
+          flushPendingSyncRef.current(targetId, true);
+        }, 0);
       }
     },
   });
@@ -282,6 +325,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     lineHeight,
     setLineHeight,
     editorWidth,
+    setEditorWidth,
     editorRef,
     activeFormats,
     saveSelection,
@@ -341,6 +385,38 @@ export default function WritingSpace(props: WritingSpaceProps) {
     },
     [selectedProject.id]
   );
+
+  // 설정 모달(SettingsModal)의 집필실 환경 변경 사항 실시간 동기화
+  useEffect(() => {
+    const handleEditorPrefsChanged = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          key?: 'lineHeight' | 'editorWidth' | 'typewriterMode' | 'charTooltipEnabled';
+          value?: string | boolean;
+          projectId?: string | null;
+        }>
+      ).detail;
+      if (!detail || !detail.key) return;
+      if (detail.key === 'lineHeight' && typeof detail.value === 'string') {
+        setLineHeight(detail.value);
+      } else if (
+        detail.key === 'editorWidth' &&
+        (detail.value === 'narrow' || detail.value === 'normal' || detail.value === 'wide')
+      ) {
+        setEditorWidth(detail.value);
+      } else if (detail.key === 'typewriterMode' && typeof detail.value === 'boolean') {
+        setTypewriterMode(detail.value);
+      } else if (
+        detail.key === 'charTooltipEnabled' &&
+        typeof detail.value === 'boolean' &&
+        (!detail.projectId || detail.projectId === selectedProject.id)
+      ) {
+        setCharacterTooltipEnabled(detail.value);
+      }
+    };
+    window.addEventListener('novelflow:editor-prefs-changed', handleEditorPrefsChanged);
+    return () => window.removeEventListener('novelflow:editor-prefs-changed', handleEditorPrefsChanged);
+  }, [selectedProject.id, setLineHeight, setEditorWidth, setTypewriterMode]);
 
   const handleUpdateEpisodeChronology = useCallback(
     (storyYear: number | null, storyTimeLabel: string) => {
@@ -836,26 +912,65 @@ export default function WritingSpace(props: WritingSpaceProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tiptapEditor, selectedEpisodeId, activeEpisode?.content, isDiffMode]);
 
-  // 페이지 이탈·탭 전환·언마운트 시 디바운스된 본문 편집 즉시 플러시 (0~200ms 입력 유실 방지 경고 포함)
+  // 페이지 이탈·탭 전환·언마운트 시 디바운스/미반영 본문 편집 즉시 플러시 (0~200ms 및 IME 직후 입력 유실 방지)
   useEffect(() => {
+    const hasUnsyncedEditorDelta = () => {
+      if (pendingSyncTimerRef.current !== null) return true;
+      if (isHydratingRef.current || isDiffModeRef.current) return false;
+      const currentEditor = tiptapEditorRef.current;
+      const targetId = activeEpisodeRef.current?.id ?? null;
+      if (
+        !currentEditor ||
+        currentEditor.isDestroyed ||
+        !targetId ||
+        hydratedEpisodeIdRef.current !== targetId
+      ) {
+        return false;
+      }
+      return (
+        lastSyncedHtmlRef.current.episodeId === targetId &&
+        currentEditor.getHTML() !== lastSyncedHtmlRef.current.html
+      );
+    };
+
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (pendingSyncTimerRef.current !== null) {
+      if (hasUnsyncedEditorDelta()) {
         e.preventDefault();
         e.returnValue = '';
       }
-      flushPendingSyncRef.current();
+      flushPendingSyncRef.current(undefined, true);
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingSyncRef.current();
+        flushPendingSyncRef.current(undefined, true);
+      }
+    };
+    const handleFlushEditorSyncEvent = (e: Event) => {
+      const hadTimer = pendingSyncTimerRef.current !== null;
+      const didFlushDelta = flushPendingSyncRef.current(undefined, true);
+      if (hadTimer || didFlushDelta) {
+        const customEvent = e as CustomEvent<{ hadPending?: boolean }>;
+        if (customEvent.detail) {
+          customEvent.detail.hadPending = true;
+        }
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('novelflow:flush-editor-sync', handleFlushEditorSyncEvent);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      flushPendingSyncRef.current();
+      window.removeEventListener('novelflow:flush-editor-sync', handleFlushEditorSyncEvent);
+      if (blurFlushTimerRef.current !== null) {
+        window.clearTimeout(blurFlushTimerRef.current);
+        blurFlushTimerRef.current = null;
+      }
+      if (manualSaveToastTimerRef.current !== null) {
+        window.clearTimeout(manualSaveToastTimerRef.current);
+        manualSaveToastTimerRef.current = null;
+      }
+      flushPendingSyncRef.current(hydratedEpisodeIdRef.current, true);
     };
   }, []);
 
@@ -1206,10 +1321,20 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const redoRef = useRef(redo);
   redoRef.current = redo;
 
-  // Ctrl+F / Ctrl+H / Ctrl+Z / Cmd+Shift+Z / Ctrl+Y 글로벌 단축키 핸들러 (포커스 패널 스코프)
+  // Ctrl+S / Ctrl+F / Ctrl+H / Ctrl+Z / Cmd+Shift+Z / Ctrl+Y 글로벌 단축키 핸들러 (포커스 패널 스코프)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isFocusedPanelRef.current) return;
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === 's' || e.code === 'KeyS')
+      ) {
+        e.preventDefault();
+        handleManualSaveRef.current();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setShowFindReplace(true);
@@ -2156,32 +2281,100 @@ export default function WritingSpace(props: WritingSpaceProps) {
   };
   commitEditorContentRef.current = commitEditorContent;
 
-  const flushPendingEditorSync = (overrideEpisodeId?: string | null) => {
-    if (pendingSyncTimerRef.current === null) return;
-    window.clearTimeout(pendingSyncTimerRef.current);
-    pendingSyncTimerRef.current = null;
+  const flushPendingEditorSync = (
+    overrideEpisodeId?: string | null,
+    forceCheckDiff = false
+  ): boolean => {
+    const hadTimer = pendingSyncTimerRef.current !== null;
+    if (hadTimer) {
+      window.clearTimeout(pendingSyncTimerRef.current!);
+      pendingSyncTimerRef.current = null;
+    }
 
     const targetId =
       overrideEpisodeId ?? pendingSyncEpisodeIdRef.current ?? activeEpisodeRef.current?.id ?? null;
     pendingSyncEpisodeIdRef.current = null;
-    if (!targetId) return;
+    if (!targetId) return false;
+
+    if (!hadTimer && !forceCheckDiff) return false;
+    if (isHydratingRef.current || isDiffModeRef.current) return false;
+    if (hydratedEpisodeIdRef.current !== targetId) return false;
 
     const currentEditor = tiptapEditorRef.current;
     if (currentEditor && !currentEditor.isDestroyed) {
+      const latestHtml = currentEditor.getHTML();
+      if (
+        !hadTimer &&
+        lastSyncedHtmlRef.current.episodeId === targetId &&
+        latestHtml === lastSyncedHtmlRef.current.html
+      ) {
+        return false;
+      }
       commitEditorContent(
         targetId,
-        currentEditor.getHTML(),
+        latestHtml,
         currentEditor.getText({ blockSeparator: '' })
       );
-    } else if (editorRef.current) {
+      return true;
+    } else if (editorRef.current && hadTimer) {
       commitEditorContent(
         targetId,
         editorRef.current.innerHTML,
         editorRef.current.textContent || ''
       );
+      return true;
     }
+    return false;
   };
   flushPendingSyncRef.current = flushPendingEditorSync;
+
+  const showManualSaveToast = useCallback(
+    (
+      status: 'saving' | 'saved' | 'local-only' | 'error',
+      label: string,
+      autoHideMs = 2000
+    ) => {
+      if (manualSaveToastTimerRef.current !== null) {
+        window.clearTimeout(manualSaveToastTimerRef.current);
+        manualSaveToastTimerRef.current = null;
+      }
+      setManualSaveToast({ status, label });
+      if (autoHideMs > 0) {
+        manualSaveToastTimerRef.current = window.setTimeout(() => {
+          manualSaveToastTimerRef.current = null;
+          setManualSaveToast(null);
+        }, autoHideMs);
+      }
+    },
+    []
+  );
+
+  const handleManualSave = useCallback(() => {
+    flushPendingSyncRef.current(undefined, true);
+    showManualSaveToast('saving', '저장 중...', 0);
+
+    const detail: { promise?: Promise<'saved' | 'local-only' | 'error'> } = {};
+    window.dispatchEvent(new CustomEvent('novelflow:save-episodes-now', { detail }));
+
+    if (detail.promise) {
+      void detail.promise
+        .then(result => {
+          if (result === 'saved') {
+            showManualSaveToast('saved', '저장됨');
+          } else if (result === 'local-only') {
+            showManualSaveToast('local-only', '로컬에 저장됨');
+          } else {
+            showManualSaveToast('error', '저장 실패 · 재시도 필요', 3200);
+          }
+        })
+        .catch(() => {
+          showManualSaveToast('error', '저장 실패 · 재시도 필요', 3200);
+        });
+    } else {
+      showManualSaveToast('saved', '저장됨');
+    }
+  }, [showManualSaveToast]);
+  handleManualSaveRef.current = handleManualSave;
 
   const handleContentInput = () => {
     if (!selectedEpisodeId) return;
@@ -2664,6 +2857,36 @@ export default function WritingSpace(props: WritingSpaceProps) {
           </div>
         )}
       </div>
+
+      {/* Ctrl+S 즉시 저장 경량 피드백 토스트 (포커스/IME 무간섭) */}
+      {manualSaveToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-none absolute bottom-4 right-4 z-40 px-3 py-1.5 rounded-lg border shadow-lg text-xs font-semibold flex items-center gap-1.5 transition-opacity ${
+            manualSaveToast.status === 'error'
+              ? isDark
+                ? 'bg-[#2A1517]/95 border-red-500/40 text-red-300'
+                : 'bg-red-50/95 border-red-300 text-red-700'
+              : manualSaveToast.status === 'saved'
+                ? isDark
+                  ? 'bg-[#16181D]/95 border-emerald-500/35 text-emerald-300'
+                  : 'bg-white/95 border-emerald-300 text-emerald-700'
+                : isDark
+                  ? 'bg-[#16181D]/95 border-white/[0.12] text-gray-200'
+                  : 'bg-white/95 border-black/[0.1] text-gray-700'
+          }`}
+        >
+          {manualSaveToast.status === 'saving' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          ) : manualSaveToast.status === 'error' ? (
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span>{manualSaveToast.label}</span>
+        </div>
+      )}
 
       {/* 3. 휴지통 모달 */}
       <TrashModal

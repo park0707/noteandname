@@ -126,7 +126,13 @@ export function createTiptapEditorProps(options?: {
       spellcheck: 'true',
     },
     transformPastedHTML(html: string): string {
-      return sanitizeAndNormalizeEditorHtml(html);
+      // ProseMirror(집필실) 내부 복사 HTML의 data-pm-slice 표식으로 내부 강조색/형광펜을 보존하고,
+      // 외부 문서(Word·한글·구글문서·웹) 붙여넣기에서만 중립 검정/흰색 color 및 background-color를 제거합니다.
+      // DOMPurify XSS 살균은 양쪽 모두 동일하게 강제 실행됩니다.
+      const isInternalProseMirrorPaste = /\bdata-pm-slice\s*=/i.test(html);
+      return sanitizeAndNormalizeEditorHtml(html, {
+        stripExternalPasteColors: !isInternalProseMirrorPaste,
+      });
     },
   };
 }

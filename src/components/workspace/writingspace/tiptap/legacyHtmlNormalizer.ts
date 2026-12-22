@@ -1,4 +1,7 @@
-import { sanitizeEditorHtml } from '../../../../lib/htmlSanitizer';
+import {
+  sanitizeEditorHtml,
+  isNeutralExternalPasteColor,
+} from '../../../../lib/htmlSanitizer';
 
 const BLOCK_TAG_NAMES = new Set([
   'P',
@@ -147,7 +150,11 @@ function hasBlockElementChild(el: Element): boolean {
 /**
  * 1단계: 모든 <font color/face/size> 태그를 TipTap TextStyle이 파싱 가능한 <span style="...">로 변환합니다.
  */
-function convertLegacyFontTags(root: HTMLElement, doc: Document): void {
+function convertLegacyFontTags(
+  root: HTMLElement,
+  doc: Document,
+  stripExternalPasteColors = false
+): void {
   const fonts = Array.from(root.querySelectorAll('font'));
   // 안쪽 노드부터 처리(reverse)하여 중첩 <font> 구조를 안전하게 변환
   for (let i = fonts.length - 1; i >= 0; i--) {
@@ -160,7 +167,11 @@ function convertLegacyFontTags(root: HTMLElement, doc: Document): void {
     }
 
     const colorAttr = fontEl.getAttribute('color')?.trim();
-    if (colorAttr && !span.style.color) {
+    if (
+      colorAttr &&
+      !span.style.color &&
+      (!stripExternalPasteColors || !isNeutralExternalPasteColor(colorAttr))
+    ) {
       span.style.color = colorAttr;
     }
 
@@ -467,7 +478,15 @@ function normalizeBlockContainerChildren(
  * 4. \u200B 및 빈 <span>\u200B</span> 제거
  * 5. p.novela-divider-text 구분선 클래스 및 정렬 보존
  */
-export function normalizeLegacyHtmlForTiptap(rawHtml: string): string {
+export interface NormalizeLegacyHtmlOptions {
+  /** 외부 붙여넣기 전용: 중립 검정/흰색 color 및 모든 background-color 정제 */
+  stripExternalPasteColors?: boolean;
+}
+
+export function normalizeLegacyHtmlForTiptap(
+  rawHtml: string,
+  options?: NormalizeLegacyHtmlOptions
+): string {
   if (!rawHtml) return '';
 
   // 브라우저 환경(DOMParser 지원)에서는 정밀 DOM 변환 수행
@@ -476,7 +495,7 @@ export function normalizeLegacyHtmlForTiptap(rawHtml: string): string {
     const parsedDoc = parser.parseFromString(rawHtml, 'text/html');
     const body = parsedDoc.body;
 
-    convertLegacyFontTags(body, parsedDoc);
+    convertLegacyFontTags(body, parsedDoc, Boolean(options?.stripExternalPasteColors));
     stripZeroWidthSpaces(body, parsedDoc);
 
     const normalizedNodes = normalizeBlockContainerChildren(body, parsedDoc, 0, null, false);
@@ -494,7 +513,13 @@ export function normalizeLegacyHtmlForTiptap(rawHtml: string): string {
  * XSS 살균(DOMPurify) 후 TipTap 호환 HTML 정규화를 수행하는 이중 방어 파이프라인.
  * 붙여넣기(transformPastedHTML) 및 회차 본문 하이드레이션(setContent) 공용 진입점입니다.
  */
-export function sanitizeAndNormalizeEditorHtml(rawHtml: string): string {
+export function sanitizeAndNormalizeEditorHtml(
+  rawHtml: string,
+  options?: NormalizeLegacyHtmlOptions
+): string {
   if (!rawHtml) return '';
-  return normalizeLegacyHtmlForTiptap(sanitizeEditorHtml(rawHtml));
+  const sanitized = sanitizeEditorHtml(rawHtml, {
+    stripExternalPasteColors: options?.stripExternalPasteColors,
+  });
+  return normalizeLegacyHtmlForTiptap(sanitized, options);
 }

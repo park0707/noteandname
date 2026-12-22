@@ -1,0 +1,477 @@
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  X,
+  Palette,
+  SlidersHorizontal,
+  User,
+  Info,
+  Sun,
+  Moon,
+} from 'lucide-react';
+import { safeGetItem, safeSetItem } from '../lib/safeStorage';
+import { MyPageContent } from './MyPageModal';
+import InfoPage from '../pages/InfoPage';
+
+export type SettingsTabId = 'appearance' | 'editor' | 'account' | 'info';
+
+export interface EditorPrefChangeDetail {
+  key: 'lineHeight' | 'editorWidth' | 'typewriterMode' | 'charTooltipEnabled';
+  value: string | boolean;
+  projectId?: string | null;
+}
+
+export interface SettingsModalProps {
+  isOpen: boolean;
+  themeMode: 'dark' | 'light';
+  setThemeMode?: (mode: 'dark' | 'light') => void;
+  selectedProjectId?: string | null;
+  onClose: () => void;
+  onBeforeSignOut?: () => Promise<boolean>;
+  initialTab?: SettingsTabId;
+}
+
+const LINE_HEIGHT_OPTIONS = [
+  { value: '1.2', label: '1.2 (좁게)' },
+  { value: '1.5', label: '1.5' },
+  { value: '1.8', label: '1.8 (표준)' },
+  { value: '2.0', label: '2.0' },
+  { value: '2.5', label: '2.5 (넓게)' },
+];
+
+const EDITOR_WIDTH_OPTIONS: Array<{ value: 'narrow' | 'normal' | 'wide'; label: string }> = [
+  { value: 'narrow', label: '좁게' },
+  { value: 'normal', label: '보통' },
+  { value: 'wide', label: '넓게' },
+];
+
+const SHORTCUT_ITEMS = [
+  { keys: 'Ctrl+S / Cmd+S', label: '원고 즉시 저장' },
+  { keys: 'Ctrl+F / Cmd+F', label: '찾기' },
+  { keys: 'Ctrl+H / Cmd+H', label: '찾기 및 바꾸기' },
+  { keys: 'Ctrl+Z / Ctrl+Y', label: '실행 취소 / 다시 실행' },
+  { keys: 'Ctrl+B / I / U', label: '굵게 / 기울임 / 밑줄' },
+];
+
+function emitEditorPrefChange(detail: EditorPrefChangeDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('novelflow:editor-prefs-changed', { detail }));
+}
+
+export default function SettingsModal({
+  isOpen,
+  themeMode,
+  setThemeMode,
+  selectedProjectId = null,
+  onClose,
+  onBeforeSignOut,
+  initialTab = 'appearance',
+}: SettingsModalProps) {
+  const isDark = themeMode === 'dark';
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+
+  // 집필실 환경 설정 (실제 localStorage 키와 1:1 연동)
+  const [lineHeight, setLineHeight] = useState<string>(
+    () => safeGetItem('novelflow_editor_lineheight') || '1.8'
+  );
+  const [editorWidth, setEditorWidth] = useState<'narrow' | 'normal' | 'wide'>(() => {
+    const saved = safeGetItem('novelflow_editor_width');
+    return saved === 'narrow' || saved === 'wide' ? saved : 'normal';
+  });
+  const [typewriterMode, setTypewriterMode] = useState<boolean>(
+    () => safeGetItem('novelflow_editor_typewritermode') === 'true'
+  );
+  const [charTooltipEnabled, setCharTooltipEnabled] = useState<boolean>(() => {
+    if (!selectedProjectId) return true;
+    const saved = safeGetItem(`novelflow_char_tooltip_enabled_${selectedProjectId}`);
+    return saved === null ? true : saved === 'true';
+  });
+
+  // 모달이 열릴 때마다 최신 저장소 값 재동기화
+  useEffect(() => {
+    if (!isOpen) return;
+    setActiveTab(initialTab);
+    setLineHeight(safeGetItem('novelflow_editor_lineheight') || '1.8');
+    const savedWidth = safeGetItem('novelflow_editor_width');
+    setEditorWidth(savedWidth === 'narrow' || savedWidth === 'wide' ? savedWidth : 'normal');
+    setTypewriterMode(safeGetItem('novelflow_editor_typewritermode') === 'true');
+    if (selectedProjectId) {
+      const savedTooltip = safeGetItem(`novelflow_char_tooltip_enabled_${selectedProjectId}`);
+      setCharTooltipEnabled(savedTooltip === null ? true : savedTooltip === 'true');
+    }
+  }, [isOpen, initialTab, selectedProjectId]);
+
+  // ESC 닫기 (한글 IME 조합 중 및 alertdialog 노출 중 차단)
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="alertdialog"]')) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen || typeof document === 'undefined') return null;
+
+  const navTabs: Array<{
+    id: SettingsTabId;
+    label: string;
+    icon: typeof Palette;
+  }> = [
+    { id: 'appearance', label: '일반 / 화면', icon: Palette },
+    { id: 'editor', label: '집필실 환경', icon: SlidersHorizontal },
+    { id: 'account', label: '마이페이지', icon: User },
+    { id: 'info', label: '정보', icon: Info },
+  ];
+
+  const handleLineHeightChange = (next: string) => {
+    setLineHeight(next);
+    safeSetItem('novelflow_editor_lineheight', next);
+    emitEditorPrefChange({ key: 'lineHeight', value: next });
+  };
+
+  const handleEditorWidthChange = (next: 'narrow' | 'normal' | 'wide') => {
+    setEditorWidth(next);
+    safeSetItem('novelflow_editor_width', next);
+    emitEditorPrefChange({ key: 'editorWidth', value: next });
+  };
+
+  const handleTypewriterChange = (next: boolean) => {
+    setTypewriterMode(next);
+    safeSetItem('novelflow_editor_typewritermode', String(next));
+    emitEditorPrefChange({ key: 'typewriterMode', value: next });
+  };
+
+  const handleCharTooltipChange = (next: boolean) => {
+    if (!selectedProjectId) return;
+    setCharTooltipEnabled(next);
+    safeSetItem(`novelflow_char_tooltip_enabled_${selectedProjectId}`, String(next));
+    emitEditorPrefChange({
+      key: 'charTooltipEnabled',
+      value: next,
+      projectId: selectedProjectId,
+    });
+  };
+
+  return createPortal(
+    <div className="fixed inset-0 z-[9990] flex items-center justify-center p-4 font-sans">
+      <div
+        className="absolute inset-0 bg-black/65 backdrop-blur-sm"
+        onClick={onClose}
+      />
+
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="설정"
+        className={`relative w-full max-w-3xl h-[min(82vh,640px)] flex flex-col rounded-2xl border shadow-2xl overflow-hidden ${
+          isDark
+            ? 'bg-[#0D0E11] border-white/[0.08] text-[#EDEDEF]'
+            : 'bg-white border-black/[0.08] text-[#121316]'
+        }`}
+      >
+        {/* 헤더 */}
+        <div
+          className={`flex items-center justify-between px-6 py-4 border-b shrink-0 ${
+            isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'
+          }`}
+        >
+          <h2 className="font-heading font-bold text-base">설정</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            title="닫기"
+            aria-label="닫기"
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+              isDark
+                ? 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-white'
+                : 'text-[#55555A] hover:bg-black/[0.05] hover:text-[#121316]'
+            }`}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 본문: 좌측 카테고리 + 우측 콘텐츠 */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+          <nav
+            aria-label="설정 카테고리"
+            className={`flex md:flex-col gap-1 p-3 shrink-0 overflow-x-auto md:overflow-y-auto md:w-48 border-b md:border-b-0 md:border-r ${
+              isDark
+                ? 'border-white/[0.06] bg-white/[0.01]'
+                : 'border-black/[0.06] bg-black/[0.01]'
+            }`}
+          >
+            {navTabs.map(tab => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? isDark
+                        ? 'bg-[#5E6AD2]/15 text-[#7480E2]'
+                        : 'bg-[#5E6AD2]/10 text-[#5E6AD2]'
+                      : isDark
+                        ? 'text-[#A1A1AA] hover:bg-white/[0.04] hover:text-[#EDEDEF]'
+                        : 'text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {activeTab === 'info' ? (
+              <InfoPage themeMode={themeMode} onClose={onClose} embedded />
+            ) : (
+              <div className="flex-1 overflow-y-auto p-6">
+                {activeTab === 'appearance' && (
+                  <div className="flex flex-col gap-6 max-w-xl">
+                    {/* 화면 테마 */}
+                    <section className="flex flex-col gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold">화면 테마</h3>
+                        <p className={`text-xs mt-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                          워크스페이스와 집필실 전체에 즉시 적용되며 이 브라우저에 자동 저장됩니다.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setThemeMode?.('dark')}
+                          disabled={!setThemeMode}
+                          aria-pressed={isDark}
+                          className={`p-4 rounded-xl border flex items-center gap-3 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            isDark
+                              ? 'border-[#5E6AD2] bg-[#5E6AD2]/10 text-white'
+                              : 'border-black/[0.08] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03]'
+                          }`}
+                        >
+                          <Moon className="w-4 h-4 shrink-0" />
+                          <div className="text-left">
+                            <p className="text-xs font-bold">다크 모드</p>
+                            <p className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
+                              야간 집중 집필용
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setThemeMode?.('light')}
+                          disabled={!setThemeMode}
+                          aria-pressed={!isDark}
+                          className={`p-4 rounded-xl border flex items-center gap-3 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            !isDark
+                              ? 'border-[#5E6AD2] bg-[#5E6AD2]/10 text-[#121316]'
+                              : 'border-white/[0.08] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <Sun className="w-4 h-4 shrink-0" />
+                          <div className="text-left">
+                            <p className="text-xs font-bold">라이트 모드</p>
+                            <p className={`text-[11px] ${isDark ? 'text-[#71717A]' : 'text-[#55555A]'}`}>
+                              주간 밝은 종이 느낌
+                            </p>
+                          </div>
+                        </button>
+                      </div>
+                    </section>
+
+                    {/* 단축키 빠른 안내 */}
+                    <section
+                      className={`pt-5 border-t flex flex-col gap-3 ${
+                        isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'
+                      }`}
+                    >
+                      <h3 className="text-sm font-bold">집필실 단축키 안내</h3>
+                      <div
+                        className={`rounded-xl border divide-y ${
+                          isDark
+                            ? 'border-white/[0.06] divide-white/[0.05] bg-white/[0.01]'
+                            : 'border-black/[0.06] divide-black/[0.05] bg-black/[0.01]'
+                        }`}
+                      >
+                        {SHORTCUT_ITEMS.map(item => (
+                          <div
+                            key={item.keys}
+                            className="flex items-center justify-between px-4 py-2.5 text-xs"
+                          >
+                            <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>
+                              {item.label}
+                            </span>
+                            <kbd
+                              className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
+                                isDark
+                                  ? 'bg-white/[0.04] border-white/[0.08] text-[#EDEDEF]'
+                                  : 'bg-white border-black/[0.1] text-[#121316]'
+                              }`}
+                            >
+                              {item.keys}
+                            </kbd>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  </div>
+                )}
+
+                {activeTab === 'editor' && (
+                  <div className="flex flex-col gap-5 max-w-xl">
+                    <div>
+                      <h3 className="text-sm font-bold">집필실 기본 환경</h3>
+                      <p className={`text-xs mt-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                        변경 사항은 열려 있는 집필실에 즉시 반영됩니다.
+                      </p>
+                    </div>
+
+                    {/* 본문 줄간격 */}
+                    <div
+                      className={`p-4 rounded-xl border flex items-center justify-between gap-4 ${
+                        isDark
+                          ? 'border-white/[0.06] bg-white/[0.02]'
+                          : 'border-black/[0.06] bg-black/[0.02]'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-xs font-bold">본문 줄간격</p>
+                        <p className={`text-[11px] mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                          에디터 본문 행간 배율
+                        </p>
+                      </div>
+                      <select
+                        value={lineHeight}
+                        onChange={e => handleLineHeightChange(e.target.value)}
+                        aria-label="본문 줄간격"
+                        className={`px-3 py-1.5 rounded-lg text-xs border outline-none cursor-pointer ${
+                          isDark
+                            ? 'bg-[#161719] border-white/[0.1] text-white'
+                            : 'bg-white border-black/[0.1] text-[#121316]'
+                        }`}
+                      >
+                        {LINE_HEIGHT_OPTIONS.map(opt => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* 원고 편집 폭 */}
+                    <div
+                      className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        isDark
+                          ? 'border-white/[0.06] bg-white/[0.02]'
+                          : 'border-black/[0.06] bg-black/[0.02]'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-xs font-bold">원고 편집 폭</p>
+                        <p className={`text-[11px] mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                          본문 종이 영역의 최대 너비
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {EDITOR_WIDTH_OPTIONS.map(opt => {
+                          const selected = editorWidth === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => handleEditorWidthChange(opt.value)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[#5E6AD2] border-[#5E6AD2] text-white'
+                                  : isDark
+                                    ? 'border-white/[0.08] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-white'
+                                    : 'border-black/[0.08] text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 타이프라이터 모드 */}
+                    <label
+                      className={`p-4 rounded-xl border flex items-center justify-between gap-4 cursor-pointer ${
+                        isDark
+                          ? 'border-white/[0.06] bg-white/[0.02]'
+                          : 'border-black/[0.06] bg-black/[0.02]'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-xs font-bold">타이프라이터 모드</p>
+                        <p className={`text-[11px] mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                          입력 중인 줄을 화면 중앙 부근에 자동 유지
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={typewriterMode}
+                        onChange={e => handleTypewriterChange(e.target.checked)}
+                        className="w-4 h-4 rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2] cursor-pointer"
+                      />
+                    </label>
+
+                    {/* 본문 아카이브 설정 툴팁 (작품별) */}
+                    {selectedProjectId && (
+                      <label
+                        className={`p-4 rounded-xl border flex items-center justify-between gap-4 cursor-pointer ${
+                          isDark
+                            ? 'border-white/[0.06] bg-white/[0.02]'
+                            : 'border-black/[0.06] bg-black/[0.02]'
+                        }`}
+                      >
+                        <div>
+                          <p className="text-xs font-bold">본문 설정 툴팁 (현재 작품)</p>
+                          <p className={`text-[11px] mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                            원고 내 등록된 인물·장소·스킬·아이템 호버 미리보기
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={charTooltipEnabled}
+                          onChange={e => handleCharTooltipChange(e.target.checked)}
+                          className="w-4 h-4 rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2] cursor-pointer"
+                        />
+                      </label>
+                    )}
+
+                    <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#71717A]' : 'text-[#71717A]'}`}>
+                      자동 버전 스냅샷 주기 및 글자 수 조건은 작품별로 관리되며, 집필실 상단 툴바의{' '}
+                      <span className="font-semibold">버전 스냅샷 → 자동 저장 설정</span>에서 변경할 수 있습니다.
+                    </p>
+                  </div>
+                )}
+
+                {activeTab === 'account' && (
+                  <div className="max-w-md">
+                    <MyPageContent
+                      themeMode={themeMode}
+                      onBeforeSignOut={onBeforeSignOut}
+                      onAfterSignOut={onClose}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}

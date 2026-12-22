@@ -8,6 +8,40 @@ export interface FileEntry {
   content: string;
 }
 
+const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024; // 5MB
+const MAX_IMPORT_FILE_COUNT = 100;
+const MAX_IMPORT_TOTAL_BYTES = 15 * 1024 * 1024; // 15MB
+
+const LIMIT_ERROR_FILE_COUNT =
+  '한 번에 가져올 수 있는 파일 수는 최대 100개입니다. 폴더를 나누어 다시 시도해 주세요.';
+const LIMIT_ERROR_TOTAL_SIZE =
+  '한 번에 가져올 수 있는 총 파일 용량은 최대 15MB입니다. 폴더를 나누어 다시 시도해 주세요.';
+
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const EUC_KR_DECODER = new TextDecoder('euc-kr'); // WHATWG 표준상 CP949/UHC 전체 지원
+
+class ImportLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ImportLimitError';
+  }
+}
+
+/**
+ * UTF-8(엄격 검증) 우선 디코딩 후 실패 시 한국어 CP949/EUC-KR로 자동 폴백합니다.
+ * 선두 UTF-8 BOM(\uFEFF)이 포함된 경우 제거합니다.
+ */
+async function readTextFileWithEncodingFallback(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  let text: string;
+  try {
+    text = UTF8_FATAL_DECODER.decode(buffer);
+  } catch {
+    text = EUC_KR_DECODER.decode(buffer);
+  }
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 interface LocalImportModalProps {
   isDark: boolean;
   isOpen: boolean;
@@ -37,42 +71,49 @@ export default function LocalImportModal(props: LocalImportModalProps) {
 
   if (!isOpen || typeof document === 'undefined') return null;
 
-  // 파일 판별 및 크기 안전장치 헬퍼 (5MB 제한)
+  // 파일 판별 및 크기 안전장치 헬퍼 (대소문자 무관 확장자, 단일 파일 5MB 제한)
   const isTextFile = (file: File): boolean => {
+    const lowerName = file.name.toLowerCase();
     const isTextExtension =
-      file.name.endsWith('.txt') ||
-      file.name.endsWith('.md') ||
-      file.name.endsWith('.html') ||
-      file.name.endsWith('.json');
+      lowerName.endsWith('.txt') ||
+      lowerName.endsWith('.md') ||
+      lowerName.endsWith('.html') ||
+      lowerName.endsWith('.htm') ||
+      lowerName.endsWith('.json');
     const isTextMime = file.type.startsWith('text/');
-    const isUnderLimit = file.size <= 5 * 1024 * 1024; // 5MB
+    const isUnderLimit = file.size <= MAX_SINGLE_FILE_BYTES;
     return (isTextExtension || isTextMime) && isUnderLimit;
   };
 
-  // File System Access API - Directory Reader helper
+  // File System Access API - Directory Reader helper (총 파일 수 100개 · 총 용량 15MB 누적 상한 가드)
   const readDirectoryRecursive = async (
     dirHandle: any,
-    currentPath: string = ''
-  ): Promise<FileEntry[]> => {
-    const files: FileEntry[] = [];
+    currentPath: string,
+    accumulator: { files: FileEntry[]; totalBytes: number }
+  ): Promise<void> => {
     for await (const entry of dirHandle.values()) {
       const relativePath = currentPath ? `${currentPath}/${entry.name}` : entry.name;
       if (entry.kind === 'file') {
         const file = await entry.getFile();
         if (isTextFile(file)) {
-          const content = await file.text();
-          files.push({
+          if (accumulator.files.length >= MAX_IMPORT_FILE_COUNT) {
+            throw new ImportLimitError(LIMIT_ERROR_FILE_COUNT);
+          }
+          if (accumulator.totalBytes + file.size > MAX_IMPORT_TOTAL_BYTES) {
+            throw new ImportLimitError(LIMIT_ERROR_TOTAL_SIZE);
+          }
+          const content = await readTextFileWithEncodingFallback(file);
+          accumulator.totalBytes += file.size;
+          accumulator.files.push({
             path: relativePath,
             name: entry.name,
             content,
           });
         }
       } else if (entry.kind === 'directory') {
-        const subFiles = await readDirectoryRecursive(entry, relativePath);
-        files.push(...subFiles);
+        await readDirectoryRecursive(entry, relativePath, accumulator);
       }
     }
-    return files;
   };
 
   // 1. File System Access API - Directory Picker
@@ -87,16 +128,19 @@ export default function LocalImportModal(props: LocalImportModalProps) {
     setError(null);
     try {
       const dirHandle = await (window as any).showDirectoryPicker();
-      const files = await readDirectoryRecursive(dirHandle);
-      if (files.length === 0) {
-        setError('선택한 폴더에 텍스트 파일(.txt, .md 등, 5MB 이하)이 없습니다.');
+      const accumulator = { files: [] as FileEntry[], totalBytes: 0 };
+      await readDirectoryRecursive(dirHandle, '', accumulator);
+      if (accumulator.files.length === 0) {
+        setError('선택한 폴더에 가져올 수 있는 파일(.txt, .md, .html 등, 파일당 5MB 이하)이 없습니다.');
         setLoading(false);
         return;
       }
-      onImport(files);
+      onImport(accumulator.files);
       onClose();
     } catch (err: any) {
-      if (err.name !== 'AbortError') {
+      if (err instanceof ImportLimitError) {
+        setError(err.message);
+      } else if (err?.name !== 'AbortError') {
         console.error('Directory Picker Error:', err);
         setError('폴더를 읽어오는 과정에서 에러가 발생했습니다.');
       }
@@ -114,10 +158,18 @@ export default function LocalImportModal(props: LocalImportModalProps) {
     setError(null);
     try {
       const files: FileEntry[] = [];
+      let totalBytes = 0;
       for (let i = 0; i < filesList.length; i++) {
         const file = filesList[i];
         if (isTextFile(file)) {
-          const content = await file.text();
+          if (files.length >= MAX_IMPORT_FILE_COUNT) {
+            throw new ImportLimitError(LIMIT_ERROR_FILE_COUNT);
+          }
+          if (totalBytes + file.size > MAX_IMPORT_TOTAL_BYTES) {
+            throw new ImportLimitError(LIMIT_ERROR_TOTAL_SIZE);
+          }
+          const content = await readTextFileWithEncodingFallback(file);
+          totalBytes += file.size;
           files.push({
             path: file.webkitRelativePath || file.name,
             name: file.name,
@@ -127,7 +179,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
       }
 
       if (files.length === 0) {
-        setError('업로드한 폴더에 텍스트 파일(.txt, .md 등, 5MB 이하)이 없습니다.');
+        setError('업로드한 폴더에 가져올 수 있는 파일(.txt, .md, .html 등, 파일당 5MB 이하)이 없습니다.');
         setLoading(false);
         return;
       }
@@ -135,8 +187,12 @@ export default function LocalImportModal(props: LocalImportModalProps) {
       onImport(files);
       onClose();
     } catch (err) {
-      console.error(err);
-      setError('폴더 업로드 중 오류가 발생했습니다.');
+      if (err instanceof ImportLimitError) {
+        setError(err.message);
+      } else {
+        console.error(err);
+        setError('폴더 업로드 중 오류가 발생했습니다.');
+      }
     } finally {
       e.target.value = '';
       setLoading(false);
@@ -152,10 +208,18 @@ export default function LocalImportModal(props: LocalImportModalProps) {
     setError(null);
     try {
       const files: FileEntry[] = [];
+      let totalBytes = 0;
       for (let i = 0; i < filesList.length; i++) {
         const file = filesList[i];
         if (isTextFile(file)) {
-          const content = await file.text();
+          if (files.length >= MAX_IMPORT_FILE_COUNT) {
+            throw new ImportLimitError(LIMIT_ERROR_FILE_COUNT);
+          }
+          if (totalBytes + file.size > MAX_IMPORT_TOTAL_BYTES) {
+            throw new ImportLimitError(LIMIT_ERROR_TOTAL_SIZE);
+          }
+          const content = await readTextFileWithEncodingFallback(file);
+          totalBytes += file.size;
           files.push({
             path: file.name,
             name: file.name,
@@ -165,7 +229,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
       }
 
       if (files.length === 0) {
-        setError('선택한 파일 중 올바른 텍스트 파일(.txt, .md 등, 5MB 이하)이 없습니다.');
+        setError('선택한 파일 중 가져올 수 있는 파일(.txt, .md, .html 등, 파일당 5MB 이하)이 없습니다.');
         setLoading(false);
         return;
       }
@@ -173,8 +237,12 @@ export default function LocalImportModal(props: LocalImportModalProps) {
       onImport(files);
       onClose();
     } catch (err) {
-      console.error(err);
-      setError('파일 업로드 중 오류가 발생했습니다.');
+      if (err instanceof ImportLimitError) {
+        setError(err.message);
+      } else {
+        console.error(err);
+        setError('파일 업로드 중 오류가 발생했습니다.');
+      }
     } finally {
       e.target.value = '';
       setLoading(false);
@@ -191,7 +259,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
         ref={fileInputRef}
         onChange={handleFileInputChange}
         multiple
-        accept=".txt,.md,.html,.json,text/plain"
+        accept=".txt,.md,.html,.htm,.json,text/plain,text/markdown,text/html"
         className="hidden"
       />
 
@@ -246,8 +314,9 @@ export default function LocalImportModal(props: LocalImportModalProps) {
         ) : (
           <div className="flex flex-col gap-4">
             <p className={`text-xs leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-              사용자의 PC 로컬 원고 파일(`.txt`, `.md`)을 노벨플로우 집필실로 가져옵니다.
+              사용자의 PC 로컬 원고 파일(`.txt`, `.md`, `.html`)을 노벨플로우 집필실로 가져옵니다.
               폴더를 선택하시면 하위 폴더 구조를 유지한 채 계층형으로 자동 생성해 줍니다.
+              (최대 100개 · 파일당 5MB · 총 15MB, UTF-8/CP949 자동 감지)
             </p>
 
             <div className="grid grid-cols-2 gap-3 mt-2">

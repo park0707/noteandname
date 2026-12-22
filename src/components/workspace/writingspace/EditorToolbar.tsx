@@ -33,6 +33,7 @@ import {
   Save,
   Settings,
   AlertCircle,
+  RotateCcw,
 } from 'lucide-react';
 import type { Foreshadowing, Episode } from '../types';
 import { getOrderedDocumentList } from '../utils';
@@ -854,7 +855,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     setShowColorPicker(false);
                   } else {
                     const rect = e.currentTarget.getBoundingClientRect();
-                    const clamped = computeClampedPopoverPosition(rect, 184, 48, {
+                    const clamped = computeClampedPopoverPosition(rect, 204, 48, {
                       align: 'left',
                       gap: 6,
                       boundaryRect: getBoundaryRect(),
@@ -888,8 +889,25 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                       top: `${colorPickerPos.top}px`,
                       left: `${colorPickerPos.left}px`,
                     }}
-                    className={`z-[9980] p-2 rounded-lg border shadow-xl flex gap-1 ${isDark ? 'bg-[#1E1F22] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`}
+                    className={`z-[9980] p-2 rounded-lg border shadow-xl flex items-center gap-1 ${isDark ? 'bg-[#1E1F22] border-white/[0.06]' : 'bg-white border-black/[0.06]'}`}
                   >
+                    <button
+                      type="button"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => {
+                        execFormat('foreColor', 'inherit');
+                        setShowColorPicker(false);
+                      }}
+                      title="기본 색상 초기화"
+                      aria-label="기본 색상 초기화"
+                      className={`w-4 h-4 rounded-full cursor-pointer hover:scale-110 transition-transform border flex items-center justify-center shrink-0 ${
+                        isDark
+                          ? 'border-white/25 text-gray-300 hover:bg-white/10'
+                          : 'border-black/25 text-gray-600 hover:bg-black/5'
+                      }`}
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                    </button>
                     {['#EDEDEF', '#EF4444', '#F97316', '#FACC15', '#22C55E', '#3B82F6', '#A855F7', '#121316'].map(color => (
                       <div
                         key={color}

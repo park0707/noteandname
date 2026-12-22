@@ -62,6 +62,8 @@ interface WorkspaceLayoutManagerProps {
   editorSaveError?: string | null;
   onRetryEpisodeSave?: () => void;
   onEnsureEpisodesPersisted?: (episodeIds?: string[]) => Promise<boolean>;
+  onEpisodesSoftDeleted?: (deletedIds: string[]) => void;
+  onEpisodesRestored?: (restoredEpisodes: Episode[]) => void;
   relationNodes: Node[];
   setRelationNodes: React.Dispatch<React.SetStateAction<Node[]>>;
   foreshadowings: Foreshadowing[];
@@ -174,6 +176,8 @@ function PanelRenderer(props: PanelRendererProps) {
     editorSaveError,
     onRetryEpisodeSave,
     onEnsureEpisodesPersisted,
+    onEpisodesSoftDeleted,
+    onEpisodesRestored,
     relationNodes,
     setRelationNodes,
     foreshadowings,
@@ -431,6 +435,8 @@ function PanelRenderer(props: PanelRendererProps) {
                 editorSaveError={editorSaveError}
                 onRetryEpisodeSave={onRetryEpisodeSave}
                 onEnsureEpisodesPersisted={onEnsureEpisodesPersisted}
+                onEpisodesSoftDeleted={onEpisodesSoftDeleted}
+                onEpisodesRestored={onEpisodesRestored}
                 relationNodes={relationNodes}
                 isDark={isDark}
                 targetWordCount={targetWordCount}

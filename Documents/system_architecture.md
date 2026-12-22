@@ -467,5 +467,10 @@ CREATE TABLE IF NOT EXISTS public.nodes (
   - **엔진 및 서식**: `contentEditable` + 구형 서식 명령을 TipTap v3(ProseMirror) + `useEditorState` + 레거시 HTML 무손실 정규화(`legacyHtmlNormalizer.ts`) + 이중 XSS 방어로 완전 교체. `src/` 내 `execCommand`·`CSS.highlights` 잔존 참조 `0`건 달성.
   - **검색/엔티티 하이라이트**: `SearchHighlightExtension` 및 `EntityHighlightExtension` ProseMirror `DecorationSet` 전환(Split View 패널별 완전 격리, `view.composing`/`tr.getMeta('composition')` + WeakMap 지연 소비 기반 한글 IME 보호, `ED-05` 크로스-태그 검색 및 `closeHistory` 분리 단건/일괄 `Transaction` 치환, `closest('[data-entity-id]')` `O(1)` 호버 판정).
   - **스냅샷·Diff·타이프라이터·성능**: 스냅샷 복원 `closeHistory` + `setContent` Undo 보장, `editor.view.coordsAtPos` 타이프라이터 정렬, `DiffViewPane` 문단 개행 보존 및 1.2만 자+ Diff `4.4ms` 달성, `WorkspacePage.tsx` `episodes` `localStorage` 400ms 디바운스(이탈/숨김/전환 시 즉시 동기 플러시 · 기존 P0/P1 DB 가드 100% 보존), 210문단(12,492자) 일괄 입력 시 `React #185` `0`건 및 `"자동 저장 (0자 달성)"` 오탐 `0`건 검증 완료. `InfoPage.tsx`에 TipTap v3 & ProseMirror(MIT) 오픈소스 저작권 고지 반영.
+- **[결정 확정 / 이후 과제 — 2026-12-21] 인증 정책: 이메일 가입 배제 및 Google · Kakao 소셜 로그인 전용화**:
+  - **정책 결정**: Supabase 내장 SMTP(시간당 2건 제한), Custom SMTP/도메인 부담, 비밀번호 재설정·유출 비밀번호 차단(Pro 전용) 비용을 초기 배포에서 배제하고 **Google · Kakao 소셜 로그인 전용**으로 확정함.
+  - **DB 영향**: `public` 9개 테이블 모두 `auth.users.id` 기반이며 이메일/비밀번호 전용 컬럼·트리거 없음 → **DDL 수정 불필요** (단, 배포 시 Supabase 대시보드에서 `Enable Email provider` OFF 필수).
+  - **현재 상태**: 임시 구현은 롤백 완료되어 현 코드에는 `SignupPage.tsx` 및 이메일 로그인 폼이 잔존.
+  - **후속 과제**: ① 이메일 가입/로그인 코드·UI 제거 재적용(`redirectTo: ${origin}/app`, OAuth 에러 안내 포함) ② 로그인 화면 UI 디자인 보강 ③ Google Cloud Console OAuth `프로덕션` 게시 및 Kakao Developers 배포 도메인·Redirect URI·`카카오계정(이메일)` 동의항목 활성화 및 타인 계정 실전 테스트.
 
 이 문서는 개발 및 리팩토링 진행 시 모든 소스 파일의 위치와 상호 의존 관계의 지침서로 활용됩니다.

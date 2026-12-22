@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
-import MyPageModal from './MyPageModal';
+import { useNavigate } from 'react-router-dom';
+import SettingsModal from './SettingsModal';
 import {
   LayoutDashboard,
   Sparkles,
   Network,
-  Info,
   PanelLeftClose,
   PanelLeftOpen,
-  MoreVertical,
   ChevronLeft,
   Compass,
   FileText,
@@ -27,29 +24,34 @@ interface Project {
 
 interface SidebarProps {
   themeMode: 'dark' | 'light';
+  setThemeMode?: (mode: 'dark' | 'light') => void;
   activeFeature: string;
   onFeatureSelect: (feature: string) => void;
   selectedProject: Project | null;
   onBackToProjects: () => void;
   onOpenProjectSettings?: () => void;
   onBeforeSignOut?: () => Promise<boolean>;
+  onBeforeNavigateHome?: () => Promise<boolean>;
 }
 
 export default function Sidebar({
   themeMode,
+  setThemeMode,
   activeFeature,
   onFeatureSelect,
   selectedProject,
   onBackToProjects,
   onOpenProjectSettings,
-  onBeforeSignOut
+  onBeforeSignOut,
+  onBeforeNavigateHome
 }: SidebarProps) {
-  const { user } = useAuth();
+  const navigate = useNavigate();
+  const isNavigatingHomeRef = useRef(false);
   const isDark = themeMode === 'dark';
   const [collapsed, setCollapsed] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
-  const [showMyPage, setShowMyPage] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const wasMobileViewportRef = useRef(
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
@@ -86,7 +88,25 @@ export default function Sidebar({
         collapsed ? 'flex-col gap-2 px-2 py-3' : 'justify-between px-4 py-4'
       }`}>
         {/* 로고 */}
-        <Link to="/" className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            if (isNavigatingHomeRef.current) return;
+            void (async () => {
+              isNavigatingHomeRef.current = true;
+              try {
+                if (onBeforeNavigateHome) {
+                  const canLeave = await onBeforeNavigateHome();
+                  if (!canLeave) return;
+                }
+                navigate('/', { state: { bypassUnsavedGuard: true } });
+              } finally {
+                isNavigatingHomeRef.current = false;
+              }
+            })();
+          }}
+          className="flex items-center gap-2 shrink-0 cursor-pointer text-left"
+        >
           <img
             src="/logo.png"
             alt="Novelflow Logo"
@@ -99,7 +119,7 @@ export default function Sidebar({
               Novelflow
             </span>
           )}
-        </Link>
+        </button>
 
         {/* 접기/펼치기 버튼 */}
         <button
@@ -243,75 +263,38 @@ export default function Sidebar({
         })}
       </nav>
 
-      {/* 하단 영역 */}
+      {/* 하단 영역: 단일 설정 버튼 (화면/테마 · 집필실 환경 · 마이페이지 · 정보 통합) */}
       <div className={`border-t flex flex-col gap-0.5 py-3 ${
         collapsed ? 'px-2 items-center' : 'px-3'
       } ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`}>
-
-        {/* 정보 버튼 */}
         <button
-          onClick={() => onFeatureSelect('info')}
-          title={collapsed ? '정보' : undefined}
-          className={`flex items-center rounded-lg text-sm font-medium transition-all duration-150
+          type="button"
+          onClick={() => setShowSettings(true)}
+          title={collapsed ? '설정' : undefined}
+          aria-label="설정"
+          className={`flex items-center rounded-lg text-sm font-medium transition-all duration-150 cursor-pointer
             ${collapsed ? 'w-10 h-10 justify-center' : 'w-full gap-3 px-3 py-2'}
-            ${activeFeature === 'info'
+            ${showSettings
               ? isDark ? 'bg-[#5E6AD2]/15 text-[#7480E2]' : 'bg-[#5E6AD2]/10 text-[#5E6AD2]'
               : isDark
                 ? 'text-[#A1A1AA] hover:bg-white/[0.04] hover:text-[#EDEDEF]'
                 : 'text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
             }`}
         >
-          <Info className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>정보</span>}
+          <Settings className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>설정</span>}
         </button>
-
-        {/* 유저 정보 + 마이페이지 버튼 */}
-        {collapsed ? (
-          /* 접힌 상태: 아바타만, 클릭 시 마이페이지 열기 */
-          <button
-            onClick={() => setShowMyPage(true)}
-            title={`${user?.email ?? ''} — 마이페이지`}
-            className="w-10 h-10 rounded-full bg-[#5E6AD2] flex items-center justify-center
-              text-white text-xs font-bold mt-1 hover:opacity-80 transition-opacity"
-          >
-            {user?.email?.[0]?.toUpperCase() ?? 'U'}
-          </button>
-        ) : (
-          /* 펼쳐진 상태: 이메일 + 세로 점 3개 마이페이지 버튼 */
-          <div className={`flex items-center gap-3 px-3 py-2 rounded-lg mt-1 ${
-            isDark ? 'bg-white/[0.03]' : 'bg-black/[0.03]'
-          }`}>
-            <div className="w-7 h-7 rounded-full bg-[#5E6AD2] flex items-center justify-center text-white text-xs font-bold shrink-0">
-              {user?.email?.[0]?.toUpperCase() ?? 'U'}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className={`text-xs font-medium truncate ${isDark ? 'text-[#EDEDEF]' : 'text-[#121316]'}`}>
-                {user?.email ?? ''}
-              </p>
-            </div>
-            <button
-              onClick={() => setShowMyPage(true)}
-              title="마이페이지"
-              className={`p-1.5 rounded-lg transition-all shrink-0 ${
-                isDark
-                  ? 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#EDEDEF]'
-                  : 'text-[#55555A] hover:bg-black/[0.05] hover:text-[#121316]'
-              }`}
-            >
-              <MoreVertical className="w-4 h-4" />
-            </button>
-          </div>
-        )}
       </div>
 
-      {/* 마이페이지 모달 */}
-      {showMyPage && (
-        <MyPageModal
-          themeMode={themeMode}
-          onClose={() => setShowMyPage(false)}
-          onBeforeSignOut={onBeforeSignOut}
-        />
-      )}
+      {/* 중앙 통합 설정 모달 */}
+      <SettingsModal
+        isOpen={showSettings}
+        themeMode={themeMode}
+        setThemeMode={setThemeMode}
+        selectedProjectId={selectedProject?.id ?? null}
+        onClose={() => setShowSettings(false)}
+        onBeforeSignOut={onBeforeSignOut}
+      />
     </aside>
   );
 }

@@ -9,40 +9,49 @@ interface MyPageModalProps {
   onBeforeSignOut?: () => Promise<boolean>;
 }
 
-export default function MyPageModal({ themeMode, onClose, onBeforeSignOut }: MyPageModalProps) {
+interface MyPageContentProps {
+  themeMode: 'dark' | 'light';
+  onBeforeSignOut?: () => Promise<boolean>;
+  onAfterSignOut?: () => void;
+}
+
+export function MyPageContent({
+  themeMode,
+  onBeforeSignOut,
+  onAfterSignOut,
+}: MyPageContentProps) {
   const { user, signOut } = useAuth();
   const isDark = themeMode === 'dark';
   const [projectCount, setProjectCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // ESC 키 누르면 모달 닫기
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
-
   // 사용자의 총 프로젝트 수 가져오기
   useEffect(() => {
+    let isCancelled = false;
     const fetchProjectCount = async () => {
-      if (!user) return;
-      setLoading(true);
-      const { count, error } = await supabase
-        .from('projects')
-        .select('*', { count: 'exact', head: true });
-      
-      if (!error && count !== null) {
-        setProjectCount(count);
+      if (!user) {
+        if (!isCancelled) setLoading(false);
+        return;
       }
-      setLoading(false);
+      setLoading(true);
+      try {
+        const { count, error } = await supabase
+          .from('projects')
+          .select('*', { count: 'exact', head: true });
+
+        if (!isCancelled && !error && count !== null) {
+          setProjectCount(count);
+        }
+      } finally {
+        if (!isCancelled) setLoading(false);
+      }
     };
 
     fetchProjectCount();
+    return () => {
+      isCancelled = true;
+    };
   }, [user]);
-
-
 
   const renderProviderBadge = () => {
     const provider = user?.app_metadata.provider;
@@ -75,9 +84,67 @@ export default function MyPageModal({ themeMode, onClose, onBeforeSignOut }: MyP
       const canProceed = await onBeforeSignOut();
       if (!canProceed) return;
     }
-    onClose();
+    onAfterSignOut?.();
     await signOut();
   };
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* 프로필 요약 */}
+      <div className="flex items-center gap-4">
+        <div className="w-14 h-14 rounded-full bg-[#5E6AD2] flex items-center justify-center text-white text-xl font-bold shrink-0">
+          {user?.email?.[0]?.toUpperCase() ?? 'U'}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className={`text-sm font-semibold truncate ${isDark ? 'text-white' : 'text-[#121316]'}`}>
+            {user?.email}
+          </p>
+          <div className={`text-xs mt-1.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+            {renderProviderBadge()}
+          </div>
+        </div>
+      </div>
+
+      {/* 서비스 이용 현황 */}
+      <div className={`p-4 rounded-xl border flex justify-between items-center ${
+        isDark ? 'bg-white/[0.02] border-white/[0.06]' : 'bg-black/[0.02] border-black/[0.06]'
+      }`}>
+        <div>
+          <p className={`text-xs ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>내 프로젝트 수</p>
+          <p className={`text-lg font-bold mt-1 ${isDark ? 'text-white' : 'text-[#121316]'}`}>
+            {loading ? '...' : `${projectCount ?? 0}개`}
+          </p>
+        </div>
+        <Folder className="w-6 h-6 text-[#5E6AD2] shrink-0" />
+      </div>
+
+      {/* 계정 관리 액션 */}
+      <div className="flex flex-col gap-2 pt-2">
+        <button
+          type="button"
+          onClick={handleSignOutClick}
+          className="w-full py-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-sm font-semibold
+            hover:bg-red-500/20 active:scale-[0.98] transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <LogOut className="w-4 h-4" />
+          <span>로그아웃</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export default function MyPageModal({ themeMode, onClose, onBeforeSignOut }: MyPageModalProps) {
+  const isDark = themeMode === 'dark';
+
+  // ESC 키 누르면 모달 닫기
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   return (
     <div
@@ -111,46 +178,12 @@ export default function MyPageModal({ themeMode, onClose, onBeforeSignOut }: MyP
         </div>
 
         {/* 콘텐츠 */}
-        <div className="px-6 py-6 flex flex-col gap-6">
-          {/* 프로필 요약 */}
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-full bg-[#5E6AD2] flex items-center justify-center text-white text-xl font-bold shrink-0">
-              {user?.email?.[0]?.toUpperCase() ?? 'U'}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className={`text-sm font-semibold truncate ${isDark ? 'text-white' : 'text-[#121316]'}`}>
-                {user?.email}
-              </p>
-              <div className={`text-xs mt-1.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                {renderProviderBadge()}
-              </div>
-            </div>
-          </div>
-
-          {/* 서비스 이용 현황 */}
-          <div className={`p-4 rounded-xl border flex justify-between items-center ${
-            isDark ? 'bg-white/[0.02] border-white/[0.06]' : 'bg-black/[0.02] border-black/[0.06]'
-          }`}>
-            <div>
-              <p className={`text-xs ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>내 프로젝트 수</p>
-              <p className={`text-lg font-bold mt-1 ${isDark ? 'text-white' : 'text-[#121316]'}`}>
-                {loading ? '...' : `${projectCount}개`}
-              </p>
-            </div>
-            <Folder className="w-6 h-6 text-[#5E6AD2] shrink-0" />
-          </div>
-
-          {/* 계정 관리 액션 */}
-          <div className="flex flex-col gap-2 pt-2">
-            <button
-              onClick={handleSignOutClick}
-              className="w-full py-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-sm font-semibold
-                hover:bg-red-500/20 active:scale-[0.98] transition-all duration-150 flex items-center justify-center gap-2"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>로그아웃</span>
-            </button>
-          </div>
+        <div className="px-6 py-6">
+          <MyPageContent
+            themeMode={themeMode}
+            onBeforeSignOut={onBeforeSignOut}
+            onAfterSignOut={onClose}
+          />
         </div>
 
         {/* 푸터 */}

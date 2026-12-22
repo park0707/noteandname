@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { FileText, ShieldCheck, Cpu, Copyright, X } from 'lucide-react';
 
 interface InfoPageProps {
   themeMode: 'dark' | 'light';
   onClose: () => void;
+  embedded?: boolean;
 }
 
 type TabId = 'terms' | 'privacy' | 'ai' | 'copyright';
@@ -13,16 +15,22 @@ const SERVICE_NAME = 'Novelflow';
 const COMPANY = 'Novelflow 운영팀';
 const EMAIL = 'support@novelflow.io';
 
-export default function InfoPage({ themeMode, onClose }: InfoPageProps) {
+export default function InfoPage({ themeMode, onClose, embedded = false }: InfoPageProps) {
   const isDark = themeMode === 'dark';
   const [searchParams, setSearchParams] = useSearchParams();
+  const [localTab, setLocalTab] = useState<TabId>('terms');
   const tabParam = searchParams.get('tab') as TabId;
-  const activeTab: TabId = (tabParam && ['terms', 'privacy', 'ai', 'copyright'].includes(tabParam))
+  const urlTab: TabId = (tabParam && ['terms', 'privacy', 'ai', 'copyright'].includes(tabParam))
     ? tabParam
     : 'terms';
+  const activeTab: TabId = embedded ? localTab : urlTab;
 
   const setActiveTab = (tab: TabId) => {
-    setSearchParams({ tab });
+    if (embedded) {
+      setLocalTab(tab);
+    } else {
+      setSearchParams({ tab });
+    }
   };
 
   const MENU_ITEMS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -35,7 +43,7 @@ export default function InfoPage({ themeMode, onClose }: InfoPageProps) {
   return (
     <div className="w-full h-full flex flex-col overflow-hidden">
       {/* 상단 탭 헤더 영역 */}
-      <div className={`px-8 py-4 border-b flex items-center justify-between shrink-0 ${
+      <div className={`${embedded ? 'px-5 py-3' : 'px-8 py-4'} border-b flex items-center justify-between shrink-0 ${
         isDark ? 'border-white/[0.06] bg-[#0D0E11]' : 'bg-white border-black/[0.06]'
       }`}>
         {/* 항목 가로 배치 (상단 헤더) */}
@@ -46,8 +54,9 @@ export default function InfoPage({ themeMode, onClose }: InfoPageProps) {
             return (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all whitespace-nowrap
+                className={`flex items-center gap-2 ${embedded ? 'px-3 py-1.5 text-xs' : 'px-4 py-2.5 text-sm'} rounded-xl font-semibold transition-all whitespace-nowrap cursor-pointer
                   ${isActive
                     ? isDark
                       ? 'bg-[#5E6AD2]/15 text-[#7480E2]'
@@ -57,7 +66,7 @@ export default function InfoPage({ themeMode, onClose }: InfoPageProps) {
                       : 'text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
                   }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon className={`${embedded ? 'w-3.5 h-3.5' : 'w-4 h-4'} shrink-0`} />
                 <span>{item.label}</span>
               </button>
             );
@@ -65,22 +74,24 @@ export default function InfoPage({ themeMode, onClose }: InfoPageProps) {
         </div>
 
         {/* 닫기 버튼 */}
-        <button
-          onClick={onClose}
-          title="닫기"
-          className={`p-2 rounded-xl transition-all shrink-0 ml-4 ${
-            isDark
-              ? 'text-[#3A3D50] hover:bg-white/[0.06] hover:text-[#A1A1AA]'
-              : 'text-[#C5C5CC] hover:bg-black/[0.05] hover:text-[#55555A]'
-          }`}
-        >
-          <X className="w-5 h-5" />
-        </button>
+        {!embedded && (
+          <button
+            onClick={onClose}
+            title="닫기"
+            className={`p-2 rounded-xl transition-all shrink-0 ml-4 ${
+              isDark
+                ? 'text-[#3A3D50] hover:bg-white/[0.06] hover:text-[#A1A1AA]'
+                : 'text-[#C5C5CC] hover:bg-black/[0.05] hover:text-[#55555A]'
+            }`}
+          >
+            <X className="w-5 h-5" />
+          </button>
+        )}
       </div>
 
       {/* 하단 상세 내용 영역 (스크롤) */}
-      <div className="flex-1 overflow-y-auto px-8 py-6">
-        <div className={`max-w-4xl mx-auto p-6 md:p-8 rounded-2xl border ${
+      <div className={`flex-1 overflow-y-auto ${embedded ? 'px-5 py-4' : 'px-8 py-6'}`}>
+        <div className={`${embedded ? 'p-4 md:p-5' : 'max-w-4xl mx-auto p-6 md:p-8'} rounded-2xl border ${
           isDark ? 'bg-white/[0.01] border-white/[0.06]' : 'bg-white border-black/[0.06] shadow-sm'
         }`}>
           {activeTab === 'terms' && <TermsContent isDark={isDark} />}

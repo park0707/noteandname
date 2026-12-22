@@ -1,4 +1,4 @@
-import { sanitizeEditorHtml } from '../../../lib/htmlSanitizer';
+import { sanitizeEditorHtml, parseCssColorToRgb } from '../../../lib/htmlSanitizer';
 
 interface InlineStyleContext {
   bold?: boolean;
@@ -12,33 +12,34 @@ interface InlineStyleContext {
 }
 
 function cssColorToHex6(raw: string | null | undefined): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed || trimmed === 'transparent' || trimmed === 'inherit' || trimmed === 'initial') {
-    return undefined;
-  }
+  const parsed = parseCssColorToRgb(raw);
+  if (!parsed || parsed.a <= 0) return undefined;
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0');
+  return `${toHex(parsed.r)}${toHex(parsed.g)}${toHex(parsed.b)}`.toUpperCase();
+}
 
-  const hexMatch = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
-  if (hexMatch) {
-    const body = hexMatch[1];
-    if (body.length === 3) {
-      return `${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}`.toUpperCase();
-    }
-    return body.toUpperCase();
-  }
+function getHexLuma(hex6: string): number | null {
+  const r = parseInt(hex6.slice(0, 2), 16);
+  const g = parseInt(hex6.slice(2, 4), 16);
+  const b = parseInt(hex6.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
-  const rgbMatch = trimmed.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/);
-  if (rgbMatch) {
-    const alpha = rgbMatch[4] !== undefined ? parseFloat(rgbMatch[4]) : 1;
-    if (alpha <= 0) return undefined;
-    const toHex = (n: string) =>
-      Math.max(0, Math.min(255, parseInt(n, 10)))
-        .toString(16)
-        .padStart(2, '0');
-    return `${toHex(rgbMatch[1])}${toHex(rgbMatch[2])}${toHex(rgbMatch[3])}`.toUpperCase();
-  }
-
-  return undefined;
+/**
+ * 흰 배경 문서(.docx)에서 식별이 불가능한 초고명도 글자색(예: #EDEDEF, #FFFFFF 등) 여부를 판별합니다.
+ */
+function isTooLightForWhitePaper(hex6: string): boolean {
+  const r = parseInt(hex6.slice(0, 2), 16);
+  const g = parseInt(hex6.slice(2, 4), 16);
+  const b = parseInt(hex6.slice(4, 6), 16);
+  const luma = getHexLuma(hex6);
+  if (luma === null) return false;
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+  return (luma >= 210 && chroma <= 32) || luma >= 240;
 }
 
 function parseFontSizeToHalfPoints(raw: string | null | undefined): number | undefined {
@@ -151,6 +152,13 @@ export async function exportHtmlToDocxBlob(docTitle: string, rawHtml: string): P
     if (node.nodeType === Node.TEXT_NODE) {
       const text = (node.textContent || '').replace(/\u200B/g, '');
       if (!text) return;
+      // 흰 종이(.docx)에서 안 보이는 초고명도 글자색(#EDEDEF 등)은 배경이 없거나 밝은 형광펜 배경일 때 기본 검정(자동)으로 보정
+      const bgLuma = ctx.bgColorHex ? getHexLuma(ctx.bgColorHex) : null;
+      const isOnLightSurface = !ctx.bgColorHex || (bgLuma !== null && bgLuma >= 180);
+      const resolvedColorHex =
+        ctx.colorHex && isTooLightForWhitePaper(ctx.colorHex) && isOnLightSurface
+          ? undefined
+          : ctx.colorHex;
       runs.push(
         new TextRun({
           text,
@@ -160,7 +168,7 @@ export async function exportHtmlToDocxBlob(docTitle: string, rawHtml: string): P
           underline: ctx.underline ? { type: UnderlineType.SINGLE } : undefined,
           font: ctx.font || 'Nanum Gothic',
           size: ctx.sizeHalfPoints ?? 24,
-          color: ctx.colorHex,
+          color: resolvedColorHex,
           shading: ctx.bgColorHex
             ? {
                 type: ShadingType.CLEAR,

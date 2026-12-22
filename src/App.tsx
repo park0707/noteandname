@@ -1,7 +1,14 @@
-import { useState, lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
+import { createContext, useContext, useEffect, useState, lazy, Suspense } from 'react';
+import {
+  createBrowserRouter,
+  RouterProvider,
+  Outlet,
+  Navigate,
+  useNavigate,
+} from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { AlertConfirmProvider } from './context/AlertConfirmContext';
+import { safeGetItem, safeSetItem } from './lib/safeStorage';
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
 
@@ -15,6 +22,20 @@ const SignupPage = lazy(() => import('./pages/SignupPage'));
 const WorkspacePage = lazy(() => import('./pages/WorkspacePage'));
 const InfoPage = lazy(() => import('./pages/InfoPage'));
 
+interface ThemeContextValue {
+  themeMode: 'dark' | 'light';
+  setThemeMode: (m: 'dark' | 'light') => void;
+}
+
+const ThemeContext = createContext<ThemeContextValue>({
+  themeMode: 'dark',
+  setThemeMode: () => { },
+});
+
+function useThemeMode() {
+  return useContext(ThemeContext);
+}
+
 function RouteLoadingFallback({ isDark }: { isDark: boolean }) {
   return (
     <div
@@ -27,11 +48,18 @@ function RouteLoadingFallback({ isDark }: { isDark: boolean }) {
   );
 }
 
+function RootLayout() {
+  const { themeMode } = useThemeMode();
+  return (
+    <Suspense fallback={<RouteLoadingFallback isDark={themeMode === 'dark'} />}>
+      <Outlet />
+    </Suspense>
+  );
+}
+
 // 랜딩 페이지 레이아웃 (Header + Hero + Features + Footer)
-function LandingPage({ themeMode, setThemeMode }: {
-  themeMode: 'dark' | 'light';
-  setThemeMode: (m: 'dark' | 'light') => void;
-}) {
+function LandingRoute() {
+  const { themeMode, setThemeMode } = useThemeMode();
   return (
     <div className="w-full flex flex-col items-center min-h-screen">
       <Header
@@ -47,10 +75,8 @@ function LandingPage({ themeMode, setThemeMode }: {
 }
 
 // 비회원 및 비로그인 상태에서도 접근 가능한 공개 약관 페이지 레이아웃
-function PublicInfoPage({ themeMode, setThemeMode }: {
-  themeMode: 'dark' | 'light';
-  setThemeMode: (m: 'dark' | 'light') => void;
-}) {
+function PublicInfoRoute() {
+  const { themeMode, setThemeMode } = useThemeMode();
   const navigate = useNavigate();
   return (
     <div className="w-full flex flex-col min-h-screen">
@@ -69,60 +95,64 @@ function PublicInfoPage({ themeMode, setThemeMode }: {
   );
 }
 
+function LoginRoute() {
+  const { themeMode } = useThemeMode();
+  return <LoginPage themeMode={themeMode} />;
+}
+
+function SignupRoute() {
+  const { themeMode } = useThemeMode();
+  return <SignupPage themeMode={themeMode} />;
+}
+
+function WorkspaceRoute() {
+  const { themeMode, setThemeMode } = useThemeMode();
+  return (
+    <ProtectedRoute themeMode={themeMode}>
+      <WorkspacePage themeMode={themeMode} setThemeMode={setThemeMode} />
+    </ProtectedRoute>
+  );
+}
+
+// react-router-dom v7 Data Router (useBlocker 지원을 위해 모듈 레벨 단 1회 생성)
+const router = createBrowserRouter([
+  {
+    element: <RootLayout />,
+    children: [
+      { path: '/', element: <LandingRoute /> },
+      { path: '/login', element: <LoginRoute /> },
+      { path: '/signup', element: <SignupRoute /> },
+      { path: '/info', element: <PublicInfoRoute /> },
+      { path: '/app', element: <WorkspaceRoute /> },
+      { path: '*', element: <Navigate to="/" replace /> },
+    ],
+  },
+]);
+
+const THEME_STORAGE_KEY = 'novelflow_theme_mode';
+
 export default function App() {
-  const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
+  const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
+    const saved = safeGetItem(THEME_STORAGE_KEY);
+    return saved === 'light' ? 'light' : 'dark';
+  });
+
+  useEffect(() => {
+    safeSetItem(THEME_STORAGE_KEY, themeMode);
+  }, [themeMode]);
 
   return (
     <div className={`w-full min-h-screen font-sans selection:bg-[#5E6AD2]/30 selection:text-white transition-colors duration-300 ${themeMode === 'dark' ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'
       }`}>
-      <AuthProvider>
-        <AlertConfirmProvider>
-          <ErrorBoundary scopeLabel="서비스" isDark={themeMode === 'dark'} showHomeButton>
-            <BrowserRouter>
-              <Suspense fallback={<RouteLoadingFallback isDark={themeMode === 'dark'} />}>
-                <Routes>
-                  {/* 랜딩 메인 */}
-                  <Route
-                    path="/"
-                    element={<LandingPage themeMode={themeMode} setThemeMode={setThemeMode} />}
-                  />
-
-                  {/* 로그인 */}
-                  <Route
-                    path="/login"
-                    element={<LoginPage themeMode={themeMode} />}
-                  />
-
-                  {/* 회원가입 */}
-                  <Route
-                    path="/signup"
-                    element={<SignupPage themeMode={themeMode} />}
-                  />
-
-                  {/* 공개용 서비스 정보 */}
-                  <Route
-                    path="/info"
-                    element={<PublicInfoPage themeMode={themeMode} setThemeMode={setThemeMode} />}
-                  />
-
-                  {/* 워크스페이스 (로그인 필요) */}
-                  <Route
-                    path="/app"
-                    element={
-                      <ProtectedRoute>
-                        <WorkspacePage themeMode={themeMode} />
-                      </ProtectedRoute>
-                    }
-                  />
-
-                  {/* 알 수 없는 경로 → 메인으로 */}
-                  <Route path="*" element={<Navigate to="/" replace />} />
-                </Routes>
-              </Suspense>
-            </BrowserRouter>
-          </ErrorBoundary>
-        </AlertConfirmProvider>
-      </AuthProvider>
+      <ThemeContext.Provider value={{ themeMode, setThemeMode }}>
+        <AuthProvider>
+          <AlertConfirmProvider>
+            <ErrorBoundary scopeLabel="서비스" isDark={themeMode === 'dark'} showHomeButton>
+              <RouterProvider router={router} />
+            </ErrorBoundary>
+          </AlertConfirmProvider>
+        </AuthProvider>
+      </ThemeContext.Provider>
     </div>
   );
 }
