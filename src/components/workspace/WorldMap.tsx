@@ -6463,10 +6463,10 @@ export default function WorldMap({
                         isDark ? 'bg-[#1E1F22] border-white/[0.08] text-white' : 'bg-white border-black/[0.08] text-black'
                       }`}
                     >
-                      <option value="mappin">📍 일반 위치 핀</option>
-                      <option value="castle">🏰 중세 성/수도 요새</option>
-                      <option value="swords">⚔️ 전장/던전 분쟁지</option>
-                      <option value="mountain">🏔️ 산맥/숲 랜드마크</option>
+                      <option value="mappin">일반 위치 핀</option>
+                      <option value="castle">중세 성/수도 요새</option>
+                      <option value="swords">전장/던전 분쟁지</option>
+                      <option value="mountain">산맥/숲 랜드마크</option>
                     </select>
                   </div>
                   <div className="flex flex-col gap-1.5">
@@ -6964,7 +6964,7 @@ export default function WorldMap({
               <span className="hidden sm:inline">미니맵</span>
             </div>
 
-            {/* 📍 기억한 위치 이동 드롭다운 */}
+            {/* 기억한 위치 이동 드롭다운 */}
             <div className="flex items-center gap-1 flex-1 max-w-[150px]">
               <select
                 value=""
@@ -6988,7 +6988,7 @@ export default function WorldMap({
                   <option value="" disabled>항목 없음</option>
                 ) : (
                   <>
-                    <option value="" disabled>📍 기억 위치 선택</option>
+                    <option value="" disabled>기억 위치 선택</option>
                     {savedBookmarks.map(bm => (
                       <option key={bm.id} value={bm.id}>{bm.name}</option>
                     ))}
@@ -7633,7 +7633,7 @@ export default function WorldMap({
         </div>
       )}
 
-      {/* 📍 위치 기억 (북마크/웨이포인트) 추가 모달 창 */}
+      {/* 위치 기억 (북마크/웨이포인트) 추가 모달 창 */}
       {showBookmarkModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
           <div className={`w-96 rounded-2xl border p-6 flex flex-col gap-4 shadow-2xl ${
@@ -7641,7 +7641,7 @@ export default function WorldMap({
           }`}>
             <div className="flex items-center justify-between pb-2 border-b border-gray-500/10">
               <h3 className="text-sm font-bold flex items-center gap-1.5 text-[#7480E2]">
-                <Bookmark className="w-4 h-4" /> 📍 현재 지도 시점 기억
+                <Bookmark className="w-4 h-4" /> 현재 지도 시점 기억
               </h3>
               <button 
                 onClick={() => setShowBookmarkModal(false)}
@@ -7677,7 +7677,7 @@ export default function WorldMap({
                         ...prev,
                         {
                           id: `bm-${Date.now()}`,
-                          name: `📍 ${bookmarkNameInput.trim()}`,
+                          name: bookmarkNameInput.trim(),
                           x: camX,
                           y: camY,
                           zoom,
@@ -7733,7 +7733,7 @@ export default function WorldMap({
                     ...prev,
                     {
                       id: `bm-${Date.now()}`,
-                      name: `📍 ${bookmarkNameInput.trim()}`,
+                      name: bookmarkNameInput.trim(),
                       x: camX,
                       y: camY,
                       zoom,
@@ -7840,7 +7840,7 @@ export default function WorldMap({
               {/* 에러 메시지 표시 */}
               {bgUploadError && (
                 <div className="text-xs font-bold text-red-400 bg-red-500/10 border border-red-500/20 p-2.5 rounded-lg text-center flex items-center justify-center gap-1.5">
-                  <span>⚠️</span> {bgUploadError}
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> {bgUploadError}
                 </div>
               )}
             </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
@@ -41,7 +41,7 @@ import FindReplaceBar from './writingspace/FindReplaceBar';
 import DiffViewPane from './writingspace/DiffViewPane';
 import MainEditorCanvas from './writingspace/MainEditorCanvas';
 import CharacterInlineHoverCard from './writingspace/CharacterInlineHoverCard';
-import CharacterStatusExtractModal from './writingspace/Modals/CharacterStatusExtractModal';
+const CharacterStatusExtractModal = lazy(() => import('./writingspace/Modals/CharacterStatusExtractModal'));
 import type { ApprovedCharacterChangeDraft } from './writingspace/Modals/CharacterStatusExtractModal';
 import TrashModal from './writingspace/Modals/TrashModal';
 import SnapshotHistoryModal from './writingspace/Modals/SnapshotHistoryModal';
@@ -3099,21 +3099,25 @@ export default function WritingSpace(props: WritingSpaceProps) {
       />
 
       {/* 7. AI 아카이브 설정·서사 변화 감지 및 요약 승인 모달 */}
-      <CharacterStatusExtractModal
-        isDark={isDark}
-        isOpen={showCharacterExtractModal}
-        onClose={() => setShowCharacterExtractModal(false)}
-        episodeTitle={activeEpisode?.title || ''}
-        chapterOrder={activeEpisodeIndex}
-        isLoading={isExtractingCharacters}
-        errorMessage={extractErrorMessage}
-        extractionResult={extractionResult}
-        characters={archiveItems}
-        characterHistoryLogs={characterHistoryLogs}
-        cooldownSeconds={extractCooldownSec}
-        onForceReanalyze={() => handleTriggerCharacterExtract(true)}
-        onApproveSelected={handleApproveCharacterChanges}
-      />
+      {showCharacterExtractModal && (
+        <Suspense fallback={null}>
+          <CharacterStatusExtractModal
+            isDark={isDark}
+            isOpen={showCharacterExtractModal}
+            onClose={() => setShowCharacterExtractModal(false)}
+            episodeTitle={activeEpisode?.title || ''}
+            chapterOrder={activeEpisodeIndex}
+            isLoading={isExtractingCharacters}
+            errorMessage={extractErrorMessage}
+            extractionResult={extractionResult}
+            characters={archiveItems}
+            characterHistoryLogs={characterHistoryLogs}
+            cooldownSeconds={extractCooldownSec}
+            onForceReanalyze={() => handleTriggerCharacterExtract(true)}
+            onApproveSelected={handleApproveCharacterChanges}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

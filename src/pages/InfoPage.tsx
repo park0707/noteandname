@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { FileText, ShieldCheck, Cpu, Copyright, X } from 'lucide-react';
+import { FileText, ShieldCheck, Cpu, Copyright, X, AlertTriangle, Mail } from 'lucide-react';
 
 interface InfoPageProps {
   themeMode: 'dark' | 'light';
@@ -293,7 +293,7 @@ function AiContent({ isDark }: { isDark: boolean }) {
       </Section>
 
       <Section title="창작 데이터의 AI 학습 이용" isDark={isDark}>
-        <P>⚠️ <b>중요:</b> 서비스는 회원이 입력한 창작 데이터(프로젝트 내용, 캐릭터 설정, 줄거리 등)를 AI 모델 학습에 사용하지 않습니다.</P>
+        <P className="flex items-start gap-1.5"><AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-1.5" /><span><b>중요:</b> 서비스는 회원이 입력한 창작 데이터(프로젝트 내용, 캐릭터 설정, 줄거리 등)를 AI 모델 학습에 사용하지 않습니다.</span></P>
         <P>AI 기능 제공 시 입력 데이터는 API 호출 처리 목적으로만 사용되며, 외부 AI 제공업체에 전송될 수 있습니다. 해당 제공업체의 데이터 처리 정책을 확인하시기 바랍니다.</P>
       </Section>
 
@@ -342,7 +342,7 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
 
       <Section title="제3자 저작권 침해 신고" isDark={isDark}>
         <P>타인의 저작물이 서비스 내에서 무단으로 이용되고 있다고 판단되는 경우, 아래 이메일로 신고해 주시기 바랍니다. 신고 접수 후 검토하여 적절한 조치를 취합니다.</P>
-        <P>📧 저작권 침해 신고: <b>{EMAIL}</b></P>
+        <P className="flex items-center gap-1.5"><Mail className="w-4 h-4 text-[#7480E2] shrink-0" /><span>저작권 침해 신고: <b>{EMAIL}</b></span></P>
         <P>신고 시 포함 사항: 침해 저작물 정보, 원본 저작물 정보, 권리자 정보, 침해 URL</P>
       </Section>
 
