@@ -591,6 +591,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           {showPrimaryLeftScroll && (
             <button
               type="button"
+              aria-label="왼쪽으로 슬라이드"
               onClick={() => handleScrollPrimaryToolbar('left')}
               className={`absolute left-0 z-20 h-full px-1 flex items-center justify-center backdrop-blur-md transition-opacity ${
                 isDark ? 'bg-[#161719]/90 text-gray-300 hover:text-white' : 'bg-white/90 text-gray-600 hover:text-black'
@@ -913,6 +914,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              aria-label="굵게"
               aria-pressed={Boolean(activeFormats?.isBold)}
               onClick={() => execFormat('bold')}
               onMouseDown={e => e.preventDefault()}
@@ -923,6 +925,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </button>
             <button
               type="button"
+              aria-label="기울임"
               aria-pressed={Boolean(activeFormats?.isItalic)}
               onClick={() => execFormat('italic')}
               onMouseDown={e => e.preventDefault()}
@@ -933,6 +936,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </button>
             <button
               type="button"
+              aria-label="밑줄"
               aria-pressed={Boolean(activeFormats?.isUnderline)}
               onClick={() => execFormat('underline')}
               onMouseDown={e => e.preventDefault()}
@@ -943,6 +947,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </button>
             <button
               type="button"
+              aria-label="취소선"
               aria-pressed={Boolean(activeFormats?.isStrike)}
               onClick={() => execFormat('strikeThrough')}
               onMouseDown={e => e.preventDefault()}
@@ -959,6 +964,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              aria-label="왼쪽 정렬"
               aria-pressed={activeFormats?.textAlign === 'left'}
               onClick={() => execFormat('justifyLeft')}
               onMouseDown={e => e.preventDefault()}
@@ -969,6 +975,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </button>
             <button
               type="button"
+              aria-label="가운데 정렬"
               aria-pressed={activeFormats?.textAlign === 'center'}
               onClick={() => execFormat('justifyCenter')}
               onMouseDown={e => e.preventDefault()}
@@ -979,6 +986,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </button>
             <button
               type="button"
+              aria-label="오른쪽 정렬"
               aria-pressed={activeFormats?.textAlign === 'right'}
               onClick={() => execFormat('justifyRight')}
               onMouseDown={e => e.preventDefault()}
@@ -989,6 +997,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </button>
             <button
               type="button"
+              aria-label="양쪽 정렬"
               aria-pressed={activeFormats?.textAlign === 'justify'}
               onClick={() => execFormat('justifyFull')}
               onMouseDown={e => e.preventDefault()}
@@ -1005,6 +1014,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              aria-label="들여쓰기"
               disabled={activeFormats ? !activeFormats.canIndent : false}
               onClick={() => execFormat('indent')}
               onMouseDown={e => e.preventDefault()}
@@ -1015,6 +1025,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </button>
             <button
               type="button"
+              aria-label="내어쓰기"
               disabled={activeFormats ? !activeFormats.canOutdent : false}
               onClick={() => execFormat('outdent')}
               onMouseDown={e => e.preventDefault()}
@@ -1033,6 +1044,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             <div className="relative shrink-0">
               <button
                 type="button"
+                aria-label="글자 색상"
                 aria-pressed={Boolean(activeFormats?.currentColor)}
                 onMouseDown={e => e.preventDefault()}
                 onClick={(e) => {
@@ -1125,6 +1137,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             <div className="relative shrink-0">
               <button
                 type="button"
+                aria-label="형광펜 효과"
                 aria-pressed={Boolean(activeFormats?.currentBgColor)}
                 onMouseDown={e => e.preventDefault()}
                 onClick={(e) => {
@@ -1205,6 +1218,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           {showPrimaryRightScroll && (
             <button
               type="button"
+              aria-label="오른쪽으로 슬라이드"
               onClick={() => handleScrollPrimaryToolbar('right')}
               className={`absolute right-0 z-20 h-full px-1 flex items-center justify-center backdrop-blur-md transition-opacity ${
                 isDark ? 'bg-[#161719]/90 text-gray-300 hover:text-white' : 'bg-white/90 text-gray-600 hover:text-black'
@@ -1234,6 +1248,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             />
           )}
           <button
+            type="button"
+            aria-label="찾기 및 바꾸기"
             onClick={() => {
               setShowFindReplace(!showFindReplace);
             }}
@@ -1250,6 +1266,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           </button>
 
           <button
+            type="button"
+            aria-label={isFocusMode ? "집중 모드 종료" : "집중 모드 시작"}
             onClick={() => setIsFocusMode(!isFocusMode)}
             title={isFocusMode ? "집중 모드 종료" : "집중 모드 시작"}
             className={`p-1.5 rounded-lg border transition-all duration-150 ${isFocusMode
@@ -1264,6 +1282,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
           <div className="relative shrink-0" ref={statsDropdownRef}>
             <button
+              type="button"
+              aria-label="자수 통계 및 목표 글자수"
               onClick={() => {
                 if (!showStatsDropdown && statsDropdownRef.current) {
                   const rect = statsDropdownRef.current.getBoundingClientRect();
@@ -1393,6 +1413,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           {/* 좌측 슬라이드 이동 버튼 */}
           {showLeftScroll && (
             <button
+              type="button"
+              aria-label="왼쪽으로 슬라이드"
               onClick={() => handleScrollSecondaryToolbar('left')}
               className={`absolute left-0 z-20 h-full px-1 flex items-center justify-center backdrop-blur-md transition-opacity ${
                 isDark ? 'bg-[#161719]/90 text-gray-300 hover:text-white' : 'bg-white/90 text-gray-600 hover:text-black'
@@ -1421,6 +1443,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
+                  aria-label="실행 취소"
                   disabled={activeFormats ? !activeFormats.canUndo : false}
                   onClick={() => execFormat('undo')}
                   onMouseDown={e => e.preventDefault()}
@@ -1431,6 +1454,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                 </button>
                 <button
                   type="button"
+                  aria-label="다시 실행"
                   disabled={activeFormats ? !activeFormats.canRedo : false}
                   onClick={() => execFormat('redo')}
                   onMouseDown={e => e.preventDefault()}
@@ -1572,6 +1596,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               {/* 복선 관리 드롭다운 */}
               <div className="relative flex items-center shrink-0" ref={foreshadowingDropdownRef}>
                 <button
+                  type="button"
                   onClick={() => {
                     if (!showForeshadowingDropdown && foreshadowingDropdownRef.current) {
                       const rect = foreshadowingDropdownRef.current.getBoundingClientRect();
@@ -1616,6 +1641,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                       }`}
                     >
                       <button
+                        type="button"
                         onClick={() => {
                           setShowForeshadowingDropdown(false);
                           setShowPlantModal(true);
@@ -1628,6 +1654,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         <span>복선 설치</span>
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           setShowForeshadowingDropdown(false);
                           setShowResolveModal(true);
@@ -1640,6 +1667,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         <span>복선 회수</span>
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           setShowForeshadowingDropdown(false);
                           setShowForeshadowingListModal(true);
@@ -1828,6 +1856,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           {/* 우측 슬라이드 이동 버튼 */}
           {showRightScroll && (
             <button
+              type="button"
+              aria-label="오른쪽으로 슬라이드"
               onClick={() => handleScrollSecondaryToolbar('right')}
               className={`absolute right-0 z-20 h-full px-1 flex items-center justify-center backdrop-blur-md transition-opacity ${
                 isDark ? 'bg-[#161719]/90 text-gray-300 hover:text-white' : 'bg-white/90 text-gray-600 hover:text-black'

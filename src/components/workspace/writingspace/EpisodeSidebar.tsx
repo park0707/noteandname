@@ -743,6 +743,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                         <span>아래로 이동</span>
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setContextMenuId(null);
@@ -756,6 +757,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                         <>
                           <div className={`border-t my-1 ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`} />
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleAddNewItem(ep.id, false);
@@ -766,6 +768,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                             새 문서
                           </button>
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleAddNewItem(ep.id, true);
@@ -778,6 +781,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                           <div className={`border-t my-1 ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`} />
 
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               setImportTargetParentId(ep.id);
@@ -984,6 +988,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                         }`}
                       >
                         <button
+                          type="button"
                           onClick={() => {
                             handleAddNewItem(null, false);
                             setShowAddMenu(false);
@@ -993,6 +998,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                           새 문서
                         </button>
                         <button
+                          type="button"
                           onClick={() => {
                             handleAddNewItem(null, true);
                             setShowAddMenu(false);
@@ -1003,6 +1009,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                         </button>
                         <div className={`border-t my-1 ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`} />
                         <button
+                          type="button"
                           onClick={() => {
                             setImportTargetParentId(null);
                             setShowLocalImportModal(true);
@@ -1027,6 +1034,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
           <div className={`p-3 border-t flex flex-col gap-1 shrink-0 ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
             <button
+              type="button"
               onClick={() => setShowTrashModal(true)}
               className={`w-full py-2 px-3 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition-colors ${isDark ? 'text-gray-400 hover:bg-white/[0.03] hover:text-white' : 'text-gray-600 hover:bg-black/[0.03] hover:text-[#121316]'
                 }`}
@@ -1040,6 +1048,8 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
       {!isFocusMode && (
         <button
+          type="button"
+          aria-label={innerSidebarCollapsed ? "문서 목록 열기" : "문서 목록 닫기"}
           onClick={() => setInnerSidebarCollapsed(!innerSidebarCollapsed)}
           style={
             !innerSidebarCollapsed && isCompactOverlay

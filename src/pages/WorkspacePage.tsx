@@ -2428,9 +2428,14 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           try {
             const localRaw = localStorage.getItem(nodesKey);
             if (localRaw) {
-              (JSON.parse(localRaw) as Node[]).forEach(n => {
-                localNodeMap[n.id] = n;
-              });
+              const parsedLocalNodes = JSON.parse(localRaw);
+              if (Array.isArray(parsedLocalNodes)) {
+                (parsedLocalNodes as Node[]).forEach(n => {
+                  if (n && typeof n.id === 'string') {
+                    localNodeMap[n.id] = n;
+                  }
+                });
+              }
             }
           } catch {
             localNodeMap = {};
@@ -2547,7 +2552,14 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         const saved = localStorage.getItem(nodesKey);
         if (saved) {
           try {
-            setRelationNodes(JSON.parse(saved));
+            const parsedNodes = JSON.parse(saved);
+            setRelationNodes(
+              Array.isArray(parsedNodes)
+                ? (parsedNodes as Node[]).filter(
+                    (n): n is Node => Boolean(n && typeof n === 'object' && typeof n.id === 'string')
+                  )
+                : []
+            );
           } catch (e) {
             console.error(e);
             setRelationNodes([]);

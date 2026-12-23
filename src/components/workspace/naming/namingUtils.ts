@@ -515,7 +515,9 @@ export function getSavedNameBank(projectId: string): NameBankItem[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(`novelflow_name_bank_${projectId}`);
-    return raw ? JSON.parse(raw) : [];
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }

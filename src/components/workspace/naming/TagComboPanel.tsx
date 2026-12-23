@@ -53,7 +53,9 @@ export const TagComboPanel: React.FC<TagComboPanelProps> = React.memo(({
   const [savedPresets, setSavedPresets] = useState<NamingPreset[]>(() => {
     try {
       const stored = localStorage.getItem('novelflow_naming_presets');
-      return stored ? JSON.parse(stored) : [];
+      if (!stored) return [];
+      const parsed = JSON.parse(stored);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }

@@ -16,7 +16,7 @@ export default function CreateProjectModal({ themeMode, onClose, onSubmit }: Cre
 
   // ESC 키로 닫기
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) onClose(); };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
@@ -39,17 +39,24 @@ export default function CreateProjectModal({ themeMode, onClose, onSubmit }: Cre
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
 
       {/* 모달 카드 */}
-      <div className={`relative w-full max-w-md mx-4 rounded-2xl border shadow-2xl ${
-        isDark ? 'bg-[#0D0E11] border-white/[0.08]' : 'bg-white border-black/[0.08]'
-      }`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="create-project-modal-title"
+        className={`relative w-full max-w-md mx-4 rounded-2xl border shadow-2xl ${
+          isDark ? 'bg-[#0D0E11] border-white/[0.08]' : 'bg-white border-black/[0.08]'
+        }`}
+      >
         {/* 헤더 */}
         <div className={`flex items-center justify-between px-6 py-5 border-b ${
           isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'
         }`}>
-          <h2 className={`font-heading font-bold text-lg ${isDark ? 'text-white' : 'text-[#121316]'}`}>
+          <h2 id="create-project-modal-title" className={`font-heading font-bold text-lg ${isDark ? 'text-white' : 'text-[#121316]'}`}>
             새 프로젝트
           </h2>
           <button
+            type="button"
+            aria-label="닫기"
             onClick={onClose}
             className={`p-1.5 rounded-lg transition-colors ${
               isDark

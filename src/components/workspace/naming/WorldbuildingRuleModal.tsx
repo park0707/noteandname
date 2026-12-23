@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import type { EraType, SocialClassType, WorldbuildingRuleTag } from '../types';
 import { ERA_LIST, DYNAMIC_ERA_REGIONS } from '../../../data/tag_taxonomy_seeds';
@@ -25,6 +25,17 @@ export const WorldbuildingRuleModal: React.FC<WorldbuildingRuleModalProps> = ({
   const [customRulesPrompt, setCustomRulesPrompt] = useState('');
   const [requiredSyllablesInput, setRequiredSyllablesInput] = useState('');
   const [forbiddenSyllablesInput, setForbiddenSyllablesInput] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -65,17 +76,28 @@ export const WorldbuildingRuleModal: React.FC<WorldbuildingRuleModalProps> = ({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-      <div className="w-full max-w-lg bg-[#121318] border border-slate-800 rounded-2xl p-6 space-y-5 shadow-2xl overflow-y-auto max-h-[90vh]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="worldbuilding-rule-modal-title"
+        className="w-full max-w-lg bg-[#121318] border border-slate-800 rounded-2xl p-6 space-y-5 shadow-2xl overflow-y-auto max-h-[90vh]"
+      >
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <div className="flex items-center space-x-2">
             <FolderPlus className="w-5 h-5 text-purple-400" />
-            <h3 className="text-base font-bold text-slate-100">
+            <h3 id="worldbuilding-rule-modal-title" className="text-base font-bold text-slate-100">
               세계관 고유 명명 규칙 태그 등록
             </h3>
           </div>
           <button
             type="button"
+            aria-label="닫기"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
           >

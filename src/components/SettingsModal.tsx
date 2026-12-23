@@ -291,7 +291,7 @@ export default function SettingsModal({
                           <Moon className="w-4 h-4 shrink-0" />
                           <div className="text-left">
                             <p className="text-xs font-bold">다크 모드</p>
-                            <p className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
+                            <p className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
                               야간 집중 집필용
                             </p>
                           </div>
@@ -310,7 +310,7 @@ export default function SettingsModal({
                           <Sun className="w-4 h-4 shrink-0" />
                           <div className="text-left">
                             <p className="text-xs font-bold">라이트 모드</p>
-                            <p className={`text-[11px] ${isDark ? 'text-[#71717A]' : 'text-[#55555A]'}`}>
+                            <p className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
                               주간 밝은 종이 느낌
                             </p>
                           </div>
@@ -530,7 +530,7 @@ export default function SettingsModal({
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className={`text-[11px] mr-1 ${isDark ? 'text-[#71717A]' : 'text-[#71717A]'}`}>
+                          <span className={`text-[11px] mr-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
                             빠른 설정:
                           </span>
                           {TARGET_WORD_COUNT_PRESETS.map(preset => {
@@ -556,7 +556,7 @@ export default function SettingsModal({
                       </div>
                     )}
 
-                    <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#71717A]' : 'text-[#71717A]'}`}>
+                    <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
                       자동 버전 스냅샷 주기 및 글자 수 조건은 작품별로 관리되며, 집필실 상단 툴바의{' '}
                       <span className="font-semibold">버전 스냅샷 → 자동 저장 설정</span>에서 변경할 수 있습니다.
                     </p>

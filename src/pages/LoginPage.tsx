@@ -119,7 +119,11 @@ export default function LoginPage({ themeMode }: AuthPageProps) {
           {error && (
             <p
               role="alert"
-              className="text-xs text-red-400 bg-red-400/10 border border-red-400/20 px-3 py-2.5 rounded-lg mb-4 leading-relaxed"
+              className={`text-xs border px-3 py-2.5 rounded-lg mb-4 leading-relaxed ${
+                isDark
+                  ? 'text-red-400 bg-red-400/10 border-red-400/20'
+                  : 'text-red-700 bg-red-50 border-red-200'
+              }`}
             >
               {error}
             </p>
@@ -172,11 +176,25 @@ export default function LoginPage({ themeMode }: AuthPageProps) {
 
           <p className={`text-center text-xs leading-relaxed mt-8 pt-2 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
             최초 소셜 로그인 시 별도 절차 없이 자동으로 가입되며, 로그인 시{' '}
-            <Link to="/info?tab=terms" className="text-[#5E6AD2] font-semibold hover:text-[#7480E2] transition-colors underline underline-offset-2">
+            <Link
+              to="/info?tab=terms"
+              className={`font-semibold transition-colors underline underline-offset-2 ${
+                isDark
+                  ? 'text-[#7E8AF2] hover:text-[#9AA4F8]'
+                  : 'text-[#434FB8] hover:text-[#35409C]'
+              }`}
+            >
               이용약관
             </Link>
             {' '}및{' '}
-            <Link to="/info?tab=privacy" className="text-[#5E6AD2] font-semibold hover:text-[#7480E2] transition-colors underline underline-offset-2">
+            <Link
+              to="/info?tab=privacy"
+              className={`font-semibold transition-colors underline underline-offset-2 ${
+                isDark
+                  ? 'text-[#7E8AF2] hover:text-[#9AA4F8]'
+                  : 'text-[#434FB8] hover:text-[#35409C]'
+              }`}
+            >
               개인정보처리방침
             </Link>
             에 동의하게 됩니다.

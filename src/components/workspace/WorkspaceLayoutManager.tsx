@@ -327,6 +327,7 @@ function PanelRenderer(props: PanelRendererProps) {
           {/* 분할 드롭다운 */}
           <div className="relative shrink-0" ref={dropdownRef}>
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 handlePanelClick();
@@ -353,6 +354,7 @@ function PanelRenderer(props: PanelRendererProps) {
                 }`}
               >
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onSplit(panel.id, 'row', 'second');
@@ -366,6 +368,7 @@ function PanelRenderer(props: PanelRendererProps) {
                   <span>우측 분할</span>
                 </button>
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onSplit(panel.id, 'col', 'second');
@@ -379,6 +382,7 @@ function PanelRenderer(props: PanelRendererProps) {
                   <span>하단 분할</span>
                 </button>
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onSplit(panel.id, 'row', 'first');
@@ -392,6 +396,7 @@ function PanelRenderer(props: PanelRendererProps) {
                   <span>좌측 분할</span>
                 </button>
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onSplit(panel.id, 'col', 'first');
@@ -411,6 +416,8 @@ function PanelRenderer(props: PanelRendererProps) {
           {/* 닫기 버튼 */}
           {showCloseButton && (
             <button
+              type="button"
+              aria-label="화면 닫기"
               onClick={(e) => {
                 e.stopPropagation();
                 onClose(panel.id);

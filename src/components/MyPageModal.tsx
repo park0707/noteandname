@@ -140,7 +140,7 @@ export default function MyPageModal({ themeMode, onClose, onBeforeSignOut }: MyP
   // ESC 키 누르면 모달 닫기
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !e.isComposing) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -155,17 +155,24 @@ export default function MyPageModal({ themeMode, onClose, onBeforeSignOut }: MyP
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
 
       {/* 모달 박스 */}
-      <div className={`relative w-full max-w-md mx-4 rounded-2xl border shadow-2xl overflow-hidden ${
-        isDark ? 'bg-[#0D0E11] border-white/[0.08]' : 'bg-white border-black/[0.08]'
-      }`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mypage-modal-title"
+        className={`relative w-full max-w-md mx-4 rounded-2xl border shadow-2xl overflow-hidden ${
+          isDark ? 'bg-[#0D0E11] border-white/[0.08]' : 'bg-white border-black/[0.08]'
+        }`}
+      >
         {/* 헤더 */}
         <div className={`flex items-center justify-between px-6 py-5 border-b ${
           isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'
         }`}>
-          <h2 className={`font-heading font-bold text-lg ${isDark ? 'text-white' : 'text-[#121316]'}`}>
+          <h2 id="mypage-modal-title" className={`font-heading font-bold text-lg ${isDark ? 'text-white' : 'text-[#121316]'}`}>
             마이페이지
           </h2>
           <button
+            type="button"
+            aria-label="닫기"
             onClick={onClose}
             className={`p-1.5 rounded-lg transition-colors ${
               isDark
@@ -191,6 +198,7 @@ export default function MyPageModal({ themeMode, onClose, onBeforeSignOut }: MyP
           isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'
         }`}>
           <button
+            type="button"
             onClick={onClose}
             className={`px-4 py-2 rounded-lg text-xs font-semibold border transition-all duration-150 ${
               isDark

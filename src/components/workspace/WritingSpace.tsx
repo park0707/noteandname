@@ -1427,22 +1427,45 @@ export default function WritingSpace(props: WritingSpaceProps) {
         handleManualSaveRef.current();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === 'f' || e.code === 'KeyF')
+      ) {
         e.preventDefault();
         setShowFindReplace(true);
         setIsReplaceMode(false);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === 'h' || e.code === 'KeyH')
+      ) {
         e.preventDefault();
         setShowFindReplace(true);
         setIsReplaceMode(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        (e.key.toLowerCase() === 'z' || e.code === 'KeyZ')
+      ) {
         const isInputElement = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
         if (isInputElement) return;
         if (isDiffModeRef.current || !activeEpisodeRef.current) return;
         const currentEditor = tiptapEditorRef.current;
         if (currentEditor && !currentEditor.isDestroyed) {
-          // TipTap 본문 포커스 중에는 내장 UndoRedo 키맵이 네이티브로 처리 (이중 Undo 및 IME 간섭 방지)
-          if (currentEditor.isFocused) return;
+          if (currentEditor.isFocused) {
+            // TipTap 내장 키맵이 이미 처리했거나, IME 조합 중이거나, 표준 영문 'z' 키(내장 키맵 담당)인 경우 이중 실행 방지
+            if (e.defaultPrevented || e.isComposing || e.key.toLowerCase() === 'z') return;
+            e.preventDefault();
+            if (e.shiftKey) {
+              currentEditor.chain().focus().redo().run();
+            } else {
+              currentEditor.chain().focus().undo().run();
+            }
+            return;
+          }
           e.preventDefault();
           if (e.shiftKey) {
             currentEditor.chain().focus().redo().run();
@@ -1457,13 +1480,24 @@ export default function WritingSpace(props: WritingSpaceProps) {
         } else {
           undoRef.current(() => handleContentInputRef.current());
         }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === 'y' || e.code === 'KeyY')
+      ) {
         const isInputElement = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
         if (isInputElement) return;
         if (isDiffModeRef.current || !activeEpisodeRef.current) return;
         const currentEditor = tiptapEditorRef.current;
         if (currentEditor && !currentEditor.isDestroyed) {
-          if (currentEditor.isFocused) return;
+          if (currentEditor.isFocused) {
+            // TipTap 내장 키맵이 이미 처리했거나, IME 조합 중이거나, 표준 영문 'y' 키(내장 키맵 담당)인 경우 이중 실행 방지
+            if (e.defaultPrevented || e.isComposing || e.key.toLowerCase() === 'y') return;
+            e.preventDefault();
+            currentEditor.chain().focus().redo().run();
+            return;
+          }
           e.preventDefault();
           currentEditor.chain().focus().redo().run();
           return;

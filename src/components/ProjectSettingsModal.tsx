@@ -76,6 +76,9 @@ export default function ProjectSettingsModal({
 
       {/* 모달 카드 */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="project-settings-modal-title"
         className={`relative w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${
           isDark ? 'bg-[#0D0E11] border-white/[0.08] text-[#EDEDEF]' : 'bg-white border-black/[0.08] text-[#121316]'
         }`}
@@ -86,12 +89,13 @@ export default function ProjectSettingsModal({
             isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'
           }`}
         >
-          <h2 className="font-heading font-bold text-base flex items-center gap-2">
+          <h2 id="project-settings-modal-title" className="font-heading font-bold text-base flex items-center gap-2">
             <Settings className="w-4 h-4 text-[#5E6AD2]" />
             <span>작품 설정</span>
           </h2>
           <button
             type="button"
+            aria-label="닫기"
             onClick={onClose}
             className={`p-1.5 rounded-lg transition-colors ${
               isDark

@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { X, Scale, AlertTriangle, CheckCircle, Search, Sliders, ArrowRight, BellOff, Bell } from 'lucide-react';
 import type { ArchiveItem } from '../types';
 import { decomposeHangeul, calculateSimilarity } from '../utils';
@@ -27,6 +27,17 @@ export default function JamoSimilarityReportModal({
   
   // 실시간 직접 검사 입력 이름
   const [testInputName, setTestInputName] = useState<string>('');
+
+  // ESC 키로 모달 닫기
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   // 아카이브 항목 간 전수 유사도 비교 연산 (상위 N개 유사 쌍 탐색)
   const similarPairs = useMemo(() => {
@@ -58,10 +69,20 @@ export default function JamoSimilarityReportModal({
   }, [archiveItems, threshold]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
-      <div className={`w-full max-w-4xl max-h-[85vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden transition-colors ${
-        isDark ? 'bg-[#111216] border-white/[0.1] text-[#EDEDEF]' : 'bg-white border-black/[0.1] text-[#121316]'
-      }`}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="jamo-similarity-modal-title"
+        className={`w-full max-w-4xl max-h-[85vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden transition-colors ${
+          isDark ? 'bg-[#111216] border-white/[0.1] text-[#EDEDEF]' : 'bg-white border-black/[0.1] text-[#121316]'
+        }`}
+      >
         {/* 상단 헤더 */}
         <div className={`px-6 py-4 border-b flex items-center justify-between shrink-0 ${
           isDark ? 'border-white/[0.08]' : 'border-black/[0.08]'
@@ -71,7 +92,7 @@ export default function JamoSimilarityReportModal({
               <Scale className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-lg font-bold flex items-center gap-2">
+              <h2 id="jamo-similarity-modal-title" className="text-lg font-bold flex items-center gap-2">
                 <span>아카이브 자모 유사도 분석</span>
                 <span className={`text-xs px-2.5 py-0.5 rounded-full font-semibold ${
                   similarPairs.length > 0
@@ -88,6 +109,8 @@ export default function JamoSimilarityReportModal({
           </div>
 
           <button
+            type="button"
+            aria-label="닫기"
             onClick={onClose}
             className={`p-2 rounded-xl border transition-all ${
               isDark ? 'border-white/[0.08] hover:bg-white/[0.08] text-[#A1A1AA]' : 'border-black/[0.08] hover:bg-black/[0.05] text-[#55555A]'
@@ -104,6 +127,7 @@ export default function JamoSimilarityReportModal({
           {/* 탭 버튼 */}
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setActiveTab('report')}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                 activeTab === 'report'
@@ -115,6 +139,7 @@ export default function JamoSimilarityReportModal({
               <span>유사 이름 탐색 리포트 ({similarPairs.length})</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('test')}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                 activeTab === 'test'
@@ -187,6 +212,7 @@ export default function JamoSimilarityReportModal({
                       <div className="flex-1 flex flex-wrap items-center gap-3 min-w-0">
                         {/* Target A */}
                         <button
+                          type="button"
                           onClick={() => {
                             onSelectItem(pair.itemA);
                             onClose();
@@ -216,6 +242,7 @@ export default function JamoSimilarityReportModal({
 
                         {/* Target B */}
                         <button
+                          type="button"
                           onClick={() => {
                             onSelectItem(pair.itemB);
                             onClose();
@@ -296,6 +323,7 @@ export default function JamoSimilarityReportModal({
                   />
                   {testInputName && (
                     <button
+                      type="button"
                       onClick={() => setTestInputName('')}
                       className="px-3 py-2.5 text-xs text-gray-400 hover:text-white"
                     >
