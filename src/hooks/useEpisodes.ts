@@ -6,6 +6,11 @@ import { safeSetItem, notifyStorageQuotaExceeded } from '../lib/safeStorage';
 import { useAuth } from '../context/AuthContext';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 import { getRecursiveDescendants } from '../components/workspace/utils';
+import {
+  readCachedEpisodeNamingConfig,
+  resolveNextEpisodeTitle,
+  saveUserEpisodeNamingConfig,
+} from '../lib/episodeNaming';
 
 export interface UseEpisodesOptions {
   onEnsureEpisodesPersisted?: (episodeIds?: string[]) => Promise<boolean>;
@@ -155,19 +160,12 @@ export function useEpisodes(
         title = `새 폴더 ${maxNum + 1}`;
       }
     } else {
-      let maxEpisodeNum = 0;
-      episodes.forEach(ep => {
-        if (!ep.isFolder) {
-          const match = ep.title.match(/(?:제\s*)?(\d+)\s*화/);
-          if (match) {
-            const num = parseInt(match[1], 10);
-            if (num > maxEpisodeNum) {
-              maxEpisodeNum = num;
-            }
-          }
-        }
-      });
-      title = `제 ${maxEpisodeNum + 1}화: 제목 없음`;
+      const namingConfig = readCachedEpisodeNamingConfig(userId);
+      const resolved = resolveNextEpisodeTitle(episodes, namingConfig);
+      title = resolved.title;
+      if (resolved.shouldPersistConfig) {
+        void saveUserEpisodeNamingConfig(userId, resolved.nextConfig);
+      }
     }
 
     const newItem: Episode = {
@@ -188,7 +186,7 @@ export function useEpisodes(
     if (parentId) {
       setExpandedFolderIds(prev => prev.includes(parentId) ? prev : [...prev, parentId]);
     }
-  }, [selectedProject.id, episodes, setEpisodes, setSelectedEpisodeId]);
+  }, [selectedProject.id, userId, episodes, setEpisodes, setSelectedEpisodeId]);
 
   // 4. 에피소드 제목 수정
   const handleTitleChange = useCallback((newTitle: string) => {

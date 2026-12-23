@@ -207,7 +207,7 @@ export function sanitizeZipPathSegment(raw: string | null | undefined, fallback:
 export interface ProjectZipBackupOptions {
   projectName?: string;
   episodes: Episode[];
-  format: 'txt' | 'md';
+  format: 'txt' | 'md' | 'docx';
   liveEpisodeOverride?: {
     id: string;
     title?: string;
@@ -226,6 +226,11 @@ interface OrderedZipEntry {
   folderSegments: string[];
 }
 
+interface CollectedZipStructure {
+  entries: OrderedZipEntry[];
+  folderPaths: string[][];
+}
+
 function sortEpisodesInLevel(items: Episode[]): Episode[] {
   return [...items].sort((a, b) => {
     if (a.isFolder && !b.isFolder) return -1;
@@ -237,7 +242,7 @@ function sortEpisodesInLevel(items: Episode[]): Episode[] {
   });
 }
 
-function collectOrderedActiveEpisodesWithFolders(episodes: Episode[]): OrderedZipEntry[] {
+function collectOrderedActiveEpisodesWithFolders(episodes: Episode[]): CollectedZipStructure {
   const activeItems = episodes.filter(ep => !ep.deletedAt);
   const activeFolderById: { [id: string]: Episode } = {};
   activeItems.forEach(item => {
@@ -249,6 +254,7 @@ function collectOrderedActiveEpisodesWithFolders(episodes: Episode[]): OrderedZi
   const visitedFolders = new Set<string>();
   const visitedDocIds = new Set<string>();
   const orderedEntries: OrderedZipEntry[] = [];
+  const orderedFolderPaths: string[][] = [];
   // 루트 레벨 일반 폴더와 순환 구제 폴더가 동일 이름으로 병합되지 않도록 공용 Set 사용
   const rootUsedFolderNames = new Set<string>();
 
@@ -284,7 +290,9 @@ function collectOrderedActiveEpisodesWithFolders(episodes: Episode[]): OrderedZi
         if (visitedFolders.has(item.id)) return;
         visitedFolders.add(item.id);
         const uniqueFolder = getUniqueFolderName(item.title, usedFolderNames);
-        traverse(item.id, [...folderSegments, uniqueFolder]);
+        const nextSegments = [...folderSegments, uniqueFolder];
+        orderedFolderPaths.push(nextSegments);
+        traverse(item.id, nextSegments);
       } else {
         if (visitedDocIds.has(item.id)) return;
         visitedDocIds.add(item.id);
@@ -306,7 +314,9 @@ function collectOrderedActiveEpisodesWithFolders(episodes: Episode[]): OrderedZi
     if (visitedFolders.has(folder.id)) return;
     visitedFolders.add(folder.id);
     const uniqueFolder = getUniqueFolderName(folder.title, rootUsedFolderNames);
-    traverse(folder.id, [uniqueFolder]);
+    const rescuedSegments = [uniqueFolder];
+    orderedFolderPaths.push(rescuedSegments);
+    traverse(folder.id, rescuedSegments);
   });
 
   const unvisitedDocs = sortEpisodesInLevel(
@@ -321,19 +331,22 @@ function collectOrderedActiveEpisodesWithFolders(episodes: Episode[]): OrderedZi
     });
   });
 
-  return orderedEntries;
+  return {
+    entries: orderedEntries,
+    folderPaths: orderedFolderPaths,
+  };
 }
 
 /**
- * fflate (MIT)을 동적 import하여 현재 프로젝트의 모든 활성 회차를
- * 폴더 계층 및 순번 구조 그대로 .txt 또는 .md ZIP 아카이브로 생성합니다.
+ * fflate (MIT)을 동적 import하여 현재 프로젝트의 모든 활성 회차와 폴더(빈 폴더 포함)를
+ * 폴더 계층 및 순번 구조 그대로 .txt / .md / .docx ZIP 아카이브로 생성합니다.
  */
 export async function exportProjectEpisodesToZipBlob(
   options: ProjectZipBackupOptions
 ): Promise<ProjectZipBackupResult> {
   const { projectName, episodes, format, liveEpisodeOverride } = options;
 
-  const orderedEntries = collectOrderedActiveEpisodesWithFolders(episodes);
+  const { entries: orderedEntries, folderPaths } = collectOrderedActiveEpisodesWithFolders(episodes);
   const now = new Date();
   const dateStamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
     now.getDate()
@@ -345,7 +358,7 @@ export async function exportProjectEpisodesToZipBlob(
   const rawZipBaseName = `${safeProjectName}_백업_${dateStamp}_${format.toUpperCase()}`;
   const suggestedFileName = `${sanitizeExportFileName(rawZipBaseName, `Novelflow_백업_${dateStamp}_${format.toUpperCase()}`)}.zip`;
 
-  if (orderedEntries.length === 0) {
+  if (orderedEntries.length === 0 && folderPaths.length === 0) {
     return {
       blob: new Blob([], { type: 'application/zip' }),
       exportedCount: 0,
@@ -353,25 +366,45 @@ export async function exportProjectEpisodesToZipBlob(
     };
   }
 
-  const [{ zipSync, strToU8 }, turndown] = await Promise.all([
+  const [{ zipSync, strToU8 }, turndown, docxModule] = await Promise.all([
     import('fflate'),
     format === 'md' ? createConfiguredTurndownService() : Promise.resolve(null),
+    format === 'docx' ? import('docx') : Promise.resolve(null),
   ]);
 
-  const padWidth = Math.max(2, String(orderedEntries.length).length);
-  const extension = format === 'md' ? 'md' : 'txt';
+  const padWidth = Math.max(2, String(Math.max(1, orderedEntries.length)).length);
+  const extension = format === 'md' ? 'md' : format === 'docx' ? 'docx' : 'txt';
   const usedPathsLower = new Set<string>();
-  // 모든 디렉터리 접두 경로도 충돌 검사 집합에 등록해 파일명과 폴더명 동일 충돌 원천 차단
+  const zipInput: Record<string, Uint8Array | [Uint8Array, { level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 }]> = {};
+
+  // 모든 활성 폴더(빈 폴더 및 중첩 폴더 포함)에 표준 ZIP 디렉터리 엔트리(Store, level 0) 명시 기록
+  folderPaths.forEach(segments => {
+    let acc = '';
+    segments.forEach(seg => {
+      acc = acc ? `${acc}/${seg}` : seg;
+      const lower = acc.toLowerCase();
+      if (!usedPathsLower.has(lower)) {
+        usedPathsLower.add(lower);
+        zipInput[`${acc}/`] = [new Uint8Array(0), { level: 0 }];
+      }
+    });
+  });
+
+  // 혹시 문서 경로에만 존재하는 상위 폴더가 있다면 동일하게 충돌 방지 집합에 등록
   orderedEntries.forEach(entry => {
     let acc = '';
     entry.folderSegments.forEach(seg => {
       acc = acc ? `${acc}/${seg}` : seg;
-      usedPathsLower.add(acc.toLowerCase());
+      const lower = acc.toLowerCase();
+      if (!usedPathsLower.has(lower)) {
+        usedPathsLower.add(lower);
+        zipInput[`${acc}/`] = [new Uint8Array(0), { level: 0 }];
+      }
     });
   });
-  const zipInput: Record<string, Uint8Array> = {};
 
-  orderedEntries.forEach((entry, index) => {
+  for (let index = 0; index < orderedEntries.length; index += 1) {
+    const entry = orderedEntries[index];
     const isLiveOverride =
       Boolean(liveEpisodeOverride) && liveEpisodeOverride?.id === entry.episode.id;
     const rawTitle =
@@ -396,34 +429,36 @@ export async function exportProjectEpisodesToZipBlob(
     }
     usedPathsLower.add(filePath.toLowerCase());
 
-    let fileContent: string;
-    if (format === 'md' && turndown) {
+    if (format === 'docx' && docxModule) {
+      const docxBlob = await buildDocxBlobWithModule(docxModule, rawTitle, rawHtml);
+      zipInput[filePath] = [new Uint8Array(await docxBlob.arrayBuffer()), { level: 0 }];
+    } else if (format === 'md' && turndown) {
       const safeHtml = sanitizeEditorHtml(rawHtml);
       const bodyMd = turndown.turndown(safeHtml).replace(/\u200B/g, '').trim();
-      fileContent = `# ${rawTitle}\n\n${bodyMd}`;
+      zipInput[filePath] = strToU8(`# ${rawTitle}\n\n${bodyMd}`);
     } else {
-      fileContent = convertHtmlToPlainTextForExport(rawHtml);
+      zipInput[filePath] = strToU8(convertHtmlToPlainTextForExport(rawHtml));
     }
+  }
 
-    zipInput[filePath] = strToU8(fileContent);
-  });
-
-  const zippedBytes = zipSync(zipInput, { level: 6 });
+  // .docx 및 빈 디렉터리 엔트리는 Store(level 0), 텍스트/마크다운은 level 6 압축 적용
+  const zippedBytes = zipSync(zipInput, { level: format === 'docx' ? 0 : 6 });
   const blob = new Blob([new Uint8Array(zippedBytes)], { type: 'application/zip' });
 
   return {
     blob,
-    exportedCount: orderedEntries.length,
+    exportedCount: orderedEntries.length + folderPaths.length,
     suggestedFileName,
   };
 }
 
-/**
- * docx (MIT)을 동적 import하여 HTML 원고를 순수 클라이언트에서 표준 OpenXML(.docx) Blob으로 생성합니다.
- * 초기 번들 크기 및 에디터 런타임/IME에 영향을 주지 않습니다.
- */
-export async function exportHtmlToDocxBlob(docTitle: string, rawHtml: string): Promise<Blob> {
-  const docx = await import('docx');
+type DocxModule = typeof import('docx');
+
+async function buildDocxBlobWithModule(
+  docx: DocxModule,
+  docTitle: string,
+  rawHtml: string
+): Promise<Blob> {
   const {
     Document,
     Packer,
@@ -669,4 +704,13 @@ export async function exportHtmlToDocxBlob(docTitle: string, rawHtml: string): P
   });
 
   return Packer.toBlob(document);
+}
+
+/**
+ * docx (MIT)을 동적 import하여 HTML 원고를 순수 클라이언트에서 표준 OpenXML(.docx) Blob으로 생성합니다.
+ * 초기 번들 크기 및 에디터 런타임/IME에 영향을 주지 않습니다.
+ */
+export async function exportHtmlToDocxBlob(docTitle: string, rawHtml: string): Promise<Blob> {
+  const docx = await import('docx');
+  return buildDocxBlobWithModule(docx, docTitle, rawHtml);
 }

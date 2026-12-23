@@ -34,6 +34,7 @@ interface SidebarProps {
   onBeforeNavigateHome?: () => Promise<boolean>;
   targetWordCount?: number;
   onTargetWordCountChange?: (nextCount: number) => void;
+  activeEpisodeCount?: number;
 }
 
 export default function Sidebar({
@@ -47,7 +48,8 @@ export default function Sidebar({
   onBeforeSignOut,
   onBeforeNavigateHome,
   targetWordCount,
-  onTargetWordCountChange
+  onTargetWordCountChange,
+  activeEpisodeCount
 }: SidebarProps) {
   const navigate = useNavigate();
   const isNavigatingHomeRef = useRef(false);
@@ -298,6 +300,7 @@ export default function Sidebar({
         selectedProjectId={selectedProject?.id ?? null}
         targetWordCount={targetWordCount}
         onTargetWordCountChange={onTargetWordCountChange}
+        activeEpisodeCount={activeEpisodeCount}
         onClose={() => setShowSettings(false)}
         onBeforeSignOut={onBeforeSignOut}
       />

@@ -515,7 +515,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     }
   };
 
-  const handleExportProjectZip = async (format: 'txt' | 'md') => {
+  const handleExportProjectZip = async (format: 'txt' | 'md' | 'docx') => {
     if (isExportingZipRef.current) return;
     isExportingZipRef.current = true;
     setShowExportDropdown(false);
@@ -544,9 +544,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             }
           : null;
 
-      const activeDocCount = latestEpisodes.filter(ep => !ep.isFolder && !ep.deletedAt).length;
-      if (activeDocCount === 0) {
-        showAlert('백업할 활성 회차 원고가 없습니다.');
+      const activeItemCount = latestEpisodes.filter(ep => !ep.deletedAt).length;
+      if (activeItemCount === 0) {
+        showAlert('백업할 활성 회차 원고나 폴더가 없습니다.');
         return;
       }
 
@@ -1475,7 +1475,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                     if (!showExportDropdown && exportDropdownRef.current) {
                       const rect = exportDropdownRef.current.getBoundingClientRect();
                       setExportDropdownCoords(
-                        computeClampedPopoverPosition(rect, 236, 188, {
+                        computeClampedPopoverPosition(rect, 236, 212, {
                           align: 'left',
                           gap: 4,
                           boundaryRect: getBoundaryRect(),
@@ -1554,39 +1554,65 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         }`}
                       />
 
-                      <div className="px-1.5 py-0.5 flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={isExportingZip}
-                          onClick={() => {
-                            void handleExportProjectZip('txt');
-                          }}
-                          title="현재 작품의 모든 활성 회차를 폴더 구조대로 .txt ZIP 일괄 백업"
-                          className={`flex-1 min-w-0 text-left px-2 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 font-semibold disabled:opacity-50 ${
-                            isDark
-                              ? 'text-[#A5AEFF] hover:bg-[#5E6AD2]/15'
-                              : 'text-[#4F5BC0] hover:bg-[#5E6AD2]/10'
+                      <div className="px-2.5 py-1.5 flex flex-col gap-1.5">
+                        <div
+                          className={`flex items-center gap-1.5 text-[11px] font-semibold ${
+                            isDark ? 'text-[#A5AEFF]' : 'text-[#4F5BC0]'
                           }`}
                         >
                           <FolderArchive className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">작품 전체 일괄 백업 (ZIP)</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isExportingZip}
-                          onClick={() => {
-                            void handleExportProjectZip('md');
-                          }}
-                          title="현재 작품의 모든 활성 회차를 폴더 구조대로 Markdown(.md) ZIP 일괄 백업"
-                          aria-label="작품 전체 일괄 백업 (ZIP, Markdown)"
-                          className={`px-1.5 py-1 rounded-md text-[10px] font-bold border shrink-0 transition-colors disabled:opacity-50 ${
-                            isDark
-                              ? 'border-white/[0.12] text-gray-300 hover:bg-white/[0.08] hover:text-white'
-                              : 'border-black/[0.12] text-gray-600 hover:bg-black/[0.06] hover:text-black'
-                          }`}
-                        >
-                          MD
-                        </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          <button
+                            type="button"
+                            disabled={isExportingZip}
+                            onClick={() => {
+                              void handleExportProjectZip('txt');
+                            }}
+                            title="현재 작품의 모든 활성 회차를 폴더 구조대로 TXT(.txt) ZIP 일괄 백업"
+                            aria-label="작품 전체 일괄 백업 (ZIP, TXT)"
+                            className={`py-1 rounded-md text-[10px] font-bold border transition-colors disabled:opacity-50 cursor-pointer ${
+                              isDark
+                                ? 'border-white/[0.12] text-gray-200 hover:bg-[#5E6AD2]/20 hover:border-[#5E6AD2]/50 hover:text-white'
+                                : 'border-black/[0.12] text-gray-700 hover:bg-[#5E6AD2]/10 hover:border-[#5E6AD2]/40 hover:text-[#4F5BC0]'
+                            }`}
+                          >
+                            TXT
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isExportingZip}
+                            onClick={() => {
+                              void handleExportProjectZip('md');
+                            }}
+                            title="현재 작품의 모든 활성 회차를 폴더 구조대로 Markdown(.md) ZIP 일괄 백업"
+                            aria-label="작품 전체 일괄 백업 (ZIP, Markdown)"
+                            className={`py-1 rounded-md text-[10px] font-bold border transition-colors disabled:opacity-50 cursor-pointer ${
+                              isDark
+                                ? 'border-white/[0.12] text-gray-200 hover:bg-[#5E6AD2]/20 hover:border-[#5E6AD2]/50 hover:text-white'
+                                : 'border-black/[0.12] text-gray-700 hover:bg-[#5E6AD2]/10 hover:border-[#5E6AD2]/40 hover:text-[#4F5BC0]'
+                            }`}
+                          >
+                            MD
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isExportingZip}
+                            onClick={() => {
+                              void handleExportProjectZip('docx');
+                            }}
+                            title="현재 작품의 모든 활성 회차를 폴더 구조대로 MS Word(.docx) ZIP 일괄 백업"
+                            aria-label="작품 전체 일괄 백업 (ZIP, MS Word)"
+                            className={`py-1 rounded-md text-[10px] font-bold border transition-colors disabled:opacity-50 cursor-pointer ${
+                              isDark
+                                ? 'border-white/[0.12] text-gray-200 hover:bg-[#5E6AD2]/20 hover:border-[#5E6AD2]/50 hover:text-white'
+                                : 'border-black/[0.12] text-gray-700 hover:bg-[#5E6AD2]/10 hover:border-[#5E6AD2]/40 hover:text-[#4F5BC0]'
+                            }`}
+                          >
+                            DOCX
+                          </button>
+                        </div>
                       </div>
                     </div>,
                     document.body

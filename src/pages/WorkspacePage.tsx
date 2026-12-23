@@ -9,6 +9,13 @@ import {
   notifyStorageQuotaExceeded,
   STORAGE_QUOTA_WARNING_EVENT,
 } from '../lib/safeStorage';
+import {
+  fetchUserEpisodeNamingConfig,
+  hasHydratedEpisodeNamingConfig,
+  readCachedEpisodeNamingConfig,
+  resolveNextEpisodeTitle,
+  saveUserEpisodeNamingConfig,
+} from '../lib/episodeNaming';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
 import CreateProjectModal from '../components/CreateProjectModal';
@@ -630,6 +637,12 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   useEffect(() => {
     fetchProjects();
   }, [fetchProjects]);
+
+  // 유저 전역 회차 자동 제목 설정 사전 로드 (모든 작품 공통 · 클라우드 동기화)
+  useEffect(() => {
+    if (!userId) return;
+    void fetchUserEpisodeNamingConfig(userId);
+  }, [userId]);
 
   // 프로젝트 선택 시 목표 글자수·작중 연대표 로드 및 Supabase 동기화
   useEffect(() => {
@@ -2196,12 +2209,22 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             writeLocalOrWarn(epSyncedKey, '1');
             applyLoadedEpisodes(projectId, migratedEpisodes, userId);
           } else {
-            // DB 및 로컬 모두 비었을 때 빈 문서 1건 초기화
+            // DB 및 로컬 모두 비었을 때 빈 문서 1건 초기화 (유저 자동 회차 제목 설정 반영)
+            const namingConfig = hasHydratedEpisodeNamingConfig(userId)
+              ? readCachedEpisodeNamingConfig(userId)
+              : await fetchUserEpisodeNamingConfig(userId);
+            if (isCancelled) return;
+            const {
+              title: initialTitle,
+              nextConfig: nextNamingConfig,
+              shouldPersistConfig: shouldPersistNamingConfig,
+            } = resolveNextEpisodeTitle([], namingConfig);
+
             const initialEpisodes: Episode[] = [
               {
                 id: crypto.randomUUID(),
                 projectId,
-                title: '새 문서',
+                title: initialTitle,
                 content: '',
                 charCount: 0,
                 orderIndex: 0,
@@ -2230,6 +2253,9 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
               .select('id, updated_at');
             if (isCancelled) return;
             if (upsertError) throw upsertError;
+            if (shouldPersistNamingConfig) {
+              void saveUserEpisodeNamingConfig(userId, nextNamingConfig);
+            }
             const createdUpdatedMap: { [id: string]: string } = {};
             (createdRows || []).forEach((r: { id: string; updated_at: string }) => {
               createdUpdatedMap[r.id] = r.updated_at;
@@ -3515,6 +3541,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         onOpenProjectSettings={() => setShowProjectSettingsModal(true)}
         targetWordCount={targetWordCount}
         onTargetWordCountChange={handleTargetWordCountChange}
+        activeEpisodeCount={selectedProject ? episodes.filter(ep => !ep.isFolder && !ep.deletedAt).length : 0}
       />
       <main className="flex-1 flex flex-col overflow-hidden">
         <div className="flex-1 flex flex-col overflow-hidden">

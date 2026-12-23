@@ -10,6 +10,23 @@ import {
   Moon,
 } from 'lucide-react';
 import { safeGetItem, safeSetItem } from '../lib/safeStorage';
+import { useAuth } from '../context/AuthContext';
+import {
+  DEFAULT_EPISODE_NAMING_CONFIG,
+  DEFAULT_EPISODE_TITLE_FALLBACK,
+  EPISODE_NAMING_CHANGED_EVENT,
+  EPISODE_NAMING_TEMPLATE_PRESETS,
+  MAX_EPISODE_START_NUMBER,
+  MAX_EPISODE_TEMPLATE_LENGTH,
+  MIN_EPISODE_START_NUMBER,
+  fetchUserEpisodeNamingConfig,
+  formatEpisodeTitleFromTemplate,
+  readCachedEpisodeNamingConfig,
+  saveUserEpisodeNamingConfig,
+  type EpisodeNamingChangedDetail,
+  type EpisodeNamingConfig,
+  type EpisodeNumberingMode,
+} from '../lib/episodeNaming';
 import { MyPageContent } from './MyPageModal';
 import InfoPage from '../pages/InfoPage';
 
@@ -28,6 +45,7 @@ export interface SettingsModalProps {
   selectedProjectId?: string | null;
   targetWordCount?: number;
   onTargetWordCountChange?: (nextCount: number) => void;
+  activeEpisodeCount?: number;
   onClose: () => void;
   onBeforeSignOut?: () => Promise<boolean>;
   initialTab?: SettingsTabId;
@@ -71,10 +89,13 @@ export default function SettingsModal({
   selectedProjectId = null,
   targetWordCount = 5000,
   onTargetWordCountChange,
+  activeEpisodeCount = 0,
   onClose,
   onBeforeSignOut,
   initialTab = 'appearance',
 }: SettingsModalProps) {
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
   const isDark = themeMode === 'dark';
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
 
@@ -97,10 +118,21 @@ export default function SettingsModal({
   const [targetWordCountDraft, setTargetWordCountDraft] = useState<string>(
     String(targetWordCount)
   );
+  const [episodeNamingConfig, setEpisodeNamingConfig] = useState<EpisodeNamingConfig>(() =>
+    readCachedEpisodeNamingConfig(userId)
+  );
+  const [episodeTemplateDraft, setEpisodeTemplateDraft] = useState<string>(
+    () => readCachedEpisodeNamingConfig(userId).template
+  );
+  const [episodeStartNumDraft, setEpisodeStartNumDraft] = useState<string>(
+    () => String(readCachedEpisodeNamingConfig(userId).startNumber)
+  );
+  const [namingSyncStatus, setNamingSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
   // 모달이 열릴 때마다 최신 저장소 값 재동기화 (targetWordCount 변경 시 활성 탭 초기화 방지)
   useEffect(() => {
     if (!isOpen) return;
+    let isCancelled = false;
     setActiveTab(initialTab);
     setLineHeight(safeGetItem('novelflow_editor_lineheight') || '1.8');
     const savedWidth = safeGetItem('novelflow_editor_width');
@@ -110,7 +142,42 @@ export default function SettingsModal({
       const savedTooltip = safeGetItem(`novelflow_char_tooltip_enabled_${selectedProjectId}`);
       setCharTooltipEnabled(savedTooltip === null ? true : savedTooltip === 'true');
     }
-  }, [isOpen, initialTab, selectedProjectId]);
+
+    const cachedNaming = readCachedEpisodeNamingConfig(userId);
+    setEpisodeNamingConfig(cachedNaming);
+    setEpisodeTemplateDraft(cachedNaming.template);
+    setEpisodeStartNumDraft(String(cachedNaming.startNumber));
+    setNamingSyncStatus('idle');
+
+    if (userId) {
+      void fetchUserEpisodeNamingConfig(userId).then(fresh => {
+        if (isCancelled) return;
+        setEpisodeNamingConfig(fresh);
+        setEpisodeTemplateDraft(fresh.template);
+        setEpisodeStartNumDraft(String(fresh.startNumber));
+      });
+    }
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isOpen, initialTab, selectedProjectId, userId]);
+
+  // 외부에서 시작 번호가 자동 증가하거나 다른 컴포넌트가 변경했을 때 실시간 동기화
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleExternalNamingChange = (event: Event) => {
+      const detail = (event as CustomEvent<EpisodeNamingChangedDetail>).detail;
+      if (!detail || detail.userId !== userId) return;
+      setEpisodeNamingConfig(detail.config);
+      setEpisodeTemplateDraft(detail.config.template);
+      setEpisodeStartNumDraft(String(detail.config.startNumber));
+    };
+    window.addEventListener(EPISODE_NAMING_CHANGED_EVENT, handleExternalNamingChange);
+    return () => {
+      window.removeEventListener(EPISODE_NAMING_CHANGED_EVENT, handleExternalNamingChange);
+    };
+  }, [isOpen, userId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -186,6 +253,84 @@ export default function SettingsModal({
       onTargetWordCountChange(clamped);
     }
   };
+
+  const persistEpisodeNaming = (nextConfig: EpisodeNamingConfig) => {
+    setEpisodeNamingConfig(nextConfig);
+    setEpisodeTemplateDraft(nextConfig.template);
+    setEpisodeStartNumDraft(String(nextConfig.startNumber));
+    setNamingSyncStatus('saving');
+    void saveUserEpisodeNamingConfig(userId, nextConfig).then(result => {
+      setNamingSyncStatus(result.ok ? 'saved' : 'error');
+    });
+  };
+
+  const handleEpisodeNamingEnabledChange = (enabled: boolean) => {
+    persistEpisodeNaming({
+      ...episodeNamingConfig,
+      enabled,
+    });
+  };
+
+  const handleEpisodeNumberingModeChange = (numberingMode: EpisodeNumberingMode) => {
+    persistEpisodeNaming({
+      ...episodeNamingConfig,
+      numberingMode,
+    });
+  };
+
+  const commitEpisodeStartNumber = (rawValue?: string) => {
+    const source = rawValue !== undefined ? rawValue : episodeStartNumDraft;
+    const parsed = parseInt(source.replace(/,/g, '').trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setEpisodeStartNumDraft(String(episodeNamingConfig.startNumber));
+      return;
+    }
+    const clamped = Math.min(
+      MAX_EPISODE_START_NUMBER,
+      Math.max(MIN_EPISODE_START_NUMBER, Math.floor(parsed))
+    );
+    setEpisodeStartNumDraft(String(clamped));
+    if (clamped !== episodeNamingConfig.startNumber) {
+      persistEpisodeNaming({
+        ...episodeNamingConfig,
+        startNumber: clamped,
+      });
+    }
+  };
+
+  const commitEpisodeTemplate = (rawValue?: string) => {
+    const source = rawValue !== undefined ? rawValue : episodeTemplateDraft;
+    const trimmedCheck = source.trim();
+    const nextTemplate =
+      trimmedCheck.length > 0
+        ? source.slice(0, MAX_EPISODE_TEMPLATE_LENGTH)
+        : DEFAULT_EPISODE_NAMING_CONFIG.template;
+    setEpisodeTemplateDraft(nextTemplate);
+    if (nextTemplate !== episodeNamingConfig.template) {
+      persistEpisodeNaming({
+        ...episodeNamingConfig,
+        template: nextTemplate,
+      });
+    }
+  };
+
+  const previewNextNumber = (() => {
+    if (episodeNamingConfig.numberingMode === 'start') {
+      const parsed = parseInt(episodeStartNumDraft.replace(/,/g, '').trim(), 10);
+      if (Number.isFinite(parsed)) {
+        return Math.min(
+          MAX_EPISODE_START_NUMBER,
+          Math.max(MIN_EPISODE_START_NUMBER, Math.floor(parsed))
+        );
+      }
+      return episodeNamingConfig.startNumber;
+    }
+    return Math.max(0, activeEpisodeCount) + 1;
+  })();
+
+  const episodeTitlePreview = episodeNamingConfig.enabled
+    ? formatEpisodeTitleFromTemplate(episodeTemplateDraft, previewNextNumber)
+    : DEFAULT_EPISODE_TITLE_FALLBACK;
 
   return createPortal(
     <div className="fixed inset-0 z-[9990] flex items-center justify-center p-4 font-sans">
@@ -456,6 +601,229 @@ export default function SettingsModal({
                         className="w-4 h-4 rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2] cursor-pointer"
                       />
                     </label>
+
+                    {/* 새 문서 자동 회차 제목 (모든 작품 공통 · 클라우드 동기화) */}
+                    <div
+                      className={`p-4 rounded-xl border flex flex-col gap-3.5 ${
+                        isDark
+                          ? 'border-white/[0.06] bg-white/[0.02]'
+                          : 'border-black/[0.06] bg-black/[0.02]'
+                      }`}
+                    >
+                      <label className="flex items-center justify-between gap-4 cursor-pointer">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-xs font-bold">새 문서 자동 회차 제목 (모든 작품 공통)</p>
+                            {namingSyncStatus === 'saving' && (
+                              <span className={`text-[10px] font-medium ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                                저장 중...
+                              </span>
+                            )}
+                            {namingSyncStatus === 'saved' && (
+                              <span className={`text-[10px] font-semibold ${isDark ? 'text-[#7E8AF2]' : 'text-[#434FB8]'}`}>
+                                클라우드 저장됨
+                              </span>
+                            )}
+                            {namingSyncStatus === 'error' && (
+                              <span className={`text-[10px] font-semibold ${isDark ? 'text-red-400' : 'text-red-700'}`}>
+                                로컬만 저장됨 (네트워크 확인 필요)
+                              </span>
+                            )}
+                          </div>
+                          <p className={`text-[11px] mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                            새 프로젝트 첫 문서 및 새 문서 추가 시 자동 적용 (클라우드 동기화)
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          aria-label="새 문서 자동 회차 제목 사용"
+                          checked={episodeNamingConfig.enabled}
+                          onChange={e => handleEpisodeNamingEnabledChange(e.target.checked)}
+                          className="w-4 h-4 rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2] cursor-pointer shrink-0"
+                        />
+                      </label>
+
+                      {episodeNamingConfig.enabled ? (
+                        <div className={`flex flex-col gap-3 pt-2 border-t ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`}>
+                          {/* 번호 계산 방식 */}
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                              <p className="text-[11px] font-semibold">회차 번호 계산 방식</p>
+                              <p className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                                {episodeNamingConfig.numberingMode === 'count'
+                                  ? '현재 작품의 문서 개수 + 1 기준으로 자동 부여'
+                                  : '지정한 시작 숫자부터 새 문서마다 1씩 증가'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                aria-pressed={episodeNamingConfig.numberingMode === 'count'}
+                                onClick={() => handleEpisodeNumberingModeChange('count')}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                  episodeNamingConfig.numberingMode === 'count'
+                                    ? 'bg-[#5E6AD2] border-[#5E6AD2] text-white'
+                                    : isDark
+                                      ? 'border-white/[0.08] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-white'
+                                      : 'border-black/[0.08] text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
+                                }`}
+                              >
+                                문서 개수 기반
+                              </button>
+                              <button
+                                type="button"
+                                aria-pressed={episodeNamingConfig.numberingMode === 'start'}
+                                onClick={() => handleEpisodeNumberingModeChange('start')}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                  episodeNamingConfig.numberingMode === 'start'
+                                    ? 'bg-[#5E6AD2] border-[#5E6AD2] text-white'
+                                    : isDark
+                                      ? 'border-white/[0.08] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-white'
+                                      : 'border-black/[0.08] text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
+                                }`}
+                              >
+                                지정 번호부터 시작
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 지정 번호부터 시작 입력 */}
+                          {episodeNamingConfig.numberingMode === 'start' && (
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div>
+                                <p className="text-[11px] font-semibold">이 숫자부터 시작</p>
+                                <p className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                                  공지사항·프롤로그가 있어도 다음 회차를 이 번호부터 1씩 증가시킵니다
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <input
+                                  type="number"
+                                  min={MIN_EPISODE_START_NUMBER}
+                                  max={MAX_EPISODE_START_NUMBER}
+                                  step={1}
+                                  aria-label="시작 회차 번호"
+                                  value={episodeStartNumDraft}
+                                  onChange={e => setEpisodeStartNumDraft(e.target.value)}
+                                  onKeyDown={e => {
+                                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitEpisodeStartNumber();
+                                    }
+                                  }}
+                                  onBlur={() => commitEpisodeStartNumber()}
+                                  className={`w-24 px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums border outline-none ${
+                                    isDark
+                                      ? 'bg-[#161719] border-white/[0.1] text-white focus:border-[#5E6AD2]'
+                                      : 'bg-white border-black/[0.1] text-[#121316] focus:border-[#5E6AD2]'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => commitEpisodeStartNumber()}
+                                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors cursor-pointer"
+                                >
+                                  적용
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* 제목 형식 입력 + 프리셋 */}
+                          <div className="flex flex-col gap-2">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div>
+                                <p className="text-[11px] font-semibold">제목 형식 (자유 입력)</p>
+                                <p className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                                  문장 안에 <code className="font-mono">{'{n}'}</code>을 넣으면 회차 숫자로 치환됩니다
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <input
+                                  type="text"
+                                  maxLength={MAX_EPISODE_TEMPLATE_LENGTH}
+                                  aria-label="새 문서 제목 형식"
+                                  placeholder="제 {n}회차"
+                                  value={episodeTemplateDraft}
+                                  onChange={e => setEpisodeTemplateDraft(e.target.value)}
+                                  onKeyDown={e => {
+                                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitEpisodeTemplate();
+                                    }
+                                  }}
+                                  onBlur={() => commitEpisodeTemplate()}
+                                  className={`w-44 px-2.5 py-1.5 rounded-lg text-xs font-medium border outline-none ${
+                                    isDark
+                                      ? 'bg-[#161719] border-white/[0.1] text-white placeholder-[#71717A] focus:border-[#5E6AD2]'
+                                      : 'bg-white border-black/[0.1] text-[#121316] placeholder-[#71717A] focus:border-[#5E6AD2]'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => commitEpisodeTemplate()}
+                                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors cursor-pointer"
+                                >
+                                  적용
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`text-[11px] mr-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                                빠른 형식:
+                              </span>
+                              {EPISODE_NAMING_TEMPLATE_PRESETS.map(preset => {
+                                const isSelected = episodeTemplateDraft === preset.template;
+                                return (
+                                  <button
+                                    key={preset.template}
+                                    type="button"
+                                    aria-pressed={isSelected}
+                                    onClick={() => commitEpisodeTemplate(preset.template)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-[#5E6AD2] border-[#5E6AD2] text-white'
+                                        : isDark
+                                          ? 'border-white/[0.08] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-white'
+                                          : 'border-black/[0.08] text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
+                                    }`}
+                                  >
+                                    {preset.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {!episodeTemplateDraft.includes('{n}') && (
+                              <p className={`text-[11px] ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
+                                현재 형식에 <code className="font-mono">{'{n}'}</code>이 없어 번호가 자동으로 바뀌지 않습니다.
+                              </p>
+                            )}
+                          </div>
+
+                          {/* 실시간 미리보기 */}
+                          <div
+                            className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 text-xs ${
+                              isDark
+                                ? 'bg-[#161719] border-white/[0.08]'
+                                : 'bg-white border-black/[0.08]'
+                            }`}
+                          >
+                            <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>
+                              다음 문서 제목 미리보기
+                            </span>
+                            <span className="font-bold truncate">{episodeTitlePreview}</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className={`text-[11px] pt-2 border-t ${isDark ? 'border-white/[0.06] text-[#A1A1AA]' : 'border-black/[0.06] text-[#55555A]'}`}>
+                          꺼짐 상태에서는 새 프로젝트 첫 문서와 추가 문서 모두 &apos;{DEFAULT_EPISODE_TITLE_FALLBACK}&apos;로 생성됩니다.
+                        </p>
+                      )}
+                    </div>
 
                     {/* 본문 아카이브 설정 툴팁 (작품별) */}
                     {selectedProjectId && (
