@@ -160,6 +160,12 @@ export function convertHtmlToPlainTextForExport(rawHtml: string): string {
 
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
+function escapeWindowsReservedName(name: string): string {
+  return WINDOWS_RESERVED_NAMES.test(name)
+    ? name.replace(/^([^.]+)/, '$1_')
+    : name;
+}
+
 function stripControlCharacters(input: string): string {
   let result = '';
   for (let i = 0; i < input.length; i += 1) {
@@ -170,7 +176,7 @@ function stripControlCharacters(input: string): string {
 }
 
 /**
- * Windows/macOS/Linux 파일 다운로드 시 금지 문자를 치환하고 길이를 제한합니다.
+ * Windows/macOS/Linux 파일 다운로드 시 금지 문자 및 Windows 예약어를 치환하고 길이를 제한합니다.
  */
 export function sanitizeExportFileName(raw: string | null | undefined, fallback = 'Untitled'): string {
   const cleaned = stripControlCharacters(raw || '')
@@ -178,7 +184,8 @@ export function sanitizeExportFileName(raw: string | null | undefined, fallback 
     .trim()
     .slice(0, 100)
     .trim();
-  return cleaned || fallback;
+  if (!cleaned) return fallback;
+  return escapeWindowsReservedName(cleaned);
 }
 
 /**
@@ -194,9 +201,7 @@ export function sanitizeZipPathSegment(raw: string | null | undefined, fallback:
   if (!cleaned) return fallback;
   const shortened = Array.from(cleaned).slice(0, 80).join('').replace(/[.\s]+$/g, '');
   if (!shortened) return fallback;
-  return WINDOWS_RESERVED_NAMES.test(shortened)
-    ? shortened.replace(/^([^.]+)/, '$1_')
-    : shortened;
+  return escapeWindowsReservedName(shortened);
 }
 
 export interface ProjectZipBackupOptions {

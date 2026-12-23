@@ -314,7 +314,7 @@ export default function LocalImportModal(props: LocalImportModalProps) {
         ) : (
           <div className="flex flex-col gap-4">
             <p className={`text-xs leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-              사용자의 PC 로컬 원고 파일(`.txt`, `.md`, `.html`)을 노벨플로우 집필실로 가져옵니다.
+              사용자의 PC 로컬 원고 파일(.txt, .md, .html, .htm, .json)을 노벨플로우 집필실로 가져옵니다.
               폴더를 선택하시면 하위 폴더 구조를 유지한 채 계층형으로 자동 생성해 줍니다.
               (최대 100개 · 파일당 5MB · 총 15MB, UTF-8/CP949 자동 감지)
             </p>

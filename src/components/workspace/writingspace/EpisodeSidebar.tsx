@@ -644,7 +644,10 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
             {!isRenaming && (
               <div className="relative flex items-center shrink-0">
                 <button
+                  type="button"
                   data-ep-menu-trigger="true"
+                  aria-label={`${ep.title} 메뉴 열기`}
+                  title="더보기"
                   onClick={(e) => {
                     e.stopPropagation();
                     if (contextMenuId === ep.id) {
@@ -943,6 +946,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                 <span className={`text-[10px] font-bold tracking-wider ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>문서 목록</span>
                 <div className="relative">
                   <button
+                    type="button"
                     ref={addButtonRef}
                     onClick={() => {
                       if (!showAddMenu && addButtonRef.current) {
@@ -959,7 +963,8 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
                     }}
                     className={`p-1 rounded-md transition-colors ${isDark ? 'hover:bg-white/[0.04] text-gray-400 hover:text-white' : 'hover:bg-black/[0.04] text-gray-600 hover:text-black'
                       }`}
-                    title="추가..."
+                    title="문서 또는 폴더 추가"
+                    aria-label="문서 또는 폴더 추가"
                   >
                     <Plus className="w-3.5 h-3.5" />
                   </button>
