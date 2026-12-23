@@ -203,7 +203,7 @@ export default function App() {
       }`}>
       <ThemeContext.Provider value={{ themeMode, setThemeMode }}>
         <AuthProvider>
-          <AlertConfirmProvider>
+          <AlertConfirmProvider themeMode={themeMode}>
             <ErrorBoundary scopeLabel="서비스" isDark={themeMode === 'dark'} showHomeButton>
               <RouterProvider router={router} />
             </ErrorBoundary>

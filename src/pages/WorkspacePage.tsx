@@ -653,7 +653,11 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     let existingSettingsObj: Record<string, unknown> = {};
 
     try {
-      existingSettingsObj = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+      const parsed = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+      existingSettingsObj =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
       if (typeof existingSettingsObj.targetWordCount === 'number' && existingSettingsObj.targetWordCount > 0) {
         localWordCount = clampTargetWordCount(existingSettingsObj.targetWordCount);
       }
@@ -735,19 +739,23 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     if (!selectedProjectId || loadedSettingsProjectIdRef.current !== selectedProjectId) return;
 
     const settingsKey = `novelflow_project_settings_${selectedProjectId}`;
+    let existing: Record<string, unknown> = {};
     try {
-      const existing = JSON.parse(localStorage.getItem(settingsKey) || '{}');
-      writeLocalOrWarn(
-        settingsKey,
-        JSON.stringify({
-          ...existing,
-          targetWordCount,
-          chronologyConfig,
-        })
-      );
-    } catch (e) {
-      console.error('Failed to save project settings locally:', e);
+      const parsed = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        existing = parsed as Record<string, unknown>;
+      }
+    } catch {
+      existing = {};
     }
+    writeLocalOrWarn(
+      settingsKey,
+      JSON.stringify({
+        ...existing,
+        targetWordCount,
+        chronologyConfig,
+      })
+    );
 
     if (!userId) return;
 
@@ -2242,7 +2250,11 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         const saved = safeGetItem(epKey);
         if (saved) {
           try {
-            const parsed = JSON.parse(saved) as Episode[];
+            const rawParsed = JSON.parse(saved);
+            if (!Array.isArray(rawParsed)) {
+              throw new Error('Invalid local episodes payload');
+            }
+            const parsed = rawParsed as Episode[];
             const baseline: { [id: string]: string } = {};
             const persistedVersions = readSyncedEpisodeVersions(projectId);
             const baselineUpdatedAt: { [id: string]: string } = {};
@@ -2705,7 +2717,10 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           let fsToUpsert: Foreshadowing[] = [];
           if (saved) {
             try {
-              fsToUpsert = JSON.parse(saved);
+              const parsed = JSON.parse(saved);
+              if (Array.isArray(parsed)) {
+                fsToUpsert = parsed as Foreshadowing[];
+              }
             } catch (e) {
               console.error(e);
             }
@@ -2758,7 +2773,8 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         const saved = localStorage.getItem(fsKey);
         if (saved) {
           try {
-            setForeshadowings(JSON.parse(saved));
+            const parsed = JSON.parse(saved);
+            setForeshadowings(Array.isArray(parsed) ? (parsed as Foreshadowing[]) : []);
           } catch (e) {
             console.error(e);
           }
@@ -2892,10 +2908,14 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           try {
             const localSaved = localStorage.getItem(archiveKey);
             if (localSaved) {
-              const parsedLocal = JSON.parse(localSaved) as ArchiveItem[];
-              parsedLocal.forEach(item => {
-                localArchMap[item.id] = item;
-              });
+              const parsedLocal = JSON.parse(localSaved);
+              if (Array.isArray(parsedLocal)) {
+                (parsedLocal as ArchiveItem[]).forEach(item => {
+                  if (item && typeof item.id === 'string') {
+                    localArchMap[item.id] = item;
+                  }
+                });
+              }
             }
           } catch {
             localArchMap = {};
@@ -3193,7 +3213,8 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         const saved = localStorage.getItem(historyKey);
         if (saved) {
           try {
-            setCharacterHistoryLogs(JSON.parse(saved));
+            const parsed = JSON.parse(saved);
+            setCharacterHistoryLogs(Array.isArray(parsed) ? (parsed as CharacterHistoryLog[]) : []);
           } catch {
             setCharacterHistoryLogs([]);
           }

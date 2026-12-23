@@ -146,13 +146,15 @@ body {
     -webkit-font-smoothing: antialiased;
 }
 
-input,
-textarea,
-button {
-    font-family: inherit;
-    color: inherit;
-    border: none;
-    outline: none;
+@layer base {
+    input,
+    textarea,
+    button {
+        font-family: inherit;
+        color: inherit;
+        border: none;
+        outline: none;
+    }
 }
 
 /* 스크롤바 커스터마이징 (고대비 슬라이더 스크롤바 디자인 스펙 반영) */

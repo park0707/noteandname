@@ -158,7 +158,10 @@ export function useEditorFormat(editor: Editor | null = null) {
 
   const [recentFontIds, setRecentFontIds] = useState<string[]>(() => {
     try {
-      return JSON.parse(localStorage.getItem('novelflow_recent_fonts') || '[]');
+      const parsed = JSON.parse(localStorage.getItem('novelflow_recent_fonts') || '[]');
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string')
+        : [];
     } catch {
       return [];
     }

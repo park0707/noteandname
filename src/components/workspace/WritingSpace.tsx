@@ -504,6 +504,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const [showSnapshotInputModal, setShowSnapshotInputModal] = useState(false);
   const [snapshotInputName, setSnapshotInputName] = useState('');
   const [snapshotInputMemo, setSnapshotInputMemo] = useState('');
+  const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
+  const isCreatingSnapshotRef = useRef(false);
 
   // 자동 스냅샷 설정 상태 및 참조 변수
   const [autoSaveWordsEnabled, setAutoSaveWordsEnabled] = useState(true);
@@ -1089,7 +1091,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
         const savedSnaps = localStorage.getItem(snapKey);
         if (savedSnaps) {
           try {
-            const parsed: Snapshot[] = JSON.parse(savedSnaps);
+            const rawParsed = JSON.parse(savedSnaps);
+            const parsed: Snapshot[] = Array.isArray(rawParsed) ? rawParsed : [];
             const filtered = parsed.filter(s => {
               if (s.isBookmarked || !s.createdAt) return true;
               return new Date(s.createdAt) >= thirtyDaysAgo;
@@ -1169,7 +1172,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
         const savedSnaps = localStorage.getItem(snapKey);
         if (savedSnaps) {
           try {
-            const parsed: Snapshot[] = JSON.parse(savedSnaps);
+            const rawParsed = JSON.parse(savedSnaps);
+            const parsed: Snapshot[] = Array.isArray(rawParsed) ? rawParsed : [];
             const filtered = parsed.filter(s => {
               if (s.isBookmarked || !s.createdAt) return true;
               return new Date(s.createdAt) >= thirtyDaysAgo;
@@ -1217,12 +1221,14 @@ export default function WritingSpace(props: WritingSpaceProps) {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        localCfg = {
-          wordsEnabled: parsed.wordsEnabled ?? true,
-          wordsThreshold: parsed.wordsThreshold ?? 1000,
-          timeEnabled: parsed.timeEnabled ?? false,
-          timeInterval: parsed.timeInterval ?? 15,
-        };
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          localCfg = {
+            wordsEnabled: parsed.wordsEnabled ?? true,
+            wordsThreshold: parsed.wordsThreshold ?? 1000,
+            timeEnabled: parsed.timeEnabled ?? false,
+            timeInterval: parsed.timeInterval ?? 15,
+          };
+        }
       } catch (e) {
         console.error('Failed to parse autosave config:', e);
       }
@@ -2057,7 +2063,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
       const snapKey = `novelflow_snapshots_${selectedProject.id}_${episode.id}`;
       try {
         const savedRaw = localStorage.getItem(snapKey);
-        const existing: Snapshot[] = savedRaw ? JSON.parse(savedRaw) : [];
+        const parsedExisting = savedRaw ? JSON.parse(savedRaw) : [];
+        const existing: Snapshot[] = Array.isArray(parsedExisting) ? parsedExisting : [];
         writeLocalOrWarn(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
       } catch {
         writeLocalOrWarn(snapKey, JSON.stringify([backupSnap]));
@@ -2521,76 +2528,84 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setShowSnapshotInputModal(true);
   };
 
-  // 모달 확인 시 스냅샷 실제 저장
+  // 모달 확인 시 스냅샷 실제 저장 (광클·연타 중복 생성 동기 가드 적용)
   const confirmCreateSnapshot = async () => {
-    if (!activeEpisode) return;
-    flushPendingEditorSync(selectedEpisodeId);
-    const targetEpisodeId = selectedEpisodeId;
-    const currentEditor = tiptapEditorRef.current;
-    const snapshotContent =
-      !isDiffMode && currentEditor && !currentEditor.isDestroyed
-        ? currentEditor.getHTML()
-        : activeEpisode.content;
-    const snapshotCharCount =
-      !isDiffMode && currentEditor && !currentEditor.isDestroyed
-        ? countPlainText(currentEditor.getText({ blockSeparator: '' })).withSpaces
-        : charCountWithSpaces;
-    const timestamp = formatSnapshotTimestamp();
-    const snapId = crypto.randomUUID();
-    const snapName = snapshotInputName.trim() || `스냅샷 (${timestamp})`;
-    const snapMemo = snapshotInputMemo.trim() || '수동 저장 스냅샷';
+    if (!activeEpisode || isCreatingSnapshotRef.current) return;
+    isCreatingSnapshotRef.current = true;
+    setIsCreatingSnapshot(true);
 
-    const newSnap: Snapshot = {
-      id: snapId,
-      timestamp,
-      name: snapName,
-      memo: snapMemo,
-      content: snapshotContent,
-      charCount: snapshotCharCount,
-      type: 'manual',
-      createdAt: new Date().toISOString()
-    };
-    setHistorySnapshots(prev => [newSnap, ...prev].slice(0, 50));
-    lastSnapshotWordCountRef.current = snapshotCharCount;
-    setLastSnapshotWordCount(snapshotCharCount);
-    setShowSnapshotInputModal(false);
+    try {
+      flushPendingEditorSync(selectedEpisodeId);
+      const targetEpisodeId = selectedEpisodeId;
+      const currentEditor = tiptapEditorRef.current;
+      const snapshotContent =
+        !isDiffMode && currentEditor && !currentEditor.isDestroyed
+          ? currentEditor.getHTML()
+          : activeEpisode.content;
+      const snapshotCharCount =
+        !isDiffMode && currentEditor && !currentEditor.isDestroyed
+          ? countPlainText(currentEditor.getText({ blockSeparator: '' })).withSpaces
+          : charCountWithSpaces;
+      const timestamp = formatSnapshotTimestamp();
+      const snapId = crypto.randomUUID();
+      const snapName = snapshotInputName.trim() || `스냅샷 (${timestamp})`;
+      const snapMemo = snapshotInputMemo.trim() || '수동 저장 스냅샷';
 
-    if (userId && targetEpisodeId) {
-      try {
-        const persisted = onEnsureEpisodesPersistedRef.current
-          ? await onEnsureEpisodesPersistedRef.current([targetEpisodeId])
-          : true;
-        if (!persisted) {
-          showAlert(
-            '스냅샷은 이 기기에 임시 저장되었지만, 회차 클라우드 저장에 실패하여 서버 백업이 보류되었습니다. 네트워크 연결 및 상단 저장 상태를 확인해 주세요.'
-          );
-          return;
-        }
-        const { error } = await supabase
-          .from('episode_versions')
-          .insert({
-            id: snapId,
-            episode_id: targetEpisodeId,
-            name: snapName,
-            memo: snapMemo,
-            content: snapshotContent,
-            char_count: snapshotCharCount,
-            version_type: 'manual'
-          });
-        if (error) throw error;
-      } catch (err) {
-        console.error('Failed to insert snapshot to Supabase:', err);
-        const pgCode = (err as { code?: string } | null)?.code;
-        if (pgCode === '23503') {
-          showAlert(
-            '스냅샷은 이 기기에 임시 저장되었지만, 회차가 아직 서버에 반영되지 않아 클라우드 백업에 실패했습니다. 잠시 후 다시 시도해 주세요.'
-          );
-        } else {
-          showAlert(
-            '스냅샷은 이 기기에 임시 저장되었지만, 클라우드 백업에 실패했습니다. 네트워크 연결 또는 로그인 상태를 확인해 주세요.'
-          );
+      const newSnap: Snapshot = {
+        id: snapId,
+        timestamp,
+        name: snapName,
+        memo: snapMemo,
+        content: snapshotContent,
+        charCount: snapshotCharCount,
+        type: 'manual',
+        createdAt: new Date().toISOString()
+      };
+      setHistorySnapshots(prev => [newSnap, ...prev].slice(0, 50));
+      lastSnapshotWordCountRef.current = snapshotCharCount;
+      setLastSnapshotWordCount(snapshotCharCount);
+      setShowSnapshotInputModal(false);
+
+      if (userId && targetEpisodeId) {
+        try {
+          const persisted = onEnsureEpisodesPersistedRef.current
+            ? await onEnsureEpisodesPersistedRef.current([targetEpisodeId])
+            : true;
+          if (!persisted) {
+            showAlert(
+              '스냅샷은 이 기기에 임시 저장되었지만, 회차 클라우드 저장에 실패하여 서버 백업이 보류되었습니다. 네트워크 연결 및 상단 저장 상태를 확인해 주세요.'
+            );
+            return;
+          }
+          const { error } = await supabase
+            .from('episode_versions')
+            .insert({
+              id: snapId,
+              episode_id: targetEpisodeId,
+              name: snapName,
+              memo: snapMemo,
+              content: snapshotContent,
+              char_count: snapshotCharCount,
+              version_type: 'manual'
+            });
+          if (error) throw error;
+        } catch (err) {
+          console.error('Failed to insert snapshot to Supabase:', err);
+          const pgCode = (err as { code?: string } | null)?.code;
+          if (pgCode === '23503') {
+            showAlert(
+              '스냅샷은 이 기기에 임시 저장되었지만, 회차가 아직 서버에 반영되지 않아 클라우드 백업에 실패했습니다. 잠시 후 다시 시도해 주세요.'
+            );
+          } else {
+            showAlert(
+              '스냅샷은 이 기기에 임시 저장되었지만, 클라우드 백업에 실패했습니다. 네트워크 연결 또는 로그인 상태를 확인해 주세요.'
+            );
+          }
         }
       }
+    } finally {
+      isCreatingSnapshotRef.current = false;
+      setIsCreatingSnapshot(false);
     }
   };
 
@@ -3080,6 +3095,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
         snapshotInputMemo={snapshotInputMemo}
         setSnapshotInputMemo={setSnapshotInputMemo}
         confirmCreateSnapshot={confirmCreateSnapshot}
+        isSubmitting={isCreatingSnapshot}
       />
 
       {/* 6. 자동 스냅샷 저장 설정 모달 */}

@@ -11,6 +11,7 @@ interface SnapshotInputModalProps {
   snapshotInputMemo: string;
   setSnapshotInputMemo: (memo: string) => void;
   confirmCreateSnapshot: () => void;
+  isSubmitting?: boolean;
 }
 
 export default function SnapshotInputModal({
@@ -21,7 +22,8 @@ export default function SnapshotInputModal({
   setSnapshotInputName,
   snapshotInputMemo,
   setSnapshotInputMemo,
-  confirmCreateSnapshot
+  confirmCreateSnapshot,
+  isSubmitting = false,
 }: SnapshotInputModalProps) {
   useEffect(() => {
     if (!showSnapshotInputModal) return;
@@ -73,7 +75,7 @@ export default function SnapshotInputModal({
               onChange={e => setSnapshotInputName(e.target.value)}
               onKeyDown={e => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter') confirmCreateSnapshot();
+                if (e.key === 'Enter' && !isSubmitting) confirmCreateSnapshot();
                 if (e.key === 'Escape') setShowSnapshotInputModal(false);
               }}
               placeholder="예: 1화 완성본"
@@ -91,7 +93,7 @@ export default function SnapshotInputModal({
               onChange={e => setSnapshotInputMemo(e.target.value)}
               onKeyDown={e => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter') confirmCreateSnapshot();
+                if (e.key === 'Enter' && !isSubmitting) confirmCreateSnapshot();
                 if (e.key === 'Escape') setShowSnapshotInputModal(false);
               }}
               placeholder="예: 1차 퇴고 완료 후 저장"
@@ -113,8 +115,9 @@ export default function SnapshotInputModal({
           </button>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={confirmCreateSnapshot}
-            className="flex-1 py-2 rounded-xl text-xs font-bold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-all shadow-lg shadow-[#5E6AD2]/20"
+            className="flex-1 py-2 rounded-xl text-xs font-bold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-all shadow-lg shadow-[#5E6AD2]/20 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             저장
           </button>

@@ -8,7 +8,13 @@ interface AlertConfirmContextType {
 
 const AlertConfirmContext = createContext<AlertConfirmContextType | undefined>(undefined);
 
-export function AlertConfirmProvider({ children }: { children: React.ReactNode }) {
+export function AlertConfirmProvider({
+  children,
+  themeMode,
+}: {
+  children: React.ReactNode;
+  themeMode?: 'dark' | 'light';
+}) {
   const [isOpen, setIsOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
@@ -59,16 +65,17 @@ export function AlertConfirmProvider({ children }: { children: React.ReactNode }
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, resolveRef]);
 
-  // Check dark mode class on document
-  const [isDark, setIsDark] = useState(false);
+  // Check dark mode class on document (fallback when themeMode prop is omitted)
+  const [domIsDark, setDomIsDark] = useState(false);
   useEffect(() => {
+    if (themeMode !== undefined) return;
     const checkDark = () => {
       const darkActive =
         document.documentElement.classList.contains('dark') ||
         document.body.classList.contains('dark') ||
         document.querySelector('#root')?.parentElement?.classList.contains('dark') ||
         false;
-      setIsDark(darkActive);
+      setDomIsDark(darkActive);
     };
 
     checkDark();
@@ -76,7 +83,9 @@ export function AlertConfirmProvider({ children }: { children: React.ReactNode }
     const observer = new MutationObserver(checkDark);
     observer.observe(document.documentElement, { attributes: true });
     return () => observer.disconnect();
-  }, []);
+  }, [themeMode]);
+
+  const isDark = themeMode !== undefined ? themeMode === 'dark' : domIsDark;
 
   return (
     <AlertConfirmContext.Provider value={{ showAlert, showConfirm }}>

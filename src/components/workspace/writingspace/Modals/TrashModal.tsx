@@ -45,7 +45,7 @@ export default function TrashModal(props: TrashModalProps) {
         role="dialog"
         aria-modal="true"
         aria-label="휴지통"
-        className={`relative w-full max-w-md max-h-[88vh] rounded-2xl border shadow-2xl p-6 flex flex-col overflow-hidden ${isDark ? 'bg-[#1E1F22] border-white/[0.08]' : 'bg-white border-black/[0.08]'}`}
+        className={`relative w-full max-w-md max-h-[88vh] rounded-2xl border shadow-2xl p-6 flex flex-col overflow-hidden ${isDark ? 'bg-[#1E1F22] border-white/[0.08] text-gray-200' : 'bg-white border-black/[0.08] text-[#121316]'}`}
       >
         <div className="flex items-center justify-between pb-3 border-b border-gray-500/10 mb-3 shrink-0">
           <h3 className={`font-heading font-bold text-base flex items-center gap-2 ${isDark ? 'text-white' : 'text-black'}`}>
