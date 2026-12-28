@@ -4,7 +4,6 @@ import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { DOMParser as PMDOMParser } from '@tiptap/pm/model';
-import { closeHistory } from '@tiptap/pm/history';
 import { FileText, CheckCircle2, AlertCircle, Loader2, Columns2 } from 'lucide-react';
 import type {
   Project,
@@ -18,7 +17,10 @@ import type {
 } from './types';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { safeSetItem, notifyStorageQuotaExceeded } from '../../lib/safeStorage';
+import {
+  writeLocalOrWarn,
+  filterValidObjectsWithStringId,
+} from '../../lib/episodeSyncUtils';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 
 // Import custom hooks
@@ -28,11 +30,9 @@ import {
   DEFAULT_EDITOR_FONT_FAMILY,
   DEFAULT_EDITOR_FONT_SIZE,
 } from '../../hooks/useEditorFormat';
-import {
-  useCharacterEntityHighlights,
-  extractMatchTokens,
-  isValidKoreanTokenBoundary,
-} from '../../hooks/useCharacterEntityHighlights';
+import { useCharacterEntityHighlights } from '../../hooks/useCharacterEntityHighlights';
+import { useEpisodeSnapshots } from '../../hooks/useEpisodeSnapshots';
+import { useCharacterExtract } from '../../hooks/useCharacterExtract';
 
 // Import modular subcomponents
 import EpisodeSidebar from './writingspace/EpisodeSidebar';
@@ -42,17 +42,10 @@ const DiffViewPane = lazy(() => import('./writingspace/DiffViewPane'));
 import MainEditorCanvas from './writingspace/MainEditorCanvas';
 import CharacterInlineHoverCard from './writingspace/CharacterInlineHoverCard';
 const CharacterStatusExtractModal = lazy(() => import('./writingspace/Modals/CharacterStatusExtractModal'));
-import type { ApprovedCharacterChangeDraft } from './writingspace/Modals/CharacterStatusExtractModal';
 const TrashModal = lazy(() => import('./writingspace/Modals/TrashModal'));
 const SnapshotHistoryModal = lazy(() => import('./writingspace/Modals/SnapshotHistoryModal'));
 const SnapshotInputModal = lazy(() => import('./writingspace/Modals/SnapshotInputModal'));
 const AutoSaveModal = lazy(() => import('./writingspace/Modals/AutoSaveModal'));
-import {
-  extractCharacterStatusChanges,
-  validateExtractionPreconditions,
-  getRemainingExtractCooldownSec,
-} from '../../services/characterHistoryAiService';
-import type { CharacterExtractionResult } from '../../services/characterHistoryAiService';
 
 // Import shared editor utilities
 import {
@@ -75,35 +68,6 @@ import {
 } from './writingspace/tiptap';
 
 const EDITOR_SYNC_DEBOUNCE_MS = 200;
-
-function writeLocalOrWarn(key: string, value: string): boolean {
-  const ok = safeSetItem(key, value);
-  if (!ok) {
-    notifyStorageQuotaExceeded(key);
-  }
-  return ok;
-}
-
-function emitAuxSyncWarning(domain: string, message?: string): void {
-  if (typeof window === 'undefined') return;
-  window.dispatchEvent(
-    new CustomEvent('novelflow:aux-sync-warning', {
-      detail: { domain, message },
-    })
-  );
-}
-
-// DEF-701: 손상된 localStorage 스냅샷 배열 원소 shape 가드
-function filterValidSnapshots(raw: unknown): Snapshot[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (s): s is Snapshot =>
-      Boolean(s) &&
-      typeof s === 'object' &&
-      !Array.isArray(s) &&
-      typeof (s as { id?: unknown }).id === 'string'
-  );
-}
 
 function countPlainText(text: string): { withSpaces: number; withoutSpaces: number } {
   if (!text) return { withSpaces: 0, withoutSpaces: 0 };
@@ -269,6 +233,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const saveSelectionRef = useRef<() => void>(() => {});
   const typewriterModeRef = useRef<boolean>(false);
   const centerTypewriterCaretRef = useRef<() => void>(() => {});
+  const markContentChangedRef = useRef<() => void>(() => {});
 
   const tiptapExtensions = useMemo(
     () => createEditorExtensions({ placeholder: '내용을 입력하세요...' }),
@@ -286,7 +251,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       const targetId = activeEpisodeRef.current?.id ?? null;
       if (!targetId) return;
 
-      lastContentChangedTimeRef.current = Date.now();
+      markContentChangedRef.current();
       pendingSyncEpisodeIdRef.current = targetId;
 
       if (pendingSyncTimerRef.current !== null) {
@@ -505,36 +470,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
   } | null>(null);
   const lastSearchResetKeyRef = useRef<string>('');
 
-  const [historySnapshots, setHistorySnapshots] = useState<Snapshot[]>([]);
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [, setLastSnapshotWordCount] = useState(0);
-  const lastSnapshotWordCountRef = useRef<number>(0);
-  const isWordCountBaselineReadyRef = useRef<boolean>(false);
-  const loadedEpisodeIdRef = useRef<string | null>(null);
-
-  // 간편 스냅샷 이름/메모 입력 모달 상태
-  const [showSnapshotInputModal, setShowSnapshotInputModal] = useState(false);
-  const [snapshotInputName, setSnapshotInputName] = useState('');
-  const [snapshotInputMemo, setSnapshotInputMemo] = useState('');
-  const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
-  const isCreatingSnapshotRef = useRef(false);
-
-  // 자동 스냅샷 설정 상태 및 참조 변수
-  const [autoSaveWordsEnabled, setAutoSaveWordsEnabled] = useState(true);
-  const [autoSaveWordsThreshold, setAutoSaveWordsThreshold] = useState(1000);
-  const [autoSaveTimeEnabled, setAutoSaveTimeEnabled] = useState(false);
-  const [autoSaveTimeInterval, setAutoSaveTimeInterval] = useState(15); // in minutes
-  const [showAutoSaveModal, setShowAutoSaveModal] = useState(false);
-
-  const [tempWordsEnabled, setTempWordsEnabled] = useState(true);
-  const [tempWordsThreshold, setTempWordsThreshold] = useState(1000);
-  const [tempTimeEnabled, setTempTimeEnabled] = useState(false);
-  const [tempTimeInterval, setTempTimeInterval] = useState(15);
-
-  const lastTimeSavedTimeRef = useRef<number>(Date.now());
-  const lastContentChangedTimeRef = useRef<number>(Date.now());
-  const lastTimeSavedContentRef = useRef<string>('');
-  const lastTimeSavedEpisodeIdRef = useRef<string | null>(null);
   const typewriterRafIdRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -545,18 +480,74 @@ export default function WritingSpace(props: WritingSpaceProps) {
     };
   }, []);
 
-  // Snapshot visual comparison states
-  const [isDiffMode, setIsDiffMode] = useState(false);
-  const isDiffModeRef = useRef(isDiffMode);
-  isDiffModeRef.current = isDiffMode;
-  const [diffTargetSnapshot, setDiffTargetSnapshot] = useState<Snapshot | null>(null);
-
-  // AI 캐릭터 상태 변화 감지 모달 상태
-  const [showCharacterExtractModal, setShowCharacterExtractModal] = useState(false);
-  const [isExtractingCharacters, setIsExtractingCharacters] = useState(false);
-  const [extractErrorMessage, setExtractErrorMessage] = useState<string | null>(null);
-  const [extractionResult, setExtractionResult] = useState<CharacterExtractionResult | null>(null);
-  const [extractCooldownSec, setExtractCooldownSec] = useState(0);
+  // 4. 스냅샷 · 자동저장 설정 · Diff 비교 훅
+  const {
+    historySnapshots,
+    showHistoryModal,
+    setShowHistoryModal,
+    showSnapshotInputModal,
+    setShowSnapshotInputModal,
+    snapshotInputName,
+    setSnapshotInputName,
+    snapshotInputMemo,
+    setSnapshotInputMemo,
+    isCreatingSnapshot,
+    snapshotNameEditId,
+    setSnapshotNameEditId,
+    snapshotNameEditValue,
+    setSnapshotNameEditValue,
+    snapshotMemoEditId,
+    setSnapshotMemoEditId,
+    snapshotMemoEditValue,
+    setSnapshotMemoEditValue,
+    showAutoSaveModal,
+    setShowAutoSaveModal,
+    tempWordsEnabled,
+    setTempWordsEnabled,
+    tempWordsThreshold,
+    setTempWordsThreshold,
+    tempTimeEnabled,
+    setTempTimeEnabled,
+    tempTimeInterval,
+    setTempTimeInterval,
+    isDiffMode,
+    isDiffModeRef,
+    setIsDiffMode,
+    diffTargetSnapshot,
+    setDiffTargetSnapshot,
+    markContentChanged,
+    resetWordCountBaselineReady,
+    prependLocalSnapshot,
+    saveAutoSaveConfig,
+    checkWordCountAutoSnapshot,
+    handleCreateSnapshot,
+    confirmCreateSnapshot,
+    handleRestoreSnapshot,
+    handleUpdateSnapshotInfo,
+    handleDeleteSnapshot,
+  } = useEpisodeSnapshots({
+    projectId: selectedProject.id,
+    selectedEpisodeId,
+    activeEpisode,
+    activeEpisodeRef,
+    hasActiveEpisode,
+    userId,
+    isFocusedPanelRef,
+    tiptapEditorRef,
+    editorRef,
+    hydratedEpisodeIdRef,
+    isHydratingRef,
+    pendingSyncTimerRef,
+    pendingSyncEpisodeIdRef,
+    lastSyncedHtmlRef,
+    flushPendingSyncRef,
+    onEnsureEpisodesPersistedRef,
+    setEpisodes,
+    setLiveCharCounts,
+    charCountWithSpaces: liveCharCounts.withSpaces,
+    showAlert,
+  });
+  markContentChangedRef.current = markContentChanged;
 
   const {
     hoveredState: hoveredCharacterState,
@@ -578,302 +569,39 @@ export default function WritingSpace(props: WritingSpaceProps) {
     chronologyConfig,
   });
 
-  const extractRequestSeqRef = useRef(0);
-  const extractTargetEpisodeIdRef = useRef<string | null>(null);
-
-  // 회차 전환 시 이전 회차 AI 분석 모달/결과가 타 회차에 오염 승인되지 않도록 무효화
-  useEffect(() => {
-    extractRequestSeqRef.current += 1;
-    extractTargetEpisodeIdRef.current = null;
-    setShowCharacterExtractModal(false);
-    setIsExtractingCharacters(false);
-    setExtractionResult(null);
-    setExtractErrorMessage(null);
-  }, [selectedEpisodeId]);
-
-  // AI 재분석 쿨다운 타이머 동기화
-  useEffect(() => {
-    if (!showCharacterExtractModal || !selectedEpisodeId) return;
-    setExtractCooldownSec(getRemainingExtractCooldownSec(selectedEpisodeId));
-
-    const interval = window.setInterval(() => {
-      const rem = getRemainingExtractCooldownSec(selectedEpisodeId);
-      setExtractCooldownSec(rem);
-    }, 1000);
-
-    return () => window.clearInterval(interval);
-  }, [showCharacterExtractModal, selectedEpisodeId, extractionResult, extractErrorMessage]);
-
-  const handleTriggerCharacterExtract = useCallback(
-    async (forceRefresh = false) => {
-      if (!activeEpisode || !selectedEpisodeId) return;
-      flushPendingSyncRef.current(selectedEpisodeId);
-
-      const currentEditor = tiptapEditorRef.current;
-      const liveHtml =
-        currentEditor && !currentEditor.isDestroyed
-          ? currentEditor.getHTML()
-          : editorRef.current?.innerHTML || activeEpisode.content || '';
-      const precheck = validateExtractionPreconditions(liveHtml, archiveItems);
-      if (!precheck.ok) {
-        showAlert(precheck.message);
-        return;
-      }
-
-      const reqSeq = ++extractRequestSeqRef.current;
-      const reqEpisodeId = selectedEpisodeId;
-      extractTargetEpisodeIdRef.current = reqEpisodeId;
-
-      dismissTooltipImmediately();
-      setShowCharacterExtractModal(true);
-      setIsExtractingCharacters(true);
-      setExtractErrorMessage(null);
-
-      try {
-        const res = await extractCharacterStatusChanges({
-          episodeId: reqEpisodeId,
-          episodeTitle: activeEpisode.title,
-          chapterOrder: activeEpisodeIndex,
-          rawHtmlContent: liveHtml,
-          archiveItems,
-          characterHistoryLogs,
-          forceRefresh,
-        });
-        if (extractRequestSeqRef.current !== reqSeq || activeEpisodeRef.current?.id !== reqEpisodeId) {
-          return;
-        }
-        setExtractionResult(res);
-        setExtractCooldownSec(getRemainingExtractCooldownSec(reqEpisodeId));
-      } catch (err) {
-        if (extractRequestSeqRef.current !== reqSeq || activeEpisodeRef.current?.id !== reqEpisodeId) {
-          return;
-        }
-        const msg = err instanceof Error ? err.message : '캐릭터 상태 분석 중 알 수 없는 오류가 발생했습니다.';
-        setExtractErrorMessage(msg);
-        setExtractCooldownSec(getRemainingExtractCooldownSec(reqEpisodeId));
-      } finally {
-        if (extractRequestSeqRef.current === reqSeq) {
-          setIsExtractingCharacters(false);
-        }
-      }
-    },
-    [
-      activeEpisode,
-      selectedEpisodeId,
-      editorRef,
-      archiveItems,
-      characterHistoryLogs,
-      showAlert,
-      dismissTooltipImmediately,
-      activeEpisodeIndex,
-    ]
-  );
-
-  const handleApproveCharacterChanges = useCallback(
-    (approvedDrafts: ApprovedCharacterChangeDraft[]) => {
-      if (!activeEpisode || !selectedEpisodeId || approvedDrafts.length === 0) return;
-      if (extractTargetEpisodeIdRef.current && extractTargetEpisodeIdRef.current !== selectedEpisodeId) {
-        return;
-      }
-
-      const nowIso = new Date().toISOString();
-
-      // 엔티티별 승인 드래프트 그룹화 (단일 회차 내 복수 독립 사건 기록 보존 + 최신 상태 대표값 도출)
-      const draftsByEntity: { [entityId: string]: ApprovedCharacterChangeDraft[] } = {};
-      const latestMetaByEntity: { [entityId: string]: ApprovedCharacterChangeDraft } = {};
-
-      approvedDrafts.forEach(draft => {
-        if (!draftsByEntity[draft.characterId]) {
-          draftsByEntity[draft.characterId] = [];
-        }
-        draftsByEntity[draft.characterId].push(draft);
-
-        const prevLatest = latestMetaByEntity[draft.characterId];
-        if (!prevLatest) {
-          latestMetaByEntity[draft.characterId] = { ...draft };
-        } else {
-          latestMetaByEntity[draft.characterId] = {
-            ...prevLatest,
-            eventTitle: draft.eventTitle,
-            narrativeSummary: draft.narrativeSummary,
-            quoteSnippet: draft.quoteSnippet ?? prevLatest.quoteSnippet,
-          };
-        }
-      });
-
-      const approvedEntityIds = Object.keys(draftsByEntity);
-
-      // 1. 아카이브 변천 연대기 로그 원자적 반영 (수동 기록 보존 + 회차 내 복수 AI 사건 지원 + 재승인 중복 차단)
-      if (setCharacterHistoryLogs) {
-        setCharacterHistoryLogs(prev => {
-          const existingAiByEntity: { [entityId: string]: CharacterHistoryLog[] } = {};
-          prev.forEach(l => {
-            if (
-              l.episodeId === selectedEpisodeId &&
-              l.source === 'ai_approved' &&
-              draftsByEntity[l.characterId]
-            ) {
-              if (!existingAiByEntity[l.characterId]) {
-                existingAiByEntity[l.characterId] = [];
-              }
-              existingAiByEntity[l.characterId].push(l);
-            }
-          });
-
-          const retained = prev.filter(
-            l =>
-              !(
-                l.episodeId === selectedEpisodeId &&
-                l.source === 'ai_approved' &&
-                draftsByEntity[l.characterId]
-              )
-          );
-
-          const nextAiLogs: CharacterHistoryLog[] = [];
-          const baseMs = Date.now();
-          let seqOffset = 0;
-
-          approvedEntityIds.forEach(entityId => {
-            const entityDrafts = draftsByEntity[entityId];
-            const reusablePrevLogs = [...(existingAiByEntity[entityId] || [])].sort(
-              (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-            );
-
-            entityDrafts.forEach((draft, idx) => {
-              const reusable = reusablePrevLogs[idx];
-              // 단일 회차 내 복수 사건의 결정론적 시간순 정렬 보장
-              const orderedCreatedIso = new Date(baseMs + seqOffset).toISOString();
-              seqOffset += 1;
-
-              nextAiLogs.push({
-                id: reusable?.id || crypto.randomUUID(),
-                projectId: selectedProject.id,
-                characterId: draft.characterId,
-                episodeId: selectedEpisodeId,
-                chapterOrder: activeEpisodeIndex,
-                episodeTitleSnapshot: activeEpisode.title,
-                storyYear: effectiveStoryYear,
-                eventTitle: draft.eventTitle,
-                description: draft.narrativeSummary,
-                quoteSnippet: draft.quoteSnippet,
-                source: 'ai_approved',
-                createdAt: orderedCreatedIso,
-                updatedAt: nowIso,
-              });
-            });
-          });
-
-          return [...retained, ...nextAiLogs];
-        });
-      }
-
-      // 2. 최신 회차 이상일 경우에만 전 카테고리 ArchiveItem.characterMeta 최신 요약·상태 동기화 (과거 회차 덮어쓰기 방지)
-      if (setArchiveItems) {
-        const maxOrderByEntity: { [entityId: string]: number } = {};
-        characterHistoryLogs.forEach(l => {
-          if (
-            maxOrderByEntity[l.characterId] === undefined ||
-            l.chapterOrder > maxOrderByEntity[l.characterId]
-          ) {
-            maxOrderByEntity[l.characterId] = l.chapterOrder;
-          }
-        });
-
-        setArchiveItems(prev =>
-          prev.map(item => {
-            const latestDraft = latestMetaByEntity[item.id];
-            if (!latestDraft) return item;
-
-            const existingMaxOrder = maxOrderByEntity[item.id] ?? 0;
-            if (activeEpisodeIndex < existingMaxOrder) {
-              return item;
-            }
-
-            // 기존 연대기 로그가 0건이더라도 수동 입력된 최신 메타가 있고 이후 회차 본문에 등장한다면 과거 회차로 판별
-            const hasManualCurrentMeta = Boolean(
-              item.characterMeta?.currentSummary ||
-                item.characterMeta?.currentStatus ||
-                item.characterMeta?.currentTitle ||
-                item.characterMeta?.currentLocation
-            );
-            if (existingMaxOrder === 0 && hasManualCurrentMeta && activeEpisodeIndex < orderedDocs.length) {
-              const tokens = extractMatchTokens(item);
-              const appearsInLaterEpisode = orderedDocs
-                .slice(activeEpisodeIndex)
-                .some(laterEp => {
-                  const plain = laterEp.content.replace(/<[^>]*>/g, ' ');
-                  return tokens.some(token => {
-                    let from = 0;
-                    while (from < plain.length) {
-                      const idx = plain.indexOf(token, from);
-                      if (idx === -1) return false;
-                      if (isValidKoreanTokenBoundary(plain, idx, idx + token.length)) return true;
-                      from = idx + 1;
-                    }
-                    return false;
-                  });
-                });
-
-              if (appearsInLaterEpisode) {
-                return item;
-              }
-            }
-
-            return {
-              ...item,
-              characterMeta: {
-                ...item.characterMeta,
-                currentSummary: latestDraft.narrativeSummary,
-                currentStatus: undefined,
-                currentTitle: undefined,
-                currentLocation: undefined,
-              },
-              updatedAt: nowIso,
-            };
-          })
-        );
-      }
-
-      // 3. 에피소드 분석 완료 해시 기록
-      if (extractionResult?.contentHash) {
-        setEpisodes(prev =>
-          prev.map(ep =>
-            ep.id === selectedEpisodeId
-              ? { ...ep, aiAnalyzedHash: extractionResult.contentHash }
-              : ep
-          )
-        );
-      }
-
-      setShowCharacterExtractModal(false);
-      showAlert(
-        `${approvedDrafts.length}건의 서사·설정 변화 요약이 아카이브 및 변천 연대기에 반영되었습니다.`
-      );
-    },
-    [
-      activeEpisode,
-      selectedEpisodeId,
-      setCharacterHistoryLogs,
-      activeEpisodeIndex,
-      effectiveStoryYear,
-      selectedProject.id,
-      setArchiveItems,
-      characterHistoryLogs,
-      orderedDocs,
-      extractionResult,
-      setEpisodes,
-      showAlert,
-    ]
-  );
+  // 5. AI 캐릭터 서사·설정 변화 추출 및 승인 훅
+  const {
+    showCharacterExtractModal,
+    setShowCharacterExtractModal,
+    isExtractingCharacters,
+    extractErrorMessage,
+    extractionResult,
+    extractCooldownSec,
+    handleTriggerCharacterExtract,
+    handleApproveCharacterChanges,
+  } = useCharacterExtract({
+    projectId: selectedProject.id,
+    selectedEpisodeId,
+    activeEpisode,
+    activeEpisodeRef,
+    activeEpisodeIndex,
+    effectiveStoryYear,
+    orderedDocs,
+    tiptapEditorRef,
+    editorRef,
+    flushPendingSyncRef,
+    dismissTooltipImmediately,
+    archiveItems,
+    setArchiveItems,
+    characterHistoryLogs,
+    setCharacterHistoryLogs,
+    setEpisodes,
+    showAlert,
+  });
 
   // TipTap useEditorState 기반 현재 선택 영역 폰트·크기 (인라인 마크 없으면 고정 문서 기본값 표시)
   const currentFontFamily: string | 'mixed' = activeFormats.currentFontFamily ?? DEFAULT_EDITOR_FONT_FAMILY;
   const currentFontSize: number | 'mixed' = activeFormats.currentFontSize ?? DEFAULT_EDITOR_FONT_SIZE;
-
-  const [snapshotNameEditId, setSnapshotNameEditId] = useState<string | null>(null);
-  const [snapshotNameEditValue, setSnapshotNameEditValue] = useState('');
-  const [snapshotMemoEditId, setSnapshotMemoEditId] = useState<string | null>(null);
-  const [snapshotMemoEditValue, setSnapshotMemoEditValue] = useState('');
 
   // TipTap 회차 본문 하이드레이션 · 회차 전환 시 이전 변경 즉시 플러시 및 Undo 스택 격리(SM-01) · IME 보호
   useEffect(() => {
@@ -899,7 +627,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
         flushPendingSyncRef.current(hydratedEpisodeIdRef.current);
       }
 
-      isWordCountBaselineReadyRef.current = false;
+      resetWordCountBaselineReady();
       const normalizedHtml = sanitizeAndNormalizeEditorHtml(rawContent);
 
       isHydratingRef.current = true;
@@ -1062,346 +790,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       }
       flushPendingSyncRef.current(hydratedEpisodeIdRef.current, true);
     };
-  }, []);
-
-  // Load and sync snapshots
-  useEffect(() => {
-    let isCancelled = false;
-    isWordCountBaselineReadyRef.current = false;
-
-    const initWordBaseline = () => {
-      const currentEditor = tiptapEditorRef.current;
-      const initialCount =
-        currentEditor &&
-        !currentEditor.isDestroyed &&
-        hydratedEpisodeIdRef.current === selectedEpisodeId
-          ? countPlainText(currentEditor.getText({ blockSeparator: '' })).withSpaces
-          : getPlainTextCountsFromHtml(activeEpisodeRef.current?.content || '').withSpaces;
-      lastSnapshotWordCountRef.current = initialCount;
-      setLastSnapshotWordCount(initialCount);
-      loadedEpisodeIdRef.current = selectedEpisodeId;
-      isWordCountBaselineReadyRef.current = true;
-    };
-
-    const loadSnapshots = async () => {
-      const currentEpisode = activeEpisodeRef.current;
-      if (!selectedEpisodeId || !hasActiveEpisode || !currentEpisode) {
-        setHistorySnapshots([]);
-        lastSnapshotWordCountRef.current = 0;
-        setLastSnapshotWordCount(0);
-        loadedEpisodeIdRef.current = selectedEpisodeId;
-        isWordCountBaselineReadyRef.current = false;
-        return;
-      }
-
-      const snapKey = `novelflow_snapshots_${selectedProject.id}_${selectedEpisodeId}`;
-      const thirtyDaysAgo = new Date();
-      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
-      if (!userId) {
-        // 게스트 모드에서도 로컬 스냅샷 및 글자수 기준선을 정상 초기화
-        const savedSnaps = localStorage.getItem(snapKey);
-        if (savedSnaps) {
-          try {
-            const rawParsed = JSON.parse(savedSnaps);
-            const parsed: Snapshot[] = filterValidSnapshots(rawParsed);
-            const filtered = parsed.filter(s => {
-              if (s.isBookmarked || !s.createdAt) return true;
-              return new Date(s.createdAt) >= thirtyDaysAgo;
-            });
-            if (!isCancelled) setHistorySnapshots(filtered);
-          } catch (e) {
-            console.error(e);
-            if (!isCancelled) setHistorySnapshots([]);
-          }
-        } else if (!isCancelled) {
-          setHistorySnapshots([]);
-        }
-        if (!isCancelled) {
-          initWordBaseline();
-        }
-        return;
-      }
-
-      // Supabase에서 가져오기
-      try {
-        const { data, error } = await supabase
-          .from('episode_versions')
-          .select('*')
-          .eq('episode_id', selectedEpisodeId)
-          .order('created_at', { ascending: false });
-
-        if (isCancelled) return;
-        if (error) throw error;
-
-        if (data) {
-          const validTypes = new Set<Snapshot['type']>([
-            'manual',
-            'auto_words',
-            'auto_time',
-            'pre_replace_backup',
-          ]);
-          const dbSnaps: Snapshot[] = data.map(d => ({
-            id: d.id,
-            timestamp: formatSnapshotTimestamp(new Date(d.created_at)),
-            name: d.name || '스냅샷',
-            memo: d.memo || '',
-            content: d.content || '',
-            charCount: d.char_count || 0,
-            type: validTypes.has(d.version_type) ? d.version_type : 'manual',
-            createdAt: d.created_at,
-            isBookmarked: !!d.is_bookmarked
-          }));
-
-          const filtered = dbSnaps.filter(s => {
-            if (s.isBookmarked || !s.createdAt) return true;
-            return new Date(s.createdAt) >= thirtyDaysAgo;
-          });
-
-          setHistorySnapshots(filtered);
-          writeLocalOrWarn(snapKey, JSON.stringify(filtered));
-
-          // Background cleanup: Delete non-bookmarked versions older than 30 days from database for this episode
-          const cleanupDateString = thirtyDaysAgo.toISOString();
-          (async () => {
-            try {
-              if (isCancelled) return;
-              await supabase
-                .from('episode_versions')
-                .delete()
-                .eq('episode_id', selectedEpisodeId)
-                .not('is_bookmarked', 'is', true)
-                .lt('created_at', cleanupDateString);
-            } catch (err) {
-              console.error('Failed to clean up old snapshots in Supabase:', err);
-            }
-          })();
-        }
-      } catch (err) {
-        if (isCancelled) return;
-        console.error('Failed to load snapshots from Supabase:', err);
-        // Fallback to local
-        const savedSnaps = localStorage.getItem(snapKey);
-        if (savedSnaps) {
-          try {
-            const rawParsed = JSON.parse(savedSnaps);
-            const parsed: Snapshot[] = filterValidSnapshots(rawParsed);
-            const filtered = parsed.filter(s => {
-              if (s.isBookmarked || !s.createdAt) return true;
-              return new Date(s.createdAt) >= thirtyDaysAgo;
-            });
-            setHistorySnapshots(filtered);
-          } catch (e) {
-            console.error(e);
-          }
-        }
-      } finally {
-        if (!isCancelled) {
-          initWordBaseline();
-        }
-      }
-    };
-
-    loadSnapshots();
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [selectedEpisodeId, selectedProject.id, hasActiveEpisode, userId]);
-
-  useEffect(() => {
-    if (selectedEpisodeId && loadedEpisodeIdRef.current === selectedEpisodeId) {
-      const snapKey = `novelflow_snapshots_${selectedProject.id}_${selectedEpisodeId}`;
-      writeLocalOrWarn(snapKey, JSON.stringify(historySnapshots));
-    }
-  }, [historySnapshots, selectedEpisodeId, selectedProject.id]);
-
-  // Load auto-save configuration from localStorage & sync with Supabase projects.editor_autosave_config
-  useEffect(() => {
-    if (!selectedProject.id) return;
-    let isCancelled = false;
-    const configKey = `novelflow_autosave_config_${selectedProject.id}`;
-
-    let localCfg = {
-      wordsEnabled: true,
-      wordsThreshold: 1000,
-      timeEnabled: false,
-      timeInterval: 15,
-    };
-
-    const saved = localStorage.getItem(configKey);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          localCfg = {
-            wordsEnabled: parsed.wordsEnabled ?? true,
-            wordsThreshold: parsed.wordsThreshold ?? 1000,
-            timeEnabled: parsed.timeEnabled ?? false,
-            timeInterval: parsed.timeInterval ?? 15,
-          };
-        }
-      } catch (e) {
-        console.error('Failed to parse autosave config:', e);
-      }
-    }
-
-    setAutoSaveWordsEnabled(localCfg.wordsEnabled);
-    setAutoSaveWordsThreshold(localCfg.wordsThreshold);
-    setAutoSaveTimeEnabled(localCfg.timeEnabled);
-    setAutoSaveTimeInterval(localCfg.timeInterval);
-
-    if (!userId) return;
-
-    const syncAutosaveConfig = async () => {
-      try {
-        const { data, error } = await supabase
-          .from('projects')
-          .select('editor_autosave_config')
-          .eq('id', selectedProject.id)
-          .single();
-
-        if (isCancelled || error) return;
-
-        const dbCfg = data?.editor_autosave_config;
-        if (dbCfg && typeof dbCfg === 'object') {
-          const resolved = {
-            wordsEnabled: dbCfg.wordsEnabled ?? true,
-            wordsThreshold: dbCfg.wordsThreshold ?? 1000,
-            timeEnabled: dbCfg.timeEnabled ?? false,
-            timeInterval: dbCfg.timeInterval ?? 15,
-          };
-          setAutoSaveWordsEnabled(resolved.wordsEnabled);
-          setAutoSaveWordsThreshold(resolved.wordsThreshold);
-          setAutoSaveTimeEnabled(resolved.timeEnabled);
-          setAutoSaveTimeInterval(resolved.timeInterval);
-          writeLocalOrWarn(configKey, JSON.stringify(resolved));
-        } else {
-          await supabase
-            .from('projects')
-            .update({ editor_autosave_config: localCfg })
-            .eq('id', selectedProject.id);
-        }
-      } catch (err) {
-        console.error('Failed to sync autosave config with Supabase:', err);
-      }
-    };
-
-    syncAutosaveConfig();
-    return () => {
-      isCancelled = true;
-    };
-  }, [selectedProject.id, userId]);
-
-  // Sync temporary states when opening the auto-save config modal
-  useEffect(() => {
-    if (showAutoSaveModal) {
-      setTempWordsEnabled(autoSaveWordsEnabled);
-      setTempWordsThreshold(autoSaveWordsThreshold);
-      setTempTimeEnabled(autoSaveTimeEnabled);
-      setTempTimeInterval(autoSaveTimeInterval);
-    }
-  }, [showAutoSaveModal, autoSaveWordsEnabled, autoSaveWordsThreshold, autoSaveTimeEnabled, autoSaveTimeInterval]);
-
-  // Initialize refs for time-based auto-save
-  useEffect(() => {
-    const currentEpisode = activeEpisodeRef.current;
-    if (hasActiveEpisode && currentEpisode && lastTimeSavedEpisodeIdRef.current !== selectedEpisodeId) {
-      lastTimeSavedContentRef.current = currentEpisode.content;
-      lastTimeSavedTimeRef.current = Date.now();
-      lastContentChangedTimeRef.current = Date.now();
-      lastTimeSavedEpisodeIdRef.current = selectedEpisodeId;
-    }
-  }, [selectedEpisodeId, hasActiveEpisode]);
-
-  // Background timer for time-based auto-save
-  useEffect(() => {
-    if (!autoSaveTimeEnabled || !selectedEpisodeId || !hasActiveEpisode) return;
-
-    const intervalMs = autoSaveTimeInterval * 60 * 1000;
-
-    const checkTimer = setInterval(async () => {
-      if (!isFocusedPanelRef.current) return;
-      const now = Date.now();
-      const timeSinceLastSave = now - lastTimeSavedTimeRef.current;
-      const timeSinceLastChange = now - lastContentChangedTimeRef.current;
-
-      if (timeSinceLastSave >= intervalMs) {
-        const currentEditor = tiptapEditorRef.current;
-        const currentContent =
-          currentEditor && !currentEditor.isDestroyed
-            ? currentEditor.getHTML()
-            : editorRef.current?.innerHTML || '';
-        if (currentContent !== lastTimeSavedContentRef.current) {
-          const oneHourMs = 60 * 60 * 1000;
-          if (timeSinceLastChange < oneHourMs) {
-            const rawPlain =
-              currentEditor && !currentEditor.isDestroyed
-                ? currentEditor.getText({ blockSeparator: '' })
-                : editorRef.current?.textContent || '';
-            const charCount = countPlainText(rawPlain).withSpaces;
-            const timestamp = formatSnapshotTimestamp();
-            const snapId = crypto.randomUUID();
-            const snapName = `자동 저장 (${autoSaveTimeInterval}분 경과)`;
-            const snapMemo = `${autoSaveTimeInterval}분 간격 시간 조건 도달 자동 저장 스냅샷`;
-
-            const newSnap: Snapshot = {
-              id: snapId,
-              timestamp,
-              name: snapName,
-              memo: snapMemo,
-              content: currentContent,
-              charCount: charCount,
-              type: 'auto_time',
-              createdAt: new Date().toISOString()
-            };
-
-            setHistorySnapshots(prev => [newSnap, ...prev].slice(0, 50));
-            lastSnapshotWordCountRef.current = charCount;
-            setLastSnapshotWordCount(charCount);
-
-            lastTimeSavedTimeRef.current = now;
-            lastTimeSavedContentRef.current = currentContent;
-
-            if (userId && selectedEpisodeId) {
-              try {
-                const persisted = onEnsureEpisodesPersistedRef.current
-                  ? await onEnsureEpisodesPersistedRef.current([selectedEpisodeId])
-                  : true;
-                if (!persisted) {
-                  emitAuxSyncWarning(
-                    '자동 스냅샷',
-                    '시간 자동 스냅샷 클라우드 저장에 실패했습니다. (이 기기에 임시 보관 중)'
-                  );
-                  return;
-                }
-                const { error } = await supabase
-                  .from('episode_versions')
-                  .insert({
-                    id: snapId,
-                    episode_id: selectedEpisodeId,
-                    name: snapName,
-                    memo: snapMemo,
-                    content: currentContent,
-                    char_count: charCount,
-                    version_type: 'auto_time'
-                  });
-                if (error) throw error;
-              } catch (err) {
-                console.error('Failed to auto-save time snapshot to Supabase:', err);
-                emitAuxSyncWarning(
-                  '자동 스냅샷',
-                  '시간 자동 스냅샷 클라우드 저장에 실패했습니다. (이 기기에 임시 보관 중)'
-                );
-              }
-            }
-          }
-        }
-      }
-    }, 15000);
-
-    return () => clearInterval(checkTimer);
-  }, [autoSaveTimeEnabled, autoSaveTimeInterval, selectedEpisodeId, hasActiveEpisode, userId, selectedProject.id, editorRef]);
+  }, [isDiffModeRef]);
 
   useEffect(() => {
     if (!showColorPicker && !showBgColorPicker) return;
@@ -1520,7 +909,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [isDiffModeRef]);
 
   // 검색어 디바운스 (타이핑 중 전체 문서 반복 파싱 지연 방지, 빈 값/닫힘 시 즉시 초기화)
   const [debouncedFindQuery, setDebouncedFindQuery] = useState(findQuery);
@@ -2110,7 +1499,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       try {
         const savedRaw = localStorage.getItem(snapKey);
         const parsedExisting = savedRaw ? JSON.parse(savedRaw) : [];
-        const existing: Snapshot[] = filterValidSnapshots(parsedExisting);
+        const existing: Snapshot[] = filterValidObjectsWithStringId<Snapshot>(parsedExisting);
         writeLocalOrWarn(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
       } catch {
         writeLocalOrWarn(snapKey, JSON.stringify([backupSnap]));
@@ -2128,8 +1517,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     });
 
     if (activeEpisodeBackupSnap) {
-      const snapToPrepend = activeEpisodeBackupSnap;
-      setHistorySnapshots(prev => [snapToPrepend, ...prev].slice(0, 50));
+      prependLocalSnapshot(activeEpisodeBackupSnap);
     }
 
     let cloudBackupFailed = false;
@@ -2175,7 +1563,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
             pendingSyncEpisodeIdRef.current = null;
           }
           const nextCounts = countPlainText(txRes.plainText);
-          lastContentChangedTimeRef.current = Date.now();
+          markContentChanged();
           lastSyncedHtmlRef.current = { episodeId: selectedEpisodeId, html: txRes.html };
           setLiveCharCounts(nextCounts);
           replacedMap[episode.id] = {
@@ -2215,7 +1603,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       replacedMap[selectedEpisodeId] &&
       activeEpisodeRef.current?.id === selectedEpisodeId
     ) {
-      lastContentChangedTimeRef.current = Date.now();
+      markContentChanged();
       const replacedNormalized = sanitizeAndNormalizeEditorHtml(replacedMap[selectedEpisodeId].html);
       if (!isDiffModeRef.current && liveEditorNow && !liveEditorNow.isDestroyed) {
         isHydratingRef.current = true;
@@ -2303,44 +1691,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
     }
   }, [typewriterMode, centerTypewriterCaret]);
 
-  const saveAutoSaveConfig = (wordsOn: boolean, threshold: number, timeOn: boolean, interval: number) => {
-    setAutoSaveWordsEnabled(wordsOn);
-    setAutoSaveWordsThreshold(threshold);
-    setAutoSaveTimeEnabled(timeOn);
-    setAutoSaveTimeInterval(interval);
-
-    const nextCfg = {
-      wordsEnabled: wordsOn,
-      wordsThreshold: threshold,
-      timeEnabled: timeOn,
-      timeInterval: interval,
-    };
-
-    if (selectedProject.id) {
-      const configKey = `novelflow_autosave_config_${selectedProject.id}`;
-      writeLocalOrWarn(configKey, JSON.stringify(nextCfg));
-
-      if (user) {
-        void (async () => {
-          try {
-            const { error } = await supabase
-              .from('projects')
-              .update({ editor_autosave_config: nextCfg })
-              .eq('id', selectedProject.id);
-            if (error) throw error;
-          } catch (err) {
-            console.error('Failed to update autosave config in Supabase:', err);
-            emitAuxSyncWarning(
-              '자동 저장 설정',
-              '자동 저장 설정을 서버에 반영하지 못했습니다. (이 기기에만 적용됨)'
-            );
-          }
-        })();
-      }
-    }
-    setShowAutoSaveModal(false);
-  };
-
   const handleSelectionChange = () => {
     saveSelection();
     if (typewriterMode) {
@@ -2354,7 +1704,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     const counts = countPlainText(plainText);
     const charCount = counts.withSpaces;
 
-    lastContentChangedTimeRef.current = Date.now();
+    markContentChanged();
     lastSyncedHtmlRef.current = { episodeId: targetEpisodeId, html };
 
     if (activeEpisodeRef.current?.id === targetEpisodeId) {
@@ -2373,68 +1723,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       )
     );
 
-    // 글자 수 조건부 자동 스냅샷 저장 (0자 달성 오탐 및 빈 초기화 구간 차단 가드 적용)
-    if (
-      autoSaveWordsEnabled &&
-      loadedEpisodeIdRef.current === targetEpisodeId &&
-      isWordCountBaselineReadyRef.current &&
-      charCount > 0 &&
-      Math.abs(charCount - lastSnapshotWordCountRef.current) >= autoSaveWordsThreshold
-    ) {
-      lastSnapshotWordCountRef.current = charCount;
-      const timestamp = formatSnapshotTimestamp();
-      const snapId = crypto.randomUUID();
-      const snapName = `자동 저장 (${charCount}자 달성)`;
-      const snapMemo = `${autoSaveWordsThreshold.toLocaleString()}자 글자 수 변동 도달 자동 저장 스냅샷`;
-
-      const newSnap: Snapshot = {
-        id: snapId,
-        timestamp,
-        name: snapName,
-        memo: snapMemo,
-        content: html,
-        charCount: charCount,
-        type: 'auto_words',
-        createdAt: new Date().toISOString()
-      };
-      setHistorySnapshots(prev => [newSnap, ...prev].slice(0, 50));
-      setLastSnapshotWordCount(charCount);
-
-      if (userId && targetEpisodeId) {
-        (async () => {
-          try {
-            const persisted = onEnsureEpisodesPersistedRef.current
-              ? await onEnsureEpisodesPersistedRef.current([targetEpisodeId])
-              : true;
-            if (!persisted) {
-              emitAuxSyncWarning(
-                '자동 스냅샷',
-                '글자수 자동 스냅샷 클라우드 저장에 실패했습니다. (이 기기에 임시 보관 중)'
-              );
-              return;
-            }
-            const { error } = await supabase
-              .from('episode_versions')
-              .insert({
-                id: snapId,
-                episode_id: targetEpisodeId,
-                name: snapName,
-                memo: snapMemo,
-                content: html,
-                char_count: charCount,
-                version_type: 'auto_words'
-              });
-            if (error) throw error;
-          } catch (err) {
-            console.error('Failed to auto-save snapshot to Supabase:', err);
-            emitAuxSyncWarning(
-              '자동 스냅샷',
-              '글자수 자동 스냅샷 클라우드 저장에 실패했습니다. (이 기기에 임시 보관 중)'
-            );
-          }
-        })();
-      }
-    }
+    checkWordCountAutoSnapshot(targetEpisodeId, html, charCount);
   };
   commitEditorContentRef.current = commitEditorContent;
 
@@ -2563,250 +1852,6 @@ export default function WritingSpace(props: WritingSpaceProps) {
     }
   };
   handleContentInputRef.current = handleContentInput;
-
-  const handleCreateSnapshot = () => {
-    if (!activeEpisode) return;
-    flushPendingEditorSync(selectedEpisodeId);
-    // 모달을 열어 이름/메모 입력 받기
-    const timestamp = formatSnapshotTimestamp();
-    setSnapshotInputName(`스냅샷 (${timestamp})`);
-    setSnapshotInputMemo('');
-    setShowSnapshotInputModal(true);
-  };
-
-  // 모달 확인 시 스냅샷 실제 저장 (광클·연타 중복 생성 동기 가드 적용)
-  const confirmCreateSnapshot = async () => {
-    if (!activeEpisode || isCreatingSnapshotRef.current) return;
-    isCreatingSnapshotRef.current = true;
-    setIsCreatingSnapshot(true);
-
-    try {
-      flushPendingEditorSync(selectedEpisodeId);
-      const targetEpisodeId = selectedEpisodeId;
-      const currentEditor = tiptapEditorRef.current;
-      const snapshotContent =
-        !isDiffMode && currentEditor && !currentEditor.isDestroyed
-          ? currentEditor.getHTML()
-          : activeEpisode.content;
-      const snapshotCharCount =
-        !isDiffMode && currentEditor && !currentEditor.isDestroyed
-          ? countPlainText(currentEditor.getText({ blockSeparator: '' })).withSpaces
-          : charCountWithSpaces;
-      const timestamp = formatSnapshotTimestamp();
-      const snapId = crypto.randomUUID();
-      const snapName = snapshotInputName.trim() || `스냅샷 (${timestamp})`;
-      const snapMemo = snapshotInputMemo.trim() || '수동 저장 스냅샷';
-
-      const newSnap: Snapshot = {
-        id: snapId,
-        timestamp,
-        name: snapName,
-        memo: snapMemo,
-        content: snapshotContent,
-        charCount: snapshotCharCount,
-        type: 'manual',
-        createdAt: new Date().toISOString()
-      };
-      setHistorySnapshots(prev => [newSnap, ...prev].slice(0, 50));
-      lastSnapshotWordCountRef.current = snapshotCharCount;
-      setLastSnapshotWordCount(snapshotCharCount);
-      setShowSnapshotInputModal(false);
-
-      if (userId && targetEpisodeId) {
-        try {
-          const persisted = onEnsureEpisodesPersistedRef.current
-            ? await onEnsureEpisodesPersistedRef.current([targetEpisodeId])
-            : true;
-          if (!persisted) {
-            showAlert(
-              '스냅샷은 이 기기에 임시 저장되었지만, 회차 클라우드 저장에 실패하여 서버 백업이 보류되었습니다. 네트워크 연결 및 상단 저장 상태를 확인해 주세요.'
-            );
-            return;
-          }
-          const { error } = await supabase
-            .from('episode_versions')
-            .insert({
-              id: snapId,
-              episode_id: targetEpisodeId,
-              name: snapName,
-              memo: snapMemo,
-              content: snapshotContent,
-              char_count: snapshotCharCount,
-              version_type: 'manual'
-            });
-          if (error) throw error;
-        } catch (err) {
-          console.error('Failed to insert snapshot to Supabase:', err);
-          const pgCode = (err as { code?: string } | null)?.code;
-          if (pgCode === '23503') {
-            showAlert(
-              '스냅샷은 이 기기에 임시 저장되었지만, 회차가 아직 서버에 반영되지 않아 클라우드 백업에 실패했습니다. 잠시 후 다시 시도해 주세요.'
-            );
-          } else {
-            showAlert(
-              '스냅샷은 이 기기에 임시 저장되었지만, 클라우드 백업에 실패했습니다. 네트워크 연결 또는 로그인 상태를 확인해 주세요.'
-            );
-          }
-        }
-      }
-    } finally {
-      isCreatingSnapshotRef.current = false;
-      setIsCreatingSnapshot(false);
-    }
-  };
-
-  const handleRestoreSnapshot = (content: string) => {
-    if (!activeEpisode || !selectedEpisodeId) return;
-
-    if (pendingSyncTimerRef.current !== null) {
-      window.clearTimeout(pendingSyncTimerRef.current);
-      pendingSyncTimerRef.current = null;
-      pendingSyncEpisodeIdRef.current = null;
-    }
-
-    const safeNormalized = sanitizeAndNormalizeEditorHtml(content);
-    const currentEditor = tiptapEditorRef.current;
-
-    if (currentEditor && !currentEditor.isDestroyed) {
-      // 직전 타이핑 히스토리 그룹을 마감하여 스냅샷 복원 직후 Ctrl+Z 1회로 정확히 원복되도록 보장
-      currentEditor.view.dispatch(
-        closeHistory(currentEditor.state.tr)
-          .setMeta('addToHistory', false)
-          .setMeta('preventUpdate', true)
-      );
-
-      isHydratingRef.current = true;
-      try {
-        // setContent는 내부적으로 ProseMirror tr.replaceWith(...)를 디스패치하므로 UndoRedo 스택에 기록됨
-        currentEditor.commands.setContent(safeNormalized, { emitUpdate: false });
-        // 복원 직후 500ms 내 후속 타이핑이 스냅샷 복원 Undo 그룹에 병합되지 않도록 마감
-        currentEditor.view.dispatch(
-          closeHistory(currentEditor.state.tr)
-            .setMeta('addToHistory', false)
-            .setMeta('preventUpdate', true)
-        );
-      } finally {
-        isHydratingRef.current = false;
-      }
-      const restoredHtml = currentEditor.getHTML();
-      const restoredCounts = countPlainText(currentEditor.getText({ blockSeparator: '' }));
-
-      lastSyncedHtmlRef.current = { episodeId: selectedEpisodeId, html: restoredHtml };
-      setLiveCharCounts(restoredCounts);
-      lastSnapshotWordCountRef.current = restoredCounts.withSpaces;
-      setLastSnapshotWordCount(restoredCounts.withSpaces);
-
-      setEpisodes(prev =>
-        prev.map(ep =>
-          ep.id === selectedEpisodeId
-            ? {
-                ...ep,
-                content: restoredHtml,
-                charCount: restoredCounts.withSpaces,
-                updatedAt: new Date().toISOString(),
-              }
-            : ep
-        )
-      );
-
-      requestAnimationFrame(() => {
-        if (!currentEditor.isDestroyed) {
-          try {
-            currentEditor.commands.focus('end');
-          } catch {
-            // Diff 모드 해제 직후 view 마운트 전이면 무시
-          }
-        }
-      });
-      return;
-    }
-
-    const counts = getPlainTextCountsFromHtml(safeNormalized);
-
-    setLiveCharCounts(counts);
-    lastSnapshotWordCountRef.current = counts.withSpaces;
-    setLastSnapshotWordCount(counts.withSpaces);
-
-    setEpisodes(prev =>
-      prev.map(ep =>
-        ep.id === selectedEpisodeId
-          ? {
-              ...ep,
-              content: safeNormalized,
-              charCount: counts.withSpaces,
-              updatedAt: new Date().toISOString(),
-            }
-          : ep
-      )
-    );
-  };
-
-  const handleUpdateSnapshotInfo = async (snapId: string, updates: Partial<Snapshot>) => {
-    const targetEpisodeId = selectedEpisodeId;
-    const prevSnapshot = historySnapshots.find(snap => snap.id === snapId) ?? null;
-    setHistorySnapshots(prev =>
-      prev.map(snap =>
-        snap.id === snapId ? { ...snap, ...updates } : snap
-      )
-    );
-
-    if (user) {
-      try {
-        const dbUpdates: { name?: string; memo?: string; is_bookmarked?: boolean } = {};
-        if (updates.name !== undefined) dbUpdates.name = updates.name;
-        if (updates.memo !== undefined) dbUpdates.memo = updates.memo;
-        if (updates.isBookmarked !== undefined) dbUpdates.is_bookmarked = updates.isBookmarked;
-
-        const { error } = await supabase
-          .from('episode_versions')
-          .update(dbUpdates)
-          .eq('id', snapId);
-        if (error) throw error;
-      } catch (err) {
-        console.error('Failed to update snapshot in Supabase:', err);
-        if (prevSnapshot && activeEpisodeRef.current?.id === targetEpisodeId) {
-          setHistorySnapshots(prev =>
-            prev.map(snap => (snap.id === snapId ? prevSnapshot : snap))
-          );
-        }
-        emitAuxSyncWarning(
-          '스냅샷',
-          '스냅샷 정보 수정에 실패하여 이전 상태로 복원되었습니다.'
-        );
-      }
-    }
-  };
-
-  const handleDeleteSnapshot = async (snapId: string) => {
-    const targetEpisodeId = selectedEpisodeId;
-    const removedIdx = historySnapshots.findIndex(snap => snap.id === snapId);
-    const removedSnapshot = removedIdx >= 0 ? historySnapshots[removedIdx] : null;
-    setHistorySnapshots(prev => prev.filter(snap => snap.id !== snapId));
-
-    if (user) {
-      try {
-        const { error } = await supabase
-          .from('episode_versions')
-          .delete()
-          .eq('id', snapId);
-        if (error) throw error;
-      } catch (err) {
-        console.error('Failed to delete snapshot from Supabase:', err);
-        if (removedSnapshot && activeEpisodeRef.current?.id === targetEpisodeId) {
-          setHistorySnapshots(prev => {
-            if (prev.some(s => s.id === snapId)) return prev;
-            const restored = [...prev];
-            restored.splice(Math.min(removedIdx, restored.length), 0, removedSnapshot);
-            return restored;
-          });
-        }
-        emitAuxSyncWarning(
-          '스냅샷',
-          '스냅샷 삭제에 실패하여 항목이 유지되었습니다.'
-        );
-      }
-    }
-  };
 
   const themeStyles = isDark
     ? { bg: 'bg-[#0F1012]', paper: 'bg-[#161719] text-gray-200 border-white/[0.04]', toolbar: 'bg-[#161719] border-white/[0.04]', input: 'bg-[#1F2023] border-white/[0.08] text-gray-300' }

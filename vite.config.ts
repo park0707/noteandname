@@ -19,6 +19,11 @@ export default defineConfig({
               priority: 20,
             },
             {
+              name: 'vendor-tiptap',
+              test: /[\\/]node_modules[\\/](@tiptap|prosemirror-|orderedmap|rope-sequence|w3c-keyname|linkifyjs)[\\/]/,
+              priority: 18,
+            },
+            {
               name: 'vendor-supabase',
               test: /[\\/]node_modules[\\/]@supabase[\\/]/,
               priority: 15,

@@ -15,7 +15,7 @@
 ### 1-1. 클라이언트 및 데스크톱 스택
 *   **Tauri (Rust + React / TypeScript)**: 데스크톱 기반 Always-on-Top 미니 위젯 런타임을 구동하는 경량 바이너리 프레임워크.
 *   **React & Tailwind CSS (v4)**: 고성능 SPA 클라이언트 렌더링 및 모던 글래스모피즘 UI 스타일링 정의.
-*   **TipTap v3 (`3.35.3`, MIT) & ProseMirror**: 집필실 리치 텍스트 에디터 코어 엔진(`@tiptap/react`, `@tiptap/pm`, `@tiptap/starter-kit`, `@tiptap/extension-text-style`, `@tiptap/extension-text-align`). 패널별 독립 인스턴스(`shouldRerenderOnTransaction: false`), 한글(CJK) IME 조합 보호, ProseMirror `DecorationSet` 기반 검색·엔티티 하이라이트 및 단일 트랜잭션 Undo/Redo 지원.
+*   **TipTap v3 (`3.35.3`, MIT) & ProseMirror**: 집필실 리치 텍스트 에디터 코어 엔진(`@tiptap/react`, `@tiptap/pm`, `@tiptap/starter-kit`, `@tiptap/extension-text-style`, `@tiptap/extension-text-align`). 패널별 독립 인스턴스(`shouldRerenderOnTransaction: false`), 한글(CJK) IME 조합 보호, ProseMirror `DecorationSet` 기반 검색·엔티티 하이라이트 및 단일 트랜잭션 Undo/Redo 지원. (`vite.config.ts`의 `vendor-tiptap` 전용 벤더 청크 그룹(`priority: 18`)으로 분리해 앱 배포 시 브라우저 캐시 적중률 극대화)
 *   **Supabase Client SDK**: BaaS 데이터 레이어와 클라이언트 간의 직접 데이터 트랜잭션 수립.
 *   **Leaflet.js & Leaflet-Geoman (react-leaflet)**: 가상 좌표계(`CRS.Simple`) 기반 대형 지도 캔버스 핸들링 및 다각형(영역), 선(경로), 꼭짓점 드로잉 지원.
 *   **html2canvas / leaflet-image**: 브라우저 상의 지도를 고해상도 PNG 이미지 파일로 클라이언트 캡처 및 익스포트.
@@ -71,6 +71,11 @@
 - **어떤 파일을 사용**: `@sentry/browser` (동적 `import`)
 - **어떤 파일에서 사용됨**: `src/components/ErrorBoundary.tsx`
 
+#### `src/lib/episodeSyncUtils.ts`
+- **역할**: 집필실/워크스페이스 동기화 훅 공용 순수 유틸리티. UUID 정규식 검증(`isUuid`), `DEF-701` 로컬 배열 원소 shape 필터(`filterValidObjectsWithStringId`), `QuotaExceededError` 방어 저장(`writeLocalOrWarn`), 오프라인 `dirty`/`syncedVersions` 관리, 에피소드 지문(`buildEpisodeFingerprint`), 단조 증가 타임스탬프(`computeNextUpdatedAtIso`), `novelflow:flush-editor-sync` 커스텀 이벤트 발행 및 Supabase 저장 오류 분류(`classifySupabaseSaveError`) 제공.
+- **어떤 파일을 사용**: `src/lib/safeStorage.ts`, `src/components/workspace/types.ts`
+- **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`, `src/hooks/useEpisodesSync.ts`, `src/hooks/useArchivesSync.ts`, `src/hooks/useForeshadowingsSync.ts`, `src/hooks/useEpisodeSnapshots.ts`, `src/components/workspace/WritingSpace.tsx`
+
 #### `src/lib/fonts.ts`
 - **역할**: Google Fonts 웹 폰트 동적 로드 및 집필 에디터용 커스텀 폰트 리스트 제공.
 - **어떤 파일을 사용**: 없음
@@ -100,6 +105,31 @@
 - **어떤 파일을 사용**: `src/components/workspace/types.ts`
 - **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`, `src/components/workspace/writingspace/EpisodeSidebar.tsx`
 
+#### `src/hooks/useEpisodesSync.ts`
+- **역할**: `WorkspacePage`에서 분리된 에피소드·휴지통 원고 도메인 로드/저장/복구/충돌 전담 훅. 1,000건 페이지네이션 로드, 직렬 저장 체인(`persistEpisodesToDb`), `QA-06` `updated_at` CAS 낙관적 잠금 및 멀티 기기 충돌 모달(`EpisodeConflictModal`), `QA-01` 오프라인 미저장 복구(`EpisodeRecoveryModal`), `QA-03` 세션 만료 시 로컬 보존, `QA-08` `Ctrl+S` 즉시 저장, `QA-11` 휴지통 유령 부활 차단, `DEF-704` 빈 작품 자동 회차 제목 초기화를 통합 관할.
+- **어떤 파일을 사용**: `src/lib/supabase.ts`, `src/lib/episodeSyncUtils.ts`, `src/lib/episodeNaming.ts`, `src/components/workspace/types.ts`
+- **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
+
+#### `src/hooks/useArchivesSync.ts`
+- **역할**: `WorkspacePage`에서 분리된 아카이브 아이템 및 카테고리 설정(`archives`, `archive_settings`) 로드·레거시 UUID 마이그레이션(`onArchiveIdsRemapped` 콜백을 통한 `character_history_logs`/`nodes`/`ignored_similarity` 연쇄 재매핑)·디바운스 DB 동기화 훅.
+- **어떤 파일을 사용**: `src/lib/supabase.ts`, `src/lib/episodeSyncUtils.ts`, `src/components/workspace/types.ts`
+- **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
+
+#### `src/hooks/useForeshadowingsSync.ts`
+- **역할**: `WorkspacePage`에서 분리된 복선(`foreshadowings`) 로드·로컬 폴백(`DEF-701` 원소 shape 필터)·디바운스 upsert 및 다중 탭 diff 삭제 동기화 훅.
+- **어떤 파일을 사용**: `src/lib/supabase.ts`, `src/lib/episodeSyncUtils.ts`, `src/components/workspace/types.ts`
+- **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
+
+#### `src/hooks/useEpisodeSnapshots.ts`
+- **역할**: `WritingSpace`에서 분리된 회차 스냅샷(`episode_versions`) 및 자동 저장 설정(`projects.editor_autosave_config`)·`DiffViewPane` 비교 상태 관리 훅. 30일 경과 미북마크 스냅샷 정리, 시간/글자수 기반 자동 스냅샷, `DEF-504` 수동 스냅샷 연타 방지 락, `closeHistory` + `setContent` 기반 직후 `Ctrl+Z` 1회 원복 보장 복원 로직 포함.
+- **어떤 파일을 사용**: `@tiptap/core`, `@tiptap/pm/history`, `src/lib/supabase.ts`, `src/lib/episodeSyncUtils.ts`, `src/components/workspace/writingspace/editorUtils.ts`, `src/components/workspace/writingspace/tiptap/index.ts`, `src/components/workspace/types.ts`
+- **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
+
+#### `src/hooks/useCharacterExtract.ts`
+- **역할**: `WritingSpace`에서 분리된 AI 캐릭터 서사·설정 변화 감지 모달 상태, 회차 전환 시 진행 중 요청 시퀀스 무효화, 1초 쿨다운 타이머, `handleTriggerCharacterExtract` 및 `handleApproveCharacterChanges` 승인 반영 로직 전담 훅.
+- **어떤 파일을 사용**: `@tiptap/core`, `src/services/characterHistoryAiService.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/components/workspace/types.ts`
+- **어떤 파일에서 사용됨**: `src/components/workspace/WritingSpace.tsx`
+
 ---
 
 ### 2-4. 페이지 라우트 컴포넌트 (Pages)
@@ -115,8 +145,8 @@
 - **어떤 파일에서 사용됨**: `src/App.tsx`
 
 #### `src/pages/WorkspacePage.tsx`
-- **역할**: **애플리케이션의 핵심 데이터 총괄 브레인.** 프로젝트/에피소드/등장인물/세계관 지도/복선 데이터를 관리하고 각 지원 서브 도구 탭으로 데이터 Props 배포.
-- **어떤 파일을 사용**: `src/components/Sidebar.tsx`, `src/components/CreateProjectModal.tsx`, `src/components/MyPageModal.tsx`, `src/components/workspace/types.ts`, `src/components/workspace/ProjectDashboard.tsx`, `src/components/workspace/WritingSpace.tsx`, `src/components/workspace/AiNamingEngine.tsx`, `src/components/workspace/JamoFilter.tsx`, `src/components/workspace/RelationsMap.tsx`, `src/components/workspace/WorldMap.tsx`, `src/components/workspace/ForeshadowingTimeline.tsx`, `src/components/workspace/CharacterHistory.tsx`, `src/components/workspace/WorkspaceLayoutManager.tsx`, `src/context/AuthContext.tsx`, `src/context/AlertConfirmContext.tsx`
+- **역할**: **애플리케이션의 핵심 데이터 총괄 브레인.** 프로젝트·레이아웃·관계도·세계관 지도 및 분리된 도메인 동기화 훅(`useEpisodesSync`, `useArchivesSync`, `useForeshadowingsSync`)을 조합해 각 지원 서브 도구 탭으로 데이터 Props 배포.
+- **어떤 파일을 사용**: `src/hooks/useEpisodesSync.ts`, `src/hooks/useArchivesSync.ts`, `src/hooks/useForeshadowingsSync.ts`, `src/lib/episodeSyncUtils.ts`, `src/components/Sidebar.tsx`, `src/components/CreateProjectModal.tsx`, `src/components/MyPageModal.tsx`, `src/components/workspace/types.ts`, `src/components/workspace/ProjectDashboard.tsx`, `src/components/workspace/WritingSpace.tsx`, `src/components/workspace/AiNamingEngine.tsx`, `src/components/workspace/JamoFilter.tsx`, `src/components/workspace/RelationsMap.tsx`, `src/components/workspace/WorldMap.tsx`, `src/components/workspace/ForeshadowingTimeline.tsx`, `src/components/workspace/WorkspaceLayoutManager.tsx`, `src/context/AuthContext.tsx`, `src/context/AlertConfirmContext.tsx`
 - **어떤 파일에서 사용됨**: `src/pages/AppPage.tsx`
 
 #### `src/pages/InfoPage.tsx`
@@ -178,8 +208,8 @@
 - **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`
 
 #### `src/components/workspace/WritingSpace.tsx`
-- **역할**: **TipTap v3(ProseMirror) 기반 리치 텍스트 소설 집필 환경 코어 컴포넌트.** 패널별 독립 `useEditor`, 회차 전환 시 `EditorState.create` Undo 스택 격리(`SM-01`), 200ms 디바운스·이탈 즉시 플러시, 한글 IME 보호, `editor.view.coordsAtPos` 타이프라이터 중앙 정렬, `closeHistory` + `setContent` Undo 가능 스냅샷 복원, `FindReplaceBar`/`DiffViewPane`/`CharacterInlineHoverCard` 통합 제어.
-- **어떤 파일을 사용**: `@tiptap/react`, `@tiptap/pm/state`, `@tiptap/pm/history`, `src/components/workspace/writingspace/tiptap/*`, `src/hooks/useEditorFormat.ts`, `src/hooks/useEpisodes.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/components/workspace/writingspace/EpisodeSidebar.tsx`, `src/components/workspace/writingspace/EditorToolbar.tsx`, `src/components/workspace/writingspace/MainEditorCanvas.tsx`, `src/components/workspace/writingspace/FindReplaceBar.tsx`, `src/components/workspace/writingspace/DiffViewPane.tsx`, `src/components/workspace/writingspace/Modals/*`
+- **역할**: **TipTap v3(ProseMirror) 기반 리치 텍스트 소설 집필 환경 코어 컴포넌트.** 패널별 독립 `useEditor`, 회차 전환 시 `EditorState.create` Undo 스택 격리(`SM-01`), 200ms 디바운스·이탈 즉시 플러시, 한글 IME 보호, `editor.view.coordsAtPos` 타이프라이터 중앙 정렬, 찾기/바꾸기 및 `useEpisodeSnapshots`·`useCharacterExtract`·`useCharacterEntityHighlights` 훅 통합 제어.
+- **어떤 파일을 사용**: `@tiptap/react`, `@tiptap/pm/state`, `@tiptap/pm/model`, `src/lib/episodeSyncUtils.ts`, `src/components/workspace/writingspace/tiptap/*`, `src/hooks/useEditorFormat.ts`, `src/hooks/useEpisodes.ts`, `src/hooks/useEpisodeSnapshots.ts`, `src/hooks/useCharacterExtract.ts`, `src/hooks/useCharacterEntityHighlights.ts`, `src/components/workspace/writingspace/EpisodeSidebar.tsx`, `src/components/workspace/writingspace/EditorToolbar.tsx`, `src/components/workspace/writingspace/MainEditorCanvas.tsx`, `src/components/workspace/writingspace/FindReplaceBar.tsx`, `src/components/workspace/writingspace/DiffViewPane.tsx`, `src/components/workspace/writingspace/Modals/*`
 - **어떤 파일에서 사용됨**: `src/pages/WorkspacePage.tsx`, `src/components/workspace/WorkspaceLayoutManager.tsx`
 
 #### `src/components/workspace/WorldMap.tsx`
