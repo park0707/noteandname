@@ -14,15 +14,18 @@ import {
   classifySupabaseSaveError,
   clearDirtyEpisodesMeta,
   computeNextUpdatedAtIso,
+  countPlainTextWithSpaces,
   filterValidObjectsWithStringId,
   getEpisodesDbSyncedKey,
   isDifferentTimestamp,
   markDirtyEpisodesMeta,
+  plainTextToEpisodeHtml,
   readDirtyEpisodesMeta,
   readSyncedEpisodeVersions,
   writeLocalOrWarn,
   writeSyncedEpisodeVersions,
   type DirtyEpisodesMetaMap,
+  type EditorFlushDelta,
 } from '../lib/episodeSyncUtils';
 import type { DirtyEpisodeConflictItem } from '../components/workspace/EpisodeRecoveryModal';
 import type { SaveConflictEpisodeItem } from '../components/workspace/EpisodeConflictModal';
@@ -539,6 +542,20 @@ export function useEpisodesSync({
                 }
               });
               clearDirtyEpisodesMeta(projectId, cleanableDirtyIds);
+              // 400ms 지연 로컬 저장 타이머가 이미 DB 반영이 끝난 회차의 dirty 메타를 재기록하는 미세 레이스 차단
+              const pendingLocalAfterSave = pendingLocalEpisodesPayloadRef.current;
+              if (
+                pendingLocalAfterSave &&
+                pendingLocalAfterSave.projectId === projectId &&
+                pendingLocalAfterSave.dirtyEntries
+              ) {
+                cleanableDirtyIds.forEach(id => {
+                  delete pendingLocalAfterSave.dirtyEntries![id];
+                });
+                if (Object.keys(pendingLocalAfterSave.dirtyEntries).length === 0) {
+                  pendingLocalAfterSave.dirtyEntries = undefined;
+                }
+              }
 
               if (isCurrentGeneration()) {
                 writeSyncedEpisodeVersions(projectId, syncedEpisodeUpdatedAtRef.current);
@@ -579,6 +596,19 @@ export function useEpisodesSync({
               if (error) throw error;
               writeLocalOrWarn(getEpisodesDbSyncedKey(projectId), '1');
               clearDirtyEpisodesMeta(projectId, knownIds);
+              const pendingLocalAfterClear = pendingLocalEpisodesPayloadRef.current;
+              if (
+                pendingLocalAfterClear &&
+                pendingLocalAfterClear.projectId === projectId &&
+                pendingLocalAfterClear.dirtyEntries
+              ) {
+                knownIds.forEach(id => {
+                  delete pendingLocalAfterClear.dirtyEntries![id];
+                });
+                if (Object.keys(pendingLocalAfterClear.dirtyEntries).length === 0) {
+                  pendingLocalAfterClear.dirtyEntries = undefined;
+                }
+              }
               if (
                 selectedProjectRef.current?.id === projectId &&
                 episodesLoadGenRef.current === loadGen &&
@@ -626,6 +656,67 @@ export function useEpisodesSync({
       markDirtyEpisodesMeta(pending.projectId, pending.dirtyEntries);
     }
   }, []);
+
+  // DEF-P1-01: 0~200ms 디바운스 구간 beforeunload/visibilitychange 시 에디터에서 동기 수집한 델타를 즉시 로컬/ref에 병합 기록
+  const flushEditorDeltasSync = useCallback((deltas: EditorFlushDelta[]): boolean => {
+    if (deltas.length === 0) return false;
+    const projectId = selectedProjectRef.current?.id;
+    if (!projectId) return false;
+
+    const isLoaded = loadedEpisodesProjectIdRef.current === projectId;
+    const isOfflineFallback =
+      loadFailedEpisodesProjectIdRef.current === projectId && episodesRef.current.length > 0;
+    if (!isLoaded && !isOfflineFallback) return false;
+
+    const deltaById: { [episodeId: string]: EditorFlushDelta } = {};
+    deltas.forEach(d => {
+      deltaById[d.episodeId] = d;
+    });
+
+    const pending = pendingLocalEpisodesPayloadRef.current;
+    const baseEpisodes =
+      pending && pending.projectId === projectId ? pending.episodes : episodesRef.current;
+    if (baseEpisodes.length === 0) return false;
+
+    let applied = false;
+    const dirtyEntries: DirtyEpisodesMetaMap =
+      pending && pending.projectId === projectId && pending.dirtyEntries
+        ? { ...pending.dirtyEntries }
+        : {};
+
+    const nextEpisodes = baseEpisodes.map(ep => {
+      const delta = deltaById[ep.id];
+      if (!delta) return ep;
+      applied = true;
+      dirtyEntries[ep.id] = { updatedAt: delta.updatedAt, title: ep.title };
+      return {
+        ...ep,
+        content: delta.content,
+        charCount: delta.charCount,
+        updatedAt: delta.updatedAt,
+      };
+    });
+
+    if (!applied) return false;
+
+    if (episodesLocalSaveTimerRef.current) {
+      clearTimeout(episodesLocalSaveTimerRef.current);
+      episodesLocalSaveTimerRef.current = null;
+    }
+    pendingLocalEpisodesPayloadRef.current = null;
+    episodesRef.current = nextEpisodes;
+
+    writeLocalOrWarn(`novelflow_episodes_${projectId}`, JSON.stringify(nextEpisodes));
+    if (Object.keys(dirtyEntries).length > 0) {
+      markDirtyEpisodesMeta(projectId, dirtyEntries);
+    }
+
+    pendingEpisodesSaveRef.current = true;
+    if (isOfflineFallback) {
+      offlineDirtyEpisodesRef.current = true;
+    }
+    return true;
+  }, [selectedProjectRef]);
 
   const scheduleLocalEpisodesSave = useCallback(
     (projectId: string, nextEpisodes: Episode[], dirtyEntries?: DirtyEpisodesMetaMap) => {
@@ -996,52 +1087,82 @@ export function useEpisodesSync({
     [clearPendingLocalEpisodesForProject]
   );
 
-  // QA-06: 멀티 기기 충돌 모달 — 내 현재 원고로 덮어쓰기
-  const handleOverwriteServerConflict = useCallback(async () => {
-    if (!episodeSaveConflict || isResolvingSaveConflict) return;
-    const { projectId } = episodeSaveConflict;
-    if (selectedProjectRef.current?.id !== projectId) {
-      setEpisodeSaveConflict(null);
-      return;
-    }
-
-    setIsResolvingSaveConflict(true);
-    setSaveConflictError(null);
-    try {
-      const wasOfflineFallback =
-        loadedEpisodesProjectIdRef.current !== projectId &&
-        loadFailedEpisodesProjectIdRef.current === projectId;
-      const ok = await persistEpisodesToDb(
-        projectId,
-        episodesRef.current,
-        wasOfflineFallback
-          ? {
-              baselineFingerprints: offlineBaselineFingerprintsRef.current,
-              baselineUpdatedAt: offlineBaselineUpdatedAtRef.current,
-              forceOverwrite: true,
-            }
-          : { forceOverwrite: true }
-      );
-      if (!ok || selectedProjectRef.current?.id !== projectId) {
-        setSaveConflictError(
-          '내 원고로 서버를 덮어쓰지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.'
-        );
+  // QA-06: 멀티 기기 충돌 모달 — 내 현재 원고로 덮어쓰기 (선택적으로 직접 병합 편집본 반영)
+  const handleOverwriteServerConflict = useCallback(
+    async (mergedPlainById?: { [episodeId: string]: string }) => {
+      if (!episodeSaveConflict || isResolvingSaveConflict) return;
+      const { projectId } = episodeSaveConflict;
+      if (selectedProjectRef.current?.id !== projectId) {
+        setEpisodeSaveConflict(null);
         return;
       }
-      pendingEpisodesSaveRef.current = false;
-      setEpisodeSaveConflict(null);
+
+      setIsResolvingSaveConflict(true);
       setSaveConflictError(null);
-      if (wasOfflineFallback) {
-        offlineDirtyEpisodesRef.current = false;
-        setEpisodesReloadTick(t => t + 1);
-      } else {
-        setEditorSaveStatus('saved');
-        setEditorSaveError(null);
+      try {
+        const wasOfflineFallback =
+          loadedEpisodesProjectIdRef.current !== projectId &&
+          loadFailedEpisodesProjectIdRef.current === projectId;
+
+        const nowIso = new Date().toISOString();
+        const hasMerged = Boolean(mergedPlainById && Object.keys(mergedPlainById).length > 0);
+        const targetEpisodes = hasMerged
+          ? episodesRef.current.map(ep => {
+              if (!mergedPlainById || !(ep.id in mergedPlainById)) return ep;
+              const plain = mergedPlainById[ep.id];
+              return {
+                ...ep,
+                content: plainTextToEpisodeHtml(plain),
+                charCount: countPlainTextWithSpaces(plain),
+                updatedAt: nowIso,
+              };
+            })
+          : episodesRef.current;
+
+        const ok = await persistEpisodesToDb(
+          projectId,
+          targetEpisodes,
+          wasOfflineFallback
+            ? {
+                baselineFingerprints: offlineBaselineFingerprintsRef.current,
+                baselineUpdatedAt: offlineBaselineUpdatedAtRef.current,
+                forceOverwrite: true,
+              }
+            : { forceOverwrite: true }
+        );
+        if (!ok || selectedProjectRef.current?.id !== projectId) {
+          setSaveConflictError(
+            '원고를 서버에 반영하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.'
+          );
+          return;
+        }
+        if (hasMerged) {
+          const syncedTargetEpisodes = targetEpisodes.map(ep =>
+            syncedEpisodeUpdatedAtRef.current[ep.id]
+              ? { ...ep, updatedAt: syncedEpisodeUpdatedAtRef.current[ep.id] }
+              : ep
+          );
+          hydratedEpisodesRef.current = syncedTargetEpisodes;
+          episodesRef.current = syncedTargetEpisodes;
+          setEpisodes(syncedTargetEpisodes);
+          writeLocalOrWarn(`novelflow_episodes_${projectId}`, JSON.stringify(syncedTargetEpisodes));
+        }
+        pendingEpisodesSaveRef.current = false;
+        setEpisodeSaveConflict(null);
+        setSaveConflictError(null);
+        if (wasOfflineFallback) {
+          offlineDirtyEpisodesRef.current = false;
+          setEpisodesReloadTick(t => t + 1);
+        } else {
+          setEditorSaveStatus('saved');
+          setEditorSaveError(null);
+        }
+      } finally {
+        setIsResolvingSaveConflict(false);
       }
-    } finally {
-      setIsResolvingSaveConflict(false);
-    }
-  }, [episodeSaveConflict, isResolvingSaveConflict, persistEpisodesToDb, selectedProjectRef]);
+    },
+    [episodeSaveConflict, isResolvingSaveConflict, persistEpisodesToDb, selectedProjectRef]
+  );
 
   // QA-06: 멀티 기기 충돌 모달 — 서버 최신본 불러오기
   const handleLoadServerLatestConflict = useCallback(() => {
@@ -1067,73 +1188,89 @@ export function useEpisodesSync({
     selectedProjectRef,
   ]);
 
-  // QA-01: 로컬 미동기화 최신본 복구(DB 반영) 선택 핸들러
-  const handleRecoverLocalEpisodes = useCallback(async () => {
-    if (!episodeRecoveryConflict || isResolvingRecovery) return;
-    const { projectId, dbEpisodes, localEpisodes, dirtyMeta } = episodeRecoveryConflict;
-    if (selectedProjectRef.current?.id !== projectId) {
-      setEpisodeRecoveryConflict(null);
-      return;
-    }
-
-    setIsResolvingRecovery(true);
-    setRecoveryError(null);
-    try {
-      const dirtyIdSet = new Set(Object.keys(dirtyMeta));
-      const localEpMap: { [id: string]: Episode } = {};
-      localEpisodes.forEach(ep => {
-        localEpMap[ep.id] = ep;
-      });
-
-      const mergedEpisodes: Episode[] = dbEpisodes.map(dbEp =>
-        dirtyIdSet.has(dbEp.id) && localEpMap[dbEp.id] ? localEpMap[dbEp.id] : dbEp
-      );
-      const dbIdSet = new Set(dbEpisodes.map(ep => ep.id));
-      localEpisodes.forEach(localEp => {
-        if (dirtyIdSet.has(localEp.id) && !dbIdSet.has(localEp.id)) {
-          mergedEpisodes.push(localEp);
-        }
-      });
-
-      const dbFingerprints: { [id: string]: string } = {};
-      dbEpisodes.forEach((ep, idx) => {
-        dbFingerprints[ep.id] = buildEpisodeFingerprint(ep, idx);
-      });
-      syncedEpisodeFingerprintsRef.current = dbFingerprints;
-      loadedEpisodesProjectIdRef.current = projectId;
-      lastLoadedEpisodesUserIdRef.current = userIdRef.current;
-
-      const ok = await persistEpisodesToDb(projectId, mergedEpisodes, {
-        forceOverwrite: true,
-      });
-      if (!ok || selectedProjectRef.current?.id !== projectId) {
-        loadedEpisodesProjectIdRef.current = null;
-        setRecoveryError(
-          '로컬 원고를 서버에 반영하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.'
-        );
+  // QA-01: 로컬 미동기화 최신본 복구(DB 반영) 또는 직접 병합 편집본 저장 핸들러
+  const handleRecoverLocalEpisodes = useCallback(
+    async (mergedPlainById?: { [episodeId: string]: string }) => {
+      if (!episodeRecoveryConflict || isResolvingRecovery) return;
+      const { projectId, dbEpisodes, localEpisodes, dirtyMeta } = episodeRecoveryConflict;
+      if (selectedProjectRef.current?.id !== projectId) {
+        setEpisodeRecoveryConflict(null);
         return;
       }
 
-      clearDirtyEpisodesMeta(projectId);
-      writeLocalOrWarn(getEpisodesDbSyncedKey(projectId), '1');
-      const syncedMergedEpisodes = mergedEpisodes.map(ep =>
-        syncedEpisodeUpdatedAtRef.current[ep.id]
-          ? { ...ep, updatedAt: syncedEpisodeUpdatedAtRef.current[ep.id] }
-          : ep
-      );
-      applyLoadedEpisodes(projectId, syncedMergedEpisodes, userIdRef.current);
-      setEpisodeRecoveryConflict(null);
-    } finally {
-      setIsResolvingRecovery(false);
-    }
-  }, [
-    episodeRecoveryConflict,
-    isResolvingRecovery,
-    persistEpisodesToDb,
-    applyLoadedEpisodes,
-    selectedProjectRef,
-    userIdRef,
-  ]);
+      setIsResolvingRecovery(true);
+      setRecoveryError(null);
+      try {
+        const dirtyIdSet = new Set(Object.keys(dirtyMeta));
+        const localEpMap: { [id: string]: Episode } = {};
+        localEpisodes.forEach(ep => {
+          localEpMap[ep.id] = ep;
+        });
+
+        const nowIso = new Date().toISOString();
+        const applyMergedDraft = (ep: Episode): Episode => {
+          if (!mergedPlainById || !(ep.id in mergedPlainById)) return ep;
+          const plain = mergedPlainById[ep.id];
+          return {
+            ...ep,
+            content: plainTextToEpisodeHtml(plain),
+            charCount: countPlainTextWithSpaces(plain),
+            updatedAt: nowIso,
+          };
+        };
+
+        const mergedEpisodes: Episode[] = dbEpisodes.map(dbEp => {
+          const base = dirtyIdSet.has(dbEp.id) && localEpMap[dbEp.id] ? localEpMap[dbEp.id] : dbEp;
+          return applyMergedDraft(base);
+        });
+        const dbIdSet = new Set(dbEpisodes.map(ep => ep.id));
+        localEpisodes.forEach(localEp => {
+          if (dirtyIdSet.has(localEp.id) && !dbIdSet.has(localEp.id)) {
+            mergedEpisodes.push(applyMergedDraft(localEp));
+          }
+        });
+
+        const dbFingerprints: { [id: string]: string } = {};
+        dbEpisodes.forEach((ep, idx) => {
+          dbFingerprints[ep.id] = buildEpisodeFingerprint(ep, idx);
+        });
+        syncedEpisodeFingerprintsRef.current = dbFingerprints;
+        loadedEpisodesProjectIdRef.current = projectId;
+        lastLoadedEpisodesUserIdRef.current = userIdRef.current;
+
+        const ok = await persistEpisodesToDb(projectId, mergedEpisodes, {
+          forceOverwrite: true,
+        });
+        if (!ok || selectedProjectRef.current?.id !== projectId) {
+          loadedEpisodesProjectIdRef.current = null;
+          setRecoveryError(
+            '원고를 서버에 반영하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.'
+          );
+          return;
+        }
+
+        clearDirtyEpisodesMeta(projectId);
+        writeLocalOrWarn(getEpisodesDbSyncedKey(projectId), '1');
+        const syncedMergedEpisodes = mergedEpisodes.map(ep =>
+          syncedEpisodeUpdatedAtRef.current[ep.id]
+            ? { ...ep, updatedAt: syncedEpisodeUpdatedAtRef.current[ep.id] }
+            : ep
+        );
+        applyLoadedEpisodes(projectId, syncedMergedEpisodes, userIdRef.current);
+        setEpisodeRecoveryConflict(null);
+      } finally {
+        setIsResolvingRecovery(false);
+      }
+    },
+    [
+      episodeRecoveryConflict,
+      isResolvingRecovery,
+      persistEpisodesToDb,
+      applyLoadedEpisodes,
+      selectedProjectRef,
+      userIdRef,
+    ]
+  );
 
   // QA-01: 서버 버전 불러오기 선택 핸들러
   const handleLoadServerEpisodes = useCallback(() => {
@@ -1321,6 +1458,8 @@ export function useEpisodesSync({
                 id: localEp.id,
                 title: localEp.title || dirtyMeta[dirtyId]?.title || '제목 없음',
                 isFolder: Boolean(localEp.isFolder),
+                localContent: localEp.content || '',
+                serverContent: dbEp ? dbEp.content || '' : null,
                 localCharCount: localEp.charCount || 0,
                 serverCharCount: dbEp ? dbEp.charCount || 0 : null,
                 localUpdatedAt: dirtyMeta[dirtyId]?.updatedAt || localEp.updatedAt,
@@ -1393,7 +1532,7 @@ export function useEpisodesSync({
               title: initialTitle,
               nextConfig: nextNamingConfig,
               shouldPersistConfig: shouldPersistNamingConfig,
-            } = resolveNextEpisodeTitle([], namingConfig);
+            } = resolveNextEpisodeTitle([], namingConfig, projectId);
 
             const initialEpisodes: Episode[] = [
               {
@@ -1614,6 +1753,7 @@ export function useEpisodesSync({
     recoveryError,
     flushPendingEpisodes,
     flushPendingLocalEpisodesSave,
+    flushEditorDeltasSync,
     handleEnsureEpisodesPersisted,
     handleEpisodesSoftDeleted,
     handleEpisodesRestored,

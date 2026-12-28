@@ -61,6 +61,7 @@ export interface JamoResult {
 
 export interface Snapshot {
   id: string;
+  episodeId?: string;
   timestamp: string;
   name: string;
   memo: string;
@@ -77,7 +78,7 @@ export interface Foreshadowing {
   title: string;
   description: string;
   createdChapter: number;
-  targetChapter: number;
+  targetChapter: number | null;
   createdEpisodeId?: string;
   createdEpisodeTitle?: string;
   isResolved: boolean;

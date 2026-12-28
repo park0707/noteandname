@@ -169,12 +169,22 @@ export function useEpisodes(
       }
     } else {
       const namingConfig = readCachedEpisodeNamingConfig(userId);
-      const resolved = resolveNextEpisodeTitle(episodes, namingConfig);
+      const resolved = resolveNextEpisodeTitle(episodes, namingConfig, selectedProject.id);
       title = resolved.title;
       if (resolved.shouldPersistConfig) {
         void saveUserEpisodeNamingConfig(userId, resolved.nextConfig, { notifyOnError: true });
       }
     }
+
+    // DEF-P1-05: 동일 부모·유형 형제 중 최대 orderIndex + 1을 명시 할당해 추가 직후/새로고침 간 순서 점프 방지
+    const sameGroupSiblings = episodes.filter(
+      ep => (parentId === null ? !ep.parentId : ep.parentId === parentId) && Boolean(ep.isFolder) === isFolder
+    );
+    const nextOrderIndex =
+      sameGroupSiblings.reduce((max, ep, idx) => {
+        const val = ep.orderIndex !== undefined ? ep.orderIndex : idx;
+        return val > max ? val : max;
+      }, -1) + 1;
 
     const newItem: Episode = {
       id: crypto.randomUUID(),
@@ -185,6 +195,7 @@ export function useEpisodes(
       updatedAt: new Date().toISOString(),
       isFolder,
       parentId,
+      orderIndex: nextOrderIndex,
     };
 
     setEpisodes(prev => [...prev, newItem]);

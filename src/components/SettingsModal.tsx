@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
   Palette,
   SlidersHorizontal,
+  BookOpen,
   User,
   Info,
   Sun,
@@ -21,19 +22,27 @@ import {
   MIN_EPISODE_START_NUMBER,
   fetchUserEpisodeNamingConfig,
   formatEpisodeTitleFromTemplate,
+  getEffectiveStartNumber,
   readCachedEpisodeNamingConfig,
   saveUserEpisodeNamingConfig,
+  withUpdatedStartNumber,
   type EpisodeNamingChangedDetail,
   type EpisodeNamingConfig,
   type EpisodeNumberingMode,
 } from '../lib/episodeNaming';
+import type { Project } from './workspace/types';
 import { MyPageContent } from './MyPageModal';
 import InfoPage from '../pages/InfoPage';
 
-export type SettingsTabId = 'appearance' | 'editor' | 'account' | 'info';
+export type SettingsTabId = 'appearance' | 'editor' | 'project' | 'account' | 'info';
 
 export interface EditorPrefChangeDetail {
-  key: 'lineHeight' | 'editorWidth' | 'typewriterMode' | 'charTooltipEnabled';
+  key:
+    | 'lineHeight'
+    | 'editorWidth'
+    | 'typewriterMode'
+    | 'charTooltipEnabled'
+    | 'spellcheckEnabled';
   value: string | boolean;
   projectId?: string | null;
 }
@@ -42,13 +51,22 @@ export interface SettingsModalProps {
   isOpen: boolean;
   themeMode: 'dark' | 'light';
   setThemeMode?: (mode: 'dark' | 'light') => void;
+  selectedProject?: Project | null;
   selectedProjectId?: string | null;
+  onUpdateProjectDetails?: (newName: string, newDescription: string) => Promise<void>;
   targetWordCount?: number;
   onTargetWordCountChange?: (nextCount: number) => void;
   activeEpisodeCount?: number;
   onClose: () => void;
   onBeforeSignOut?: () => Promise<boolean>;
   initialTab?: SettingsTabId;
+}
+
+function formatProjectMetaDate(iso?: string): string {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '-';
+  return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 }
 
 const TARGET_WORD_COUNT_PRESETS = [3000, 5000, 10000];
@@ -86,7 +104,9 @@ export default function SettingsModal({
   isOpen,
   themeMode,
   setThemeMode,
+  selectedProject = null,
   selectedProjectId = null,
+  onUpdateProjectDetails,
   targetWordCount = 5000,
   onTargetWordCountChange,
   activeEpisodeCount = 0,
@@ -96,8 +116,15 @@ export default function SettingsModal({
 }: SettingsModalProps) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
+  const resolvedProjectId = selectedProject?.id ?? selectedProjectId ?? null;
   const isDark = themeMode === 'dark';
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+
+  // 작품 설정 상태 (#3 통합)
+  const [projectNameDraft, setProjectNameDraft] = useState<string>(selectedProject?.name ?? '');
+  const [projectDescDraft, setProjectDescDraft] = useState<string>(selectedProject?.description ?? '');
+  const [projectSaveStatus, setProjectSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [projectSaveError, setProjectSaveError] = useState<string>('');
 
   // 집필실 환경 설정 (실제 localStorage 키와 1:1 연동)
   const [lineHeight, setLineHeight] = useState<string>(
@@ -110,9 +137,12 @@ export default function SettingsModal({
   const [typewriterMode, setTypewriterMode] = useState<boolean>(
     () => safeGetItem('novelflow_editor_typewritermode') === 'true'
   );
+  const [spellcheckEnabled, setSpellcheckEnabled] = useState<boolean>(
+    () => safeGetItem('novelflow_editor_spellcheck') === 'true'
+  );
   const [charTooltipEnabled, setCharTooltipEnabled] = useState<boolean>(() => {
-    if (!selectedProjectId) return true;
-    const saved = safeGetItem(`novelflow_char_tooltip_enabled_${selectedProjectId}`);
+    if (!resolvedProjectId) return true;
+    const saved = safeGetItem(`novelflow_char_tooltip_enabled_${resolvedProjectId}`);
     return saved === null ? true : saved === 'true';
   });
   const [targetWordCountDraft, setTargetWordCountDraft] = useState<string>(
@@ -124,8 +154,8 @@ export default function SettingsModal({
   const [episodeTemplateDraft, setEpisodeTemplateDraft] = useState<string>(
     () => readCachedEpisodeNamingConfig(userId).template
   );
-  const [episodeStartNumDraft, setEpisodeStartNumDraft] = useState<string>(
-    () => String(readCachedEpisodeNamingConfig(userId).startNumber)
+  const [episodeStartNumDraft, setEpisodeStartNumDraft] = useState<string>(() =>
+    String(getEffectiveStartNumber(readCachedEpisodeNamingConfig(userId), resolvedProjectId))
   );
   const [namingSyncStatus, setNamingSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
@@ -134,19 +164,24 @@ export default function SettingsModal({
     if (!isOpen) return;
     let isCancelled = false;
     setActiveTab(initialTab);
+    setProjectNameDraft(selectedProject?.name ?? '');
+    setProjectDescDraft(selectedProject?.description ?? '');
+    setProjectSaveStatus('idle');
+    setProjectSaveError('');
     setLineHeight(safeGetItem('novelflow_editor_lineheight') || '1.8');
     const savedWidth = safeGetItem('novelflow_editor_width');
     setEditorWidth(savedWidth === 'narrow' || savedWidth === 'wide' ? savedWidth : 'normal');
     setTypewriterMode(safeGetItem('novelflow_editor_typewritermode') === 'true');
-    if (selectedProjectId) {
-      const savedTooltip = safeGetItem(`novelflow_char_tooltip_enabled_${selectedProjectId}`);
+    setSpellcheckEnabled(safeGetItem('novelflow_editor_spellcheck') === 'true');
+    if (resolvedProjectId) {
+      const savedTooltip = safeGetItem(`novelflow_char_tooltip_enabled_${resolvedProjectId}`);
       setCharTooltipEnabled(savedTooltip === null ? true : savedTooltip === 'true');
     }
 
     const cachedNaming = readCachedEpisodeNamingConfig(userId);
     setEpisodeNamingConfig(cachedNaming);
     setEpisodeTemplateDraft(cachedNaming.template);
-    setEpisodeStartNumDraft(String(cachedNaming.startNumber));
+    setEpisodeStartNumDraft(String(getEffectiveStartNumber(cachedNaming, resolvedProjectId)));
     setNamingSyncStatus('idle');
 
     if (userId) {
@@ -154,14 +189,14 @@ export default function SettingsModal({
         if (isCancelled) return;
         setEpisodeNamingConfig(fresh);
         setEpisodeTemplateDraft(fresh.template);
-        setEpisodeStartNumDraft(String(fresh.startNumber));
+        setEpisodeStartNumDraft(String(getEffectiveStartNumber(fresh, resolvedProjectId)));
       });
     }
 
     return () => {
       isCancelled = true;
     };
-  }, [isOpen, initialTab, selectedProjectId, userId]);
+  }, [isOpen, initialTab, resolvedProjectId, selectedProject?.name, selectedProject?.description, userId]);
 
   // 외부에서 시작 번호가 자동 증가하거나 다른 컴포넌트가 변경했을 때 실시간 동기화
   useEffect(() => {
@@ -171,13 +206,13 @@ export default function SettingsModal({
       if (!detail || detail.userId !== userId) return;
       setEpisodeNamingConfig(detail.config);
       setEpisodeTemplateDraft(detail.config.template);
-      setEpisodeStartNumDraft(String(detail.config.startNumber));
+      setEpisodeStartNumDraft(String(getEffectiveStartNumber(detail.config, resolvedProjectId)));
     };
     window.addEventListener(EPISODE_NAMING_CHANGED_EVENT, handleExternalNamingChange);
     return () => {
       window.removeEventListener(EPISODE_NAMING_CHANGED_EVENT, handleExternalNamingChange);
     };
-  }, [isOpen, userId]);
+  }, [isOpen, userId, resolvedProjectId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -204,11 +239,32 @@ export default function SettingsModal({
     label: string;
     icon: typeof Palette;
   }> = [
+    ...(selectedProject && onUpdateProjectDetails
+      ? [{ id: 'project' as SettingsTabId, label: '작품 설정', icon: BookOpen }]
+      : []),
     { id: 'appearance', label: '일반 / 화면', icon: Palette },
     { id: 'editor', label: '집필실 환경', icon: SlidersHorizontal },
     { id: 'account', label: '마이페이지', icon: User },
     { id: 'info', label: '정보', icon: Info },
   ];
+
+  const handleProjectDetailsSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateProjectDetails) return;
+    const trimmedName = projectNameDraft.trim();
+    if (!trimmedName) {
+      setProjectSaveError('작품 이름을 입력해 주세요.');
+      return;
+    }
+    setProjectSaveError('');
+    setProjectSaveStatus('saving');
+    try {
+      await onUpdateProjectDetails(trimmedName, projectDescDraft.trim());
+      setProjectSaveStatus('saved');
+    } catch {
+      setProjectSaveStatus('error');
+    }
+  };
 
   const handleLineHeightChange = (next: string) => {
     setLineHeight(next);
@@ -228,14 +284,20 @@ export default function SettingsModal({
     emitEditorPrefChange({ key: 'typewriterMode', value: next });
   };
 
+  const handleSpellcheckChange = (next: boolean) => {
+    setSpellcheckEnabled(next);
+    safeSetItem('novelflow_editor_spellcheck', String(next));
+    emitEditorPrefChange({ key: 'spellcheckEnabled', value: next });
+  };
+
   const handleCharTooltipChange = (next: boolean) => {
-    if (!selectedProjectId) return;
+    if (!resolvedProjectId) return;
     setCharTooltipEnabled(next);
-    safeSetItem(`novelflow_char_tooltip_enabled_${selectedProjectId}`, String(next));
+    safeSetItem(`novelflow_char_tooltip_enabled_${resolvedProjectId}`, String(next));
     emitEditorPrefChange({
       key: 'charTooltipEnabled',
       value: next,
-      projectId: selectedProjectId,
+      projectId: resolvedProjectId,
     });
   };
 
@@ -257,7 +319,7 @@ export default function SettingsModal({
   const persistEpisodeNaming = (nextConfig: EpisodeNamingConfig) => {
     setEpisodeNamingConfig(nextConfig);
     setEpisodeTemplateDraft(nextConfig.template);
-    setEpisodeStartNumDraft(String(nextConfig.startNumber));
+    setEpisodeStartNumDraft(String(getEffectiveStartNumber(nextConfig, resolvedProjectId)));
     setNamingSyncStatus('saving');
     void saveUserEpisodeNamingConfig(userId, nextConfig).then(result => {
       setNamingSyncStatus(result.ok ? 'saved' : 'error');
@@ -279,10 +341,11 @@ export default function SettingsModal({
   };
 
   const commitEpisodeStartNumber = (rawValue?: string) => {
+    const currentEffective = getEffectiveStartNumber(episodeNamingConfig, resolvedProjectId);
     const source = rawValue !== undefined ? rawValue : episodeStartNumDraft;
     const parsed = parseInt(source.replace(/,/g, '').trim(), 10);
     if (!Number.isFinite(parsed)) {
-      setEpisodeStartNumDraft(String(episodeNamingConfig.startNumber));
+      setEpisodeStartNumDraft(String(currentEffective));
       return;
     }
     const clamped = Math.min(
@@ -290,11 +353,10 @@ export default function SettingsModal({
       Math.max(MIN_EPISODE_START_NUMBER, Math.floor(parsed))
     );
     setEpisodeStartNumDraft(String(clamped));
-    if (clamped !== episodeNamingConfig.startNumber) {
-      persistEpisodeNaming({
-        ...episodeNamingConfig,
-        startNumber: clamped,
-      });
+    if (clamped !== currentEffective) {
+      persistEpisodeNaming(
+        withUpdatedStartNumber(episodeNamingConfig, clamped, resolvedProjectId)
+      );
     }
   };
 
@@ -323,7 +385,7 @@ export default function SettingsModal({
           Math.max(MIN_EPISODE_START_NUMBER, Math.floor(parsed))
         );
       }
-      return episodeNamingConfig.startNumber;
+      return getEffectiveStartNumber(episodeNamingConfig, resolvedProjectId);
     }
     return Math.max(0, activeEpisodeCount) + 1;
   })();
@@ -602,6 +664,29 @@ export default function SettingsModal({
                       />
                     </label>
 
+                    {/* 브라우저 맞춤법 빨간 밑줄 (#11: 기본 OFF) */}
+                    <label
+                      className={`p-4 rounded-xl border flex items-center justify-between gap-4 cursor-pointer ${
+                        isDark
+                          ? 'border-white/[0.06] bg-white/[0.02]'
+                          : 'border-black/[0.06] bg-black/[0.02]'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-xs font-bold">브라우저 맞춤법 밑줄 표시</p>
+                        <p className={`text-[11px] mt-0.5 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                          고유명사·인물명에 빨간 밑줄이 거슬린다면 꺼두는 것을 권장합니다 (기본 꺼짐)
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="브라우저 맞춤법 밑줄 표시"
+                        checked={spellcheckEnabled}
+                        onChange={e => handleSpellcheckChange(e.target.checked)}
+                        className="w-4 h-4 rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2] cursor-pointer"
+                      />
+                    </label>
+
                     {/* 새 문서 자동 회차 제목 (모든 작품 공통 · 클라우드 동기화) */}
                     <div
                       className={`p-4 rounded-xl border flex flex-col gap-3.5 ${
@@ -687,13 +772,15 @@ export default function SettingsModal({
                             </div>
                           </div>
 
-                          {/* 지정 번호부터 시작 입력 */}
+                          {/* 지정 번호부터 시작 입력 (#2: 작품별 독립 관리) */}
                           {episodeNamingConfig.numberingMode === 'start' && (
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                               <div>
-                                <p className="text-[11px] font-semibold">이 숫자부터 시작</p>
+                                <p className="text-[11px] font-semibold">
+                                  이 숫자부터 시작 {resolvedProjectId ? '(현재 작품 전용)' : '(기본값)'}
+                                </p>
                                 <p className={`text-[11px] ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                                  공지사항·프롤로그가 있어도 다음 회차를 이 번호부터 1씩 증가시킵니다
+                                  시작 번호는 작품별로 독립 관리되며 새 작품은 항상 1부터 시작합니다
                                 </p>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
@@ -929,6 +1016,101 @@ export default function SettingsModal({
                       <span className="font-semibold">버전 스냅샷 → 자동 저장 설정</span>에서 변경할 수 있습니다.
                     </p>
                   </div>
+                )}
+
+                {activeTab === 'project' && selectedProject && onUpdateProjectDetails && (
+                  <form onSubmit={handleProjectDetailsSubmit} className="flex flex-col gap-5 max-w-xl">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-sm font-bold">작품 설정</h3>
+                        {projectSaveStatus === 'saved' && (
+                          <span className={`text-[11px] font-semibold ${isDark ? 'text-[#7E8AF2]' : 'text-[#434FB8]'}`}>
+                            저장 완료
+                          </span>
+                        )}
+                      </div>
+                      <p className={`text-xs mt-1 ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                        현재 작업 중인 작품의 기본 정보를 수정합니다.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label className={`text-xs font-semibold ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                        작품 이름 <span className="text-red-400">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={projectNameDraft}
+                        onChange={e => {
+                          setProjectNameDraft(e.target.value);
+                          if (projectSaveStatus === 'saved') setProjectSaveStatus('idle');
+                        }}
+                        placeholder="작품 이름을 입력하세요"
+                        maxLength={50}
+                        className={`w-full px-3.5 py-2.5 rounded-xl text-sm outline-none transition-all border ${
+                          isDark
+                            ? 'bg-[#161719] border-white/[0.1] text-[#EDEDEF] placeholder-[#3A3D50] focus:border-[#5E6AD2]'
+                            : 'bg-white border-black/[0.1] text-[#121316] placeholder-[#C5C5CC] focus:border-[#5E6AD2]'
+                        }`}
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label className={`text-xs font-semibold ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+                        작품 설명 <span className={`font-normal ${isDark ? 'text-[#3A3D50]' : 'text-[#C5C5CC]'}`}>(선택)</span>
+                      </label>
+                      <textarea
+                        value={projectDescDraft}
+                        onChange={e => {
+                          setProjectDescDraft(e.target.value);
+                          if (projectSaveStatus === 'saved') setProjectSaveStatus('idle');
+                        }}
+                        placeholder="작품에 대한 설명을 입력하세요"
+                        rows={3}
+                        maxLength={200}
+                        className={`w-full px-3.5 py-2.5 rounded-xl text-sm outline-none transition-all border resize-none ${
+                          isDark
+                            ? 'bg-[#161719] border-white/[0.1] text-[#EDEDEF] placeholder-[#3A3D50] focus:border-[#5E6AD2]'
+                            : 'bg-white border-black/[0.1] text-[#121316] placeholder-[#C5C5CC] focus:border-[#5E6AD2]'
+                        }`}
+                      />
+                    </div>
+
+                    <div
+                      className={`p-4 rounded-xl border flex flex-col gap-2.5 text-xs ${
+                        isDark ? 'bg-white/[0.02] border-white/[0.06]' : 'bg-black/[0.02] border-black/[0.06]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>집필 회차</span>
+                        <span className="font-semibold">{activeEpisodeCount.toLocaleString()}화</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>생성 일자</span>
+                        <span className="font-semibold">{formatProjectMetaDate(selectedProject.created_at)}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>마지막 수정</span>
+                        <span className="font-semibold">{formatProjectMetaDate(selectedProject.updated_at)}</span>
+                      </div>
+                    </div>
+
+                    {projectSaveError && (
+                      <p className="text-xs text-red-400 bg-red-400/10 border border-red-400/20 px-3 py-2 rounded-lg">
+                        {projectSaveError}
+                      </p>
+                    )}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={projectSaveStatus === 'saving'}
+                        className="px-5 py-2.5 rounded-xl bg-[#5E6AD2] hover:bg-[#7480E2] text-white text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+                      >
+                        {projectSaveStatus === 'saving' ? '저장 중...' : '작품 정보 저장'}
+                      </button>
+                    </div>
+                  </form>
                 )}
 
                 {activeTab === 'account' && (

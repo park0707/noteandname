@@ -36,16 +36,20 @@ export default function ResolveForeshadowingModal({
 
   const unresolvedList = foreshadowings.filter(f => !f.isResolved);
 
-  // 현재 회차 이하로 회수 시점이 도달한 대상과 추후 예정 대상을 분류 및 정렬
+  // 현재 회차 이하로 회수 시점이 도달한 대상과 추후 예정·미정 대상을 분류 및 정렬
   const sortedList = [...unresolvedList].sort((a, b) => {
-    const aDue = a.targetChapter <= currentChapterNumber;
-    const bDue = b.targetChapter <= currentChapterNumber;
+    const aDue = a.targetChapter !== null && a.targetChapter <= currentChapterNumber;
+    const bDue = b.targetChapter !== null && b.targetChapter <= currentChapterNumber;
     if (aDue && !bDue) return -1;
     if (!aDue && bDue) return 1;
-    return a.targetChapter - b.targetChapter;
+    const aTarget = a.targetChapter ?? Number.MAX_SAFE_INTEGER;
+    const bTarget = b.targetChapter ?? Number.MAX_SAFE_INTEGER;
+    return aTarget - bTarget;
   });
 
-  const dueCount = unresolvedList.filter(f => f.targetChapter <= currentChapterNumber).length;
+  const dueCount = unresolvedList.filter(
+    f => f.targetChapter !== null && f.targetChapter <= currentChapterNumber
+  ).length;
 
   return createPortal(
     <div
@@ -107,8 +111,9 @@ export default function ResolveForeshadowingModal({
             </div>
           ) : (
             sortedList.map(fs => {
-              const isDueNow = fs.targetChapter <= currentChapterNumber;
-              const remainingChapters = fs.targetChapter - currentChapterNumber;
+              const isDueNow = fs.targetChapter !== null && fs.targetChapter <= currentChapterNumber;
+              const remainingChapters =
+                fs.targetChapter !== null ? fs.targetChapter - currentChapterNumber : null;
 
               return (
                 <div
@@ -130,7 +135,12 @@ export default function ResolveForeshadowingModal({
                         <h4 className={`text-xs font-bold truncate ${isDueNow ? 'text-red-400 dark:text-red-300' : ''}`}>
                           {fs.title}
                         </h4>
-                        {isDueNow ? (
+                        {fs.targetChapter === null ? (
+                          <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-gray-500/15 text-gray-400 border border-gray-500/20 inline-flex items-center gap-1">
+                            <Clock className="w-2.5 h-2.5 shrink-0" />
+                            <span>회수 시점 미정</span>
+                          </span>
+                        ) : isDueNow ? (
                           <span className="px-2 py-0.5 text-[9px] font-extrabold rounded-lg bg-red-500/20 text-red-400 border border-red-500/40 inline-flex items-center gap-1 shadow-xs animate-pulse">
                             <Flame className="w-2.5 h-2.5 shrink-0" />
                             <span>현재 회차 회수 대상 ({fs.targetChapter}화 목표)</span>

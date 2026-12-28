@@ -82,6 +82,8 @@
 
 ## 5. 출시 전 필수 항목 (Must-Fix / Must-Do Pre-Launch)
 
+> **[필수 운영 원칙 — 외부 설정 최후 수행]**: Vercel, 도메인/DNS, 환경변수, OAuth 콘솔(Google/Kakao), 결제, Google AI Studio 유료화·예산 알림, 라이브 운영 콘솔 등 **모든 외부 설정은 반드시 앱 내부의 기능·보안·UI/UX·성능 최종 점검(Part 1~5)과 코드 결함 조치가 100% 완료된 최후 단계에 일괄 수행**합니다.
+
 > **코드 핫픽스 필요 항목: `0건`**
 
 1. **[운영] Google AI Studio 유료화(Pay-as-you-go) 및 월 예산 알림 설정**

@@ -2,9 +2,15 @@ import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import { createPortal } from 'react-dom';
 import { useBlocker } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { STORAGE_QUOTA_WARNING_EVENT } from '../lib/safeStorage';
+import {
+  STORAGE_QUOTA_WARNING_EVENT,
+  safeGetItem,
+  safeRemoveItem,
+  safeSetItem,
+} from '../lib/safeStorage';
 import { fetchUserEpisodeNamingConfig } from '../lib/episodeNaming';
 import {
+  collectEditorFlushDeltas,
   dispatchEditorFlushSync,
   ensureUUID,
   filterValidObjectsWithStringId,
@@ -17,7 +23,6 @@ import { useForeshadowingsSync } from '../hooks/useForeshadowingsSync';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
 const CreateProjectModal = lazy(() => import('../components/CreateProjectModal'));
-const ProjectSettingsModal = lazy(() => import('../components/ProjectSettingsModal'));
 const EpisodeRecoveryModal = lazy(() => import('../components/workspace/EpisodeRecoveryModal'));
 const EpisodeConflictModal = lazy(() => import('../components/workspace/EpisodeConflictModal'));
 import { Plus, FolderOpen, Trash2, AlertCircle, AlertTriangle, RefreshCw, X } from 'lucide-react';
@@ -107,7 +112,6 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   const [loadingProjects, setLoadingProjects] = useState(true);
   const [projectsFetchError, setProjectsFetchError] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showProjectSettingsModal, setShowProjectSettingsModal] = useState(false);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const selectedProjectId = selectedProject?.id ?? null;
 
@@ -367,6 +371,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     recoveryError,
     flushPendingEpisodes,
     flushPendingLocalEpisodesSave,
+    flushEditorDeltasSync,
     handleEnsureEpisodesPersisted,
     handleEpisodesSoftDeleted,
     handleEpisodesRestored,
@@ -444,7 +449,20 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         setProjects([]);
         setProjectsFetchError('프로젝트 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.');
       } else {
-        setProjects((data as Project[]) || []);
+        const fetchedProjects = (data as Project[]) || [];
+        setProjects(fetchedProjects);
+        // #7: 새로고침(F5) 시 직전 작업 중이던 프로젝트를 자동 복원
+        if (!selectedProjectRef.current && userId) {
+          const lastProjectId = safeGetItem(`novelflow_last_project_id_${userId}`);
+          if (lastProjectId) {
+            const matched = fetchedProjects.find(p => p.id === lastProjectId);
+            if (matched) {
+              setSelectedProject(matched);
+            } else {
+              safeRemoveItem(`novelflow_last_project_id_${userId}`);
+            }
+          }
+        }
       }
     } catch (err) {
       console.error('Unexpected error fetching projects:', err);
@@ -624,18 +642,47 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     setTargetWordCount(clampTargetWordCount(nextCount));
   }, []);
 
-  // 프로젝트 선택 시 layoutTree 및 focusedPanelId 초기화
+  // 프로젝트 선택 시 마지막 프로젝트/작업 화면(feature·회차) 복원 및 기록 (#7)
   useEffect(() => {
     if (selectedProjectId) {
+      if (userIdRef.current) {
+        safeSetItem(`novelflow_last_project_id_${userIdRef.current}`, selectedProjectId);
+      }
+      let restoredFeature = 'editor';
+      let restoredEpisodeId: string | null = null;
+      const savedStateRaw = safeGetItem(`novelflow_last_workspace_state_${selectedProjectId}`);
+      if (savedStateRaw) {
+        try {
+          const parsed = JSON.parse(savedStateRaw) as {
+            activeFeature?: unknown;
+            selectedEpisodeId?: unknown;
+          };
+          const allowedFeatures = new Set([
+            'editor',
+            'archive',
+            'history',
+            'naming',
+            'relations',
+            'worldmap',
+          ]);
+          if (typeof parsed.activeFeature === 'string' && allowedFeatures.has(parsed.activeFeature)) {
+            restoredFeature = parsed.activeFeature;
+          }
+          if (typeof parsed.selectedEpisodeId === 'string' && parsed.selectedEpisodeId) {
+            restoredEpisodeId = parsed.selectedEpisodeId;
+          }
+        } catch {
+          // 손상된 마지막 작업 상태 무시
+        }
+      }
       setLayoutTree({
         type: 'panel',
         id: 'main-panel',
-        activeFeature: 'editor',
-        selectedEpisodeId: null,
+        activeFeature: restoredFeature,
+        selectedEpisodeId: restoredEpisodeId,
       });
       setFocusedPanelId('main-panel');
     } else {
-      setShowProjectSettingsModal(false);
       setLayoutTree({
         type: 'panel',
         id: 'main-panel',
@@ -645,6 +692,20 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
       setFocusedPanelId('main-panel');
     }
   }, [selectedProjectId]);
+
+  // 현재 활성 기능/회차 상태를 프로젝트별로 기록해 새로고침(F5) 후 동일 위치로 복원 (#7)
+  useEffect(() => {
+    if (!selectedProjectId) return;
+    const panel = findPanel(layoutTree, focusedPanelId);
+    if (!panel || panel.activeFeature === 'projects') return;
+    safeSetItem(
+      `novelflow_last_workspace_state_${selectedProjectId}`,
+      JSON.stringify({
+        activeFeature: panel.activeFeature,
+        selectedEpisodeId: panel.selectedEpisodeId ?? null,
+      })
+    );
+  }, [selectedProjectId, layoutTree, focusedPanelId]);
 
   // 목록 이동·로고 클릭·로그아웃 직전 미저장 원고 플러시 및 실패 시 사용자 확인 가드
   const handleFlushBeforeLeave = useCallback(
@@ -765,8 +826,15 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   // 미저장 상태 이탈 경고(beforeunload), 탭 백그라운드 플러시(visibilitychange), 온라인 복구(online)
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      // DEF-P1-01: 0~200ms 에디터 디바운스 대기 델타를 동기 수집해 로컬 백업 및 dirty 메타에 즉시 반영
+      const { hadPending, deltas } = collectEditorFlushDeltas();
+      if (deltas.length > 0) {
+        flushEditorDeltasSync(deltas);
+      }
       flushPendingLocalEpisodesSave();
       if (
+        hadPending ||
+        deltas.length > 0 ||
         pendingEpisodesSaveRef.current ||
         editorSaveStatusRef.current === 'saving' ||
         editorSaveStatusRef.current === 'error'
@@ -778,10 +846,26 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
+        const { deltas } = collectEditorFlushDeltas();
+        if (deltas.length > 0) {
+          flushEditorDeltasSync(deltas);
+        }
         flushPendingLocalEpisodesSave();
         if (pendingEpisodesSaveRef.current) {
           void flushPendingEpisodes();
         }
+      }
+    };
+
+    // 모바일 iOS Safari/WebKit 대응: beforeunload 대신 pagehide에서 동기 로컬 백업 및 즉시 플러시 보장
+    const handlePageHide = () => {
+      const { deltas } = collectEditorFlushDeltas();
+      if (deltas.length > 0) {
+        flushEditorDeltasSync(deltas);
+      }
+      flushPendingLocalEpisodesSave();
+      if (pendingEpisodesSaveRef.current) {
+        void flushPendingEpisodes();
       }
     };
 
@@ -794,10 +878,12 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     };
 
     window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
       flushPendingLocalEpisodesSave();
@@ -805,6 +891,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   }, [
     flushPendingEpisodes,
     flushPendingLocalEpisodesSave,
+    flushEditorDeltasSync,
     retryEpisodesIfLoadFailedOrError,
     retryForeshadowingsLoadIfFailed,
     pendingEpisodesSaveRef,
@@ -966,24 +1053,24 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
       } catch (err) {
         if (isCancelled) return;
         console.error('Failed to load nodes from Supabase, fallback:', err);
+        let fallbackNodes: Node[] = [];
         const saved = localStorage.getItem(nodesKey);
         if (saved) {
           try {
             const parsedNodes = JSON.parse(saved);
-            setRelationNodes(
-              Array.isArray(parsedNodes)
-                ? (parsedNodes as Node[]).filter(
-                    (n): n is Node => Boolean(n && typeof n === 'object' && typeof n.id === 'string')
-                  )
-                : []
-            );
+            fallbackNodes = Array.isArray(parsedNodes)
+              ? (parsedNodes as Node[]).filter(
+                  (n): n is Node => Boolean(n && typeof n === 'object' && typeof n.id === 'string')
+                )
+              : [];
           } catch (e) {
             console.error(e);
-            setRelationNodes([]);
+            fallbackNodes = [];
           }
-        } else {
-          setRelationNodes([]);
         }
+        // DEF-P1-06: 로컬 폴백 배열을 hydratedNodesRef와 동일 참조로 고정해 무편집 자동 upsert 방지
+        hydratedNodesRef.current = fallbackNodes;
+        setRelationNodes(fallbackNodes);
       } finally {
         if (!isCancelled) {
           loadedNodesProjectIdRef.current = selectedProjectId;
@@ -1184,17 +1271,19 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
       } catch {
         if (isCancelled) return;
         // character_history_logs 테이블 오류 시에도 로컬스토리지로 무중단 폴백
+        let fallbackLogs: CharacterHistoryLog[] = [];
         const saved = localStorage.getItem(historyKey);
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            setCharacterHistoryLogs(filterValidObjectsWithStringId<CharacterHistoryLog>(parsed));
+            fallbackLogs = filterValidObjectsWithStringId<CharacterHistoryLog>(parsed);
           } catch {
-            setCharacterHistoryLogs([]);
+            fallbackLogs = [];
           }
-        } else {
-          setCharacterHistoryLogs([]);
         }
+        // DEF-P1-06: 로컬 폴백 배열을 hydratedHistoryRef와 동일 참조로 고정해 무편집 자동 upsert 방지
+        hydratedHistoryRef.current = fallbackLogs;
+        setCharacterHistoryLogs(fallbackLogs);
       } finally {
         if (!isCancelled) {
           loadedHistoryProjectIdRef.current = selectedProjectId;
@@ -1261,6 +1350,22 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             };
           });
 
+          // 신규 회차 생성 직후(1,000ms 디바운스 완료 전) 700ms 연대기 업서트로 인한 FK 23503 경합 원천 차단
+          const referencedEpisodeIds = Array.from(
+            new Set(
+              upsertData
+                .map(u => u.episode_id)
+                .filter((id): id is string => typeof id === 'string' && isValidUUID(id))
+            )
+          );
+          if (referencedEpisodeIds.length > 0) {
+            const persisted = await handleEnsureEpisodesPersisted(referencedEpisodeIds);
+            if (isCancelled || selectedProjectRef.current?.id !== projectId || loadedHistoryProjectIdRef.current !== projectId) return;
+            if (!persisted) {
+              throw new Error('연결된 회차의 클라우드 저장이 완료되지 않아 캐릭터 연대기 동기화를 보류했습니다.');
+            }
+          }
+
           const { error: upsertErr } = await supabase
             .from('character_history_logs')
             .upsert(upsertData);
@@ -1314,6 +1419,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     reportAuxSyncError,
     clearAuxSyncError,
     episodesRef,
+    handleEnsureEpisodesPersisted,
     getArchiveItems,
     waitForArchiveSync,
   ]);
@@ -1367,6 +1473,10 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     }
     setProjects(prev => prev.filter(p => p.id !== id));
     if (selectedProject?.id === id) {
+      if (userId) {
+        safeRemoveItem(`novelflow_last_project_id_${userId}`);
+      }
+      safeRemoveItem(`novelflow_last_workspace_state_${id}`);
       setSelectedProject(null);
       handleFeatureSelect('projects');
     }
@@ -1470,6 +1580,9 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           void (async () => {
             const canLeave = await handleFlushBeforeLeave('프로젝트 목록으로 이동');
             if (!canLeave) return;
+            if (userId) {
+              safeRemoveItem(`novelflow_last_project_id_${userId}`);
+            }
             setSelectedProject(null);
             handleFeatureSelect('projects');
           })();
@@ -1482,7 +1595,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           return canLeave;
         }}
         onBeforeNavigateHome={() => handleFlushBeforeLeave('홈으로 이동')}
-        onOpenProjectSettings={() => setShowProjectSettingsModal(true)}
+        onUpdateProjectDetails={handleUpdateProjectDetails}
         targetWordCount={targetWordCount}
         onTargetWordCountChange={handleTargetWordCountChange}
         activeEpisodeCount={selectedProject ? episodes.filter(ep => !ep.isFolder && !ep.deletedAt).length : 0}
@@ -1669,20 +1782,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         </Suspense>
       )}
 
-      {/* 작품 설정 모달 */}
-      {showProjectSettingsModal && selectedProject && (
-        <Suspense fallback={null}>
-          <ProjectSettingsModal
-            themeMode={themeMode}
-            project={selectedProject}
-            episodeCount={episodes.filter(ep => !ep.isFolder).length}
-            onClose={() => setShowProjectSettingsModal(false)}
-            onSubmit={handleUpdateProjectDetails}
-          />
-        </Suspense>
-      )}
-
-      {/* QA-01: 미동기화 로컬 원고 복구 선택 모달 */}
+      {/* QA-01: 미동기화 로컬 원고 복구 선택·비교·병합 모달 */}
       {episodeRecoveryConflict && (
         <Suspense fallback={null}>
           <EpisodeRecoveryModal
@@ -1693,11 +1793,12 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             errorMessage={recoveryError}
             onRecoverLocal={() => { void handleRecoverLocalEpisodes(); }}
             onLoadServer={handleLoadServerEpisodes}
+            onSaveMerged={merged => { void handleRecoverLocalEpisodes(merged); }}
           />
         </Suspense>
       )}
 
-      {/* QA-06: 멀티 기기 동시 편집 충돌 해결 모달 */}
+      {/* QA-06: 멀티 기기 동시 편집 충돌 비교·병합 해결 모달 */}
       {episodeSaveConflict && (
         <Suspense fallback={null}>
           <EpisodeConflictModal
@@ -1708,6 +1809,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             errorMessage={saveConflictError}
             onOverwriteServer={() => { void handleOverwriteServerConflict(); }}
             onLoadServerLatest={handleLoadServerLatestConflict}
+            onSaveMerged={merged => { void handleOverwriteServerConflict(merged); }}
           />
         </Suspense>
       )}

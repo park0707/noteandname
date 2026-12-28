@@ -141,6 +141,14 @@ export function useEpisodeSnapshots({
     let isCancelled = false;
     isWordCountBaselineReadyRef.current = false;
 
+    // DEF-P1-03: 회차 전환 시 이전 회차의 Diff 비교 뷰 및 스냅샷 편집 모달 상태를 즉시 초기화하여 타 회차 오복원 원천 차단
+    isDiffModeRef.current = false;
+    setIsDiffMode(false);
+    setDiffTargetSnapshot(null);
+    setShowSnapshotInputModal(false);
+    setSnapshotNameEditId(null);
+    setSnapshotMemoEditId(null);
+
     const initWordBaseline = () => {
       const currentEditor = tiptapEditorRef.current;
       const initialCount =
@@ -175,7 +183,10 @@ export function useEpisodeSnapshots({
         if (savedSnaps) {
           try {
             const rawParsed = JSON.parse(savedSnaps);
-            const parsed: Snapshot[] = filterValidObjectsWithStringId<Snapshot>(rawParsed);
+            const parsed: Snapshot[] = filterValidObjectsWithStringId<Snapshot>(rawParsed).map(s => ({
+              ...s,
+              episodeId: s.episodeId || selectedEpisodeId,
+            }));
             const filtered = parsed.filter(s => {
               if (s.isBookmarked || !s.createdAt) return true;
               return new Date(s.createdAt) >= thirtyDaysAgo;
@@ -214,6 +225,7 @@ export function useEpisodeSnapshots({
           ]);
           const dbSnaps: Snapshot[] = data.map(d => ({
             id: d.id,
+            episodeId: selectedEpisodeId,
             timestamp: formatSnapshotTimestamp(new Date(d.created_at)),
             name: d.name || '스냅샷',
             memo: d.memo || '',
@@ -255,7 +267,10 @@ export function useEpisodeSnapshots({
         if (savedSnaps) {
           try {
             const rawParsed = JSON.parse(savedSnaps);
-            const parsed: Snapshot[] = filterValidObjectsWithStringId<Snapshot>(rawParsed);
+            const parsed: Snapshot[] = filterValidObjectsWithStringId<Snapshot>(rawParsed).map(s => ({
+              ...s,
+              episodeId: s.episodeId || selectedEpisodeId,
+            }));
             const filtered = parsed.filter(s => {
               if (s.isBookmarked || !s.createdAt) return true;
               return new Date(s.createdAt) >= thirtyDaysAgo;
@@ -435,6 +450,7 @@ export function useEpisodeSnapshots({
 
             const newSnap: Snapshot = {
               id: snapId,
+              episodeId: selectedEpisodeId ?? undefined,
               timestamp,
               name: snapName,
               memo: snapMemo,
@@ -564,6 +580,7 @@ export function useEpisodeSnapshots({
 
       const newSnap: Snapshot = {
         id: snapId,
+        episodeId: targetEpisodeId,
         timestamp,
         name: snapName,
         memo: snapMemo,
@@ -644,6 +661,7 @@ export function useEpisodeSnapshots({
 
       const newSnap: Snapshot = {
         id: snapId,
+        episodeId: targetEpisodeId ?? undefined,
         timestamp,
         name: snapName,
         memo: snapMemo,
@@ -698,8 +716,13 @@ export function useEpisodeSnapshots({
     }
   };
 
-  const handleRestoreSnapshot = (content: string) => {
+  const handleRestoreSnapshot = (content: string, sourceEpisodeId?: string) => {
     if (!activeEpisode || !selectedEpisodeId) return;
+    // DEF-P1-03: 다른 회차에 속한 스냅샷이 현재 활성 회차로 오복원되는 것을 이중 차단
+    const resolvedSourceEpisodeId = sourceEpisodeId ?? diffTargetSnapshot?.episodeId;
+    if (resolvedSourceEpisodeId && resolvedSourceEpisodeId !== selectedEpisodeId) {
+      return;
+    }
 
     if (pendingSyncTimerRef.current !== null) {
       window.clearTimeout(pendingSyncTimerRef.current);

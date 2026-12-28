@@ -54,6 +54,7 @@ export default function ForeshadowingListModal({
   const [editDescription, setEditDescription] = useState('');
   const [editCreatedChapter, setEditCreatedChapter] = useState<number>(1);
   const [editTargetChapter, setEditTargetChapter] = useState<number>(10);
+  const [editTargetUndecided, setEditTargetUndecided] = useState<boolean>(false);
 
   // 편집 시작
   const startEditing = (fs: Foreshadowing) => {
@@ -61,7 +62,8 @@ export default function ForeshadowingListModal({
     setEditTitle(fs.title);
     setEditDescription(fs.description || '');
     setEditCreatedChapter(fs.createdChapter);
-    setEditTargetChapter(fs.targetChapter);
+    setEditTargetUndecided(fs.targetChapter === null);
+    setEditTargetChapter(fs.targetChapter ?? Math.max(fs.createdChapter + 10, currentChapterNumber + 10));
   };
 
   // 편집 취소
@@ -79,7 +81,9 @@ export default function ForeshadowingListModal({
     }
 
     const created = Math.max(1, Number(editCreatedChapter) || 1);
-    const target = Math.max(created, Number(editTargetChapter) || created);
+    const target = editTargetUndecided
+      ? null
+      : Math.max(created, Number(editTargetChapter) || created);
 
     onUpdateForeshadowing({
       ...fs,
@@ -95,12 +99,13 @@ export default function ForeshadowingListModal({
 
   // 빠른 목표 회차 증가 (+1, +5, +10 등)
   const handleExtendTargetChapter = (fs: Foreshadowing, amount: number) => {
-    const newTarget = Math.max(fs.createdChapter, fs.targetChapter + amount);
+    const baseTarget = fs.targetChapter ?? Math.max(fs.createdChapter, currentChapterNumber);
+    const newTarget = Math.max(fs.createdChapter, baseTarget + amount);
     onUpdateForeshadowing({
       ...fs,
       targetChapter: newTarget
     });
-    showAlert(`복선 "${fs.title}"의 목표 회수 시점이 ${newTarget}화로 ${amount > 0 ? `+${amount}화 연장` : `${amount}화 변경`}되었습니다.`);
+    showAlert(`복선 "${fs.title}"의 목표 회수 시점이 ${newTarget}화로 ${fs.targetChapter === null ? '설정' : amount > 0 ? `+${amount}화 연장` : `${amount}화 변경`}되었습니다.`);
   };
 
   // 삭제 처리
@@ -136,11 +141,13 @@ export default function ForeshadowingListModal({
     // 정렬
     list.sort((a, b) => {
       if (sortBy === 'target') {
-        // 목표 회수 회차순 (미해결 우선)
+        // 목표 회수 회차순 (미해결 우선, 회수 시점 미정은 뒤로)
         if (a.isResolved !== b.isResolved) {
           return a.isResolved ? 1 : -1;
         }
-        return a.targetChapter - b.targetChapter;
+        const aTarget = a.targetChapter ?? Number.MAX_SAFE_INTEGER;
+        const bTarget = b.targetChapter ?? Number.MAX_SAFE_INTEGER;
+        return aTarget - bTarget;
       }
       if (sortBy === 'created') {
         return a.createdChapter - b.createdChapter;
@@ -159,7 +166,9 @@ export default function ForeshadowingListModal({
   const unresolvedCount = useMemo(() => foreshadowings.filter(f => !f.isResolved).length, [foreshadowings]);
   const resolvedCount = totalCount - unresolvedCount;
   const dueCount = useMemo(() => {
-    return foreshadowings.filter(f => !f.isResolved && f.targetChapter <= currentChapterNumber).length;
+    return foreshadowings.filter(
+      f => !f.isResolved && f.targetChapter !== null && f.targetChapter <= currentChapterNumber
+    ).length;
   }, [foreshadowings, currentChapterNumber]);
 
   useEffect(() => {
@@ -330,8 +339,10 @@ export default function ForeshadowingListModal({
             filteredList.map(fs => {
               const isEditing = editingId === fs.id;
               const isResolved = fs.isResolved;
-              const isDueNow = !isResolved && fs.targetChapter <= currentChapterNumber;
-              const remainingChapters = fs.targetChapter - currentChapterNumber;
+              const isDueNow =
+                !isResolved && fs.targetChapter !== null && fs.targetChapter <= currentChapterNumber;
+              const remainingChapters =
+                fs.targetChapter !== null ? fs.targetChapter - currentChapterNumber : null;
 
               if (isEditing) {
                 // 인라인 편집 모드 폼
@@ -386,31 +397,46 @@ export default function ForeshadowingListModal({
                       </div>
 
                       <div className="flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <label className="text-[11px] font-semibold text-gray-400">회수 목표 회차 (회수 예정)</label>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setEditTargetChapter(prev => Math.max(1, prev + 5))}
-                              className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#5E6AD2]/15 text-[#7480E2] hover:bg-[#5E6AD2]/25"
-                            >
-                              +5화
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditTargetChapter(prev => Math.max(1, prev + 10))}
-                              className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#5E6AD2]/15 text-[#7480E2] hover:bg-[#5E6AD2]/25"
-                            >
-                              +10화
-                            </button>
+                          <div className="flex items-center gap-1.5">
+                            <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-gray-400 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editTargetUndecided}
+                                onChange={e => setEditTargetUndecided(e.target.checked)}
+                                className="w-3 h-3 rounded border-gray-400 text-[#5E6AD2]"
+                              />
+                              <span>미정</span>
+                            </label>
+                            {!editTargetUndecided && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditTargetChapter(prev => Math.max(1, prev + 5))}
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#5E6AD2]/15 text-[#7480E2] hover:bg-[#5E6AD2]/25"
+                                >
+                                  +5화
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditTargetChapter(prev => Math.max(1, prev + 10))}
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#5E6AD2]/15 text-[#7480E2] hover:bg-[#5E6AD2]/25"
+                                >
+                                  +10화
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
                         <input
                           type="number"
                           min={editCreatedChapter}
-                          value={editTargetChapter}
+                          disabled={editTargetUndecided}
+                          value={editTargetUndecided ? '' : editTargetChapter}
+                          placeholder={editTargetUndecided ? '회수 시점 미정' : undefined}
                           onChange={e => setEditTargetChapter(Math.max(1, parseInt(e.target.value) || 1))}
-                          className={`px-3 py-2 rounded-xl text-xs border outline-none font-bold transition-all ${
+                          className={`px-3 py-2 rounded-xl text-xs border outline-none font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                             isDark
                               ? 'bg-[#121316] border-white/[0.08] text-emerald-400 focus:border-[#5E6AD2]'
                               : 'bg-gray-50 border-black/[0.08] text-emerald-600 focus:border-[#5E6AD2]'
@@ -521,6 +547,11 @@ export default function ForeshadowingListModal({
                               <Sparkles className="w-3 h-3" />
                               <span>회수 완료</span>
                             </span>
+                          ) : fs.targetChapter === null ? (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-gray-500/15 text-gray-400 border border-gray-500/25 flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              <span>회수 시점 미정</span>
+                            </span>
                           ) : isDueNow ? (
                             <span className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-red-500/20 text-red-400 border border-red-500/40 flex items-center gap-1 animate-pulse">
                               <Flame className="w-3 h-3 shrink-0" />
@@ -542,7 +573,7 @@ export default function ForeshadowingListModal({
                           </span>
                           <span className="flex items-center gap-1 text-[#7480E2] font-semibold">
                             <ArrowUpRight className="w-3 h-3" />
-                            목표: [{fs.targetChapter}화]
+                            목표: [{fs.targetChapter !== null ? `${fs.targetChapter}화` : '미정'}]
                           </span>
                         </div>
 

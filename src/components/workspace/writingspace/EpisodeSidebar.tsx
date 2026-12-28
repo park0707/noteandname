@@ -227,14 +227,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
       const nowIso = new Date().toISOString();
       const existingChildren = updated
         .filter(ep => ep.parentId === targetItem.id && ep.id !== draggedId)
-        .sort((a, b) => {
-          if (a.isFolder && !b.isFolder) return -1;
-          if (!a.isFolder && b.isFolder) return 1;
-          if (a.orderIndex !== undefined && b.orderIndex !== undefined && a.orderIndex !== b.orderIndex) {
-            return a.orderIndex - b.orderIndex;
-          }
-          return a.title.localeCompare(b.title, 'ko', { numeric: true, sensitivity: 'base' });
-        });
+        .sort(sortSiblingItems);
 
       const hasMissingOrder = existingChildren.some(child => child.orderIndex === undefined);
       const reindexedOrderMap: { [id: string]: number } = {};
@@ -279,14 +272,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
       const targetParentId = targetItem.parentId || null;
       const sameLevelItems = updated
         .filter(ep => (targetParentId === null ? !ep.parentId : ep.parentId === targetParentId))
-        .sort((a, b) => {
-          if (a.isFolder && !b.isFolder) return -1;
-          if (!a.isFolder && b.isFolder) return 1;
-          if (a.orderIndex !== undefined && b.orderIndex !== undefined && a.orderIndex !== b.orderIndex) {
-            return a.orderIndex - b.orderIndex;
-          }
-          return a.title.localeCompare(b.title, 'ko', { numeric: true, sensitivity: 'base' });
-        });
+        .sort(sortSiblingItems);
 
       const filteredLevelItems = sameLevelItems.filter(ep => ep.id !== draggedId);
       const targetIdx = filteredLevelItems.findIndex(ep => ep.id === targetItem.id);
@@ -360,6 +346,16 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
     // 1. Create top-level import folder
     const rootFolderId = crypto.randomUUID();
+    // DEF-P1-05: 로컬 가져오기 시 루트 폴더/하위 폴더/문서에 명시적 orderIndex를 부여해 순서 점프 방지
+    const existingRootSiblings = episodes.filter(
+      ep => (validTargetParentId === null ? !ep.parentId : ep.parentId === validTargetParentId) && Boolean(ep.isFolder)
+    );
+    const rootFolderOrderIndex =
+      existingRootSiblings.reduce((max, ep, idx) => {
+        const val = ep.orderIndex !== undefined ? ep.orderIndex : idx;
+        return val > max ? val : max;
+      }, -1) + 1;
+
     const rootFolder: Episode = {
       id: rootFolderId,
       projectId: resolvedProjectId,
@@ -368,11 +364,14 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
       charCount: 0,
       updatedAt: new Date().toISOString(),
       isFolder: true,
-      parentId: validTargetParentId
+      parentId: validTargetParentId,
+      orderIndex: rootFolderOrderIndex,
     };
 
     const newEpisodesList = [...episodes, rootFolder];
     const folderCache: Record<string, string> = {};
+    const nextFolderOrderByParent: Record<string, number> = {};
+    const nextDocOrderByParent: Record<string, number> = {};
     const createdEpisodeIds: string[] = [];
 
     files.forEach(entry => {
@@ -390,6 +389,8 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
         if (!folderCache[currentPathAccumulator]) {
           const newFolderId = crypto.randomUUID();
+          const folderOrder = nextFolderOrderByParent[currentParentId] ?? 0;
+          nextFolderOrderByParent[currentParentId] = folderOrder + 1;
           const newFolder: Episode = {
             id: newFolderId,
             projectId: rootFolder.projectId,
@@ -398,7 +399,8 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
             charCount: 0,
             updatedAt: new Date().toISOString(),
             isFolder: true,
-            parentId: currentParentId
+            parentId: currentParentId,
+            orderIndex: folderOrder,
           };
           newEpisodesList.push(newFolder);
           folderCache[currentPathAccumulator] = newFolderId;
@@ -432,6 +434,8 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
         charCount = getPlainTextCountsFromHtml(htmlContent).withSpaces;
       }
 
+      const docOrder = nextDocOrderByParent[currentParentId] ?? 0;
+      nextDocOrderByParent[currentParentId] = docOrder + 1;
       const newDoc: Episode = {
         id: docId,
         projectId: rootFolder.projectId,
@@ -440,7 +444,8 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
         charCount,
         updatedAt: new Date().toISOString(),
         isFolder: false,
-        parentId: currentParentId
+        parentId: currentParentId,
+        orderIndex: docOrder,
       };
       newEpisodesList.push(newDoc);
       createdEpisodeIds.push(docId);
@@ -469,8 +474,13 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
   const sortSiblingItems = (a: Episode, b: Episode) => {
     if (a.isFolder && !b.isFolder) return -1;
     if (!a.isFolder && b.isFolder) return 1;
-    if (a.orderIndex !== undefined && b.orderIndex !== undefined && a.orderIndex !== b.orderIndex) {
-      return a.orderIndex - b.orderIndex;
+    const aHasOrder = a.orderIndex !== undefined;
+    const bHasOrder = b.orderIndex !== undefined;
+    if (aHasOrder && bHasOrder && a.orderIndex !== b.orderIndex) {
+      return a.orderIndex! - b.orderIndex!;
+    }
+    if (aHasOrder !== bHasOrder) {
+      return aHasOrder ? -1 : 1;
     }
     return a.title.localeCompare(b.title, 'ko', { numeric: true, sensitivity: 'base' });
   };
@@ -542,7 +552,9 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
 
       const docIndex = !ep.isFolder ? orderedDocs.findIndex((d: Episode) => d.id === ep.id) + 1 : -1;
       const dueCount = (!ep.isFolder && foreshadowings && docIndex > 0)
-        ? foreshadowings.filter(f => !f.isResolved && f.targetChapter === docIndex).length
+        ? foreshadowings.filter(
+            f => !f.isResolved && f.targetChapter !== null && f.targetChapter === docIndex
+          ).length
         : 0;
 
       const isDragged = draggedId === ep.id;

@@ -8,6 +8,7 @@ export interface EpisodeNamingConfig {
   enabled: boolean;
   numberingMode: EpisodeNumberingMode;
   startNumber: number;
+  projectStartNumbers?: { [projectId: string]: number };
   template: string;
 }
 
@@ -98,11 +99,76 @@ export function sanitizeEpisodeNamingConfig(raw: unknown): EpisodeNamingConfig {
   const template =
     rawTemplate.trim().length > 0 ? rawTemplate : DEFAULT_EPISODE_NAMING_CONFIG.template;
 
+  let projectStartNumbers: { [projectId: string]: number } | undefined;
+  if (
+    obj.projectStartNumbers &&
+    typeof obj.projectStartNumbers === 'object' &&
+    !Array.isArray(obj.projectStartNumbers)
+  ) {
+    const cleaned: { [projectId: string]: number } = {};
+    Object.entries(obj.projectStartNumbers as Record<string, unknown>).forEach(([pid, val]) => {
+      if (!pid) return;
+      const num =
+        typeof val === 'number' && Number.isFinite(val)
+          ? val
+          : typeof val === 'string' && val.trim() !== ''
+            ? parseInt(val.trim(), 10)
+            : NaN;
+      if (Number.isFinite(num)) {
+        cleaned[pid] = Math.min(
+          MAX_EPISODE_START_NUMBER,
+          Math.max(MIN_EPISODE_START_NUMBER, Math.floor(num))
+        );
+      }
+    });
+    if (Object.keys(cleaned).length > 0) {
+      projectStartNumbers = cleaned;
+    }
+  }
+
   return {
     enabled,
     numberingMode,
     startNumber,
+    ...(projectStartNumbers ? { projectStartNumbers } : {}),
     template,
+  };
+}
+
+export function getEffectiveStartNumber(
+  config: EpisodeNamingConfig,
+  projectId?: string | null
+): number {
+  const sanitized = sanitizeEpisodeNamingConfig(config);
+  if (projectId) {
+    const projectSpecific = sanitized.projectStartNumbers?.[projectId];
+    return projectSpecific !== undefined ? projectSpecific : MIN_EPISODE_START_NUMBER;
+  }
+  return sanitized.startNumber;
+}
+
+export function withUpdatedStartNumber(
+  config: EpisodeNamingConfig,
+  nextNumber: number,
+  projectId?: string | null
+): EpisodeNamingConfig {
+  const sanitized = sanitizeEpisodeNamingConfig(config);
+  const clamped = Math.min(
+    MAX_EPISODE_START_NUMBER,
+    Math.max(MIN_EPISODE_START_NUMBER, Math.floor(nextNumber))
+  );
+  if (projectId) {
+    return {
+      ...sanitized,
+      projectStartNumbers: {
+        ...(sanitized.projectStartNumbers || {}),
+        [projectId]: clamped,
+      },
+    };
+  }
+  return {
+    ...sanitized,
+    startNumber: clamped,
   };
 }
 
@@ -121,13 +187,11 @@ export function formatEpisodeTitleFromTemplate(template: string, episodeNumber: 
 
 export function getNextEpisodeNumber(
   episodes: Pick<Episode, 'isFolder' | 'deletedAt'>[],
-  config: EpisodeNamingConfig
+  config: EpisodeNamingConfig,
+  projectId?: string | null
 ): number {
   if (config.numberingMode === 'start') {
-    return Math.min(
-      MAX_EPISODE_START_NUMBER,
-      Math.max(MIN_EPISODE_START_NUMBER, Math.floor(config.startNumber))
-    );
+    return getEffectiveStartNumber(config, projectId);
   }
   const activeDocCount = episodes.filter(ep => !ep.isFolder && !ep.deletedAt).length;
   return activeDocCount + 1;
@@ -135,19 +199,21 @@ export function getNextEpisodeNumber(
 
 export function previewNextEpisodeTitle(
   episodes: Pick<Episode, 'isFolder' | 'deletedAt'>[],
-  config: EpisodeNamingConfig
+  config: EpisodeNamingConfig,
+  projectId?: string | null
 ): string {
   const sanitized = sanitizeEpisodeNamingConfig(config);
   if (!sanitized.enabled) {
     return DEFAULT_EPISODE_TITLE_FALLBACK;
   }
-  const nextNumber = getNextEpisodeNumber(episodes, sanitized);
+  const nextNumber = getNextEpisodeNumber(episodes, sanitized, projectId);
   return formatEpisodeTitleFromTemplate(sanitized.template, nextNumber);
 }
 
 export function resolveNextEpisodeTitle(
   episodes: Pick<Episode, 'isFolder' | 'deletedAt'>[],
-  config: EpisodeNamingConfig
+  config: EpisodeNamingConfig,
+  projectId?: string | null
 ): {
   title: string;
   nextConfig: EpisodeNamingConfig;
@@ -162,18 +228,19 @@ export function resolveNextEpisodeTitle(
     };
   }
 
-  const nextNumber = getNextEpisodeNumber(episodes, sanitized);
+  const nextNumber = getNextEpisodeNumber(episodes, sanitized, projectId);
   const title = formatEpisodeTitleFromTemplate(sanitized.template, nextNumber);
 
   if (sanitized.numberingMode === 'start') {
     const incremented = Math.min(MAX_EPISODE_START_NUMBER, nextNumber + 1);
+    const nextConfig = withUpdatedStartNumber(sanitized, incremented, projectId);
+    const prevEffective = projectId
+      ? sanitized.projectStartNumbers?.[projectId]
+      : sanitized.startNumber;
     return {
       title,
-      nextConfig: {
-        ...sanitized,
-        startNumber: incremented,
-      },
-      shouldPersistConfig: incremented !== sanitized.startNumber,
+      nextConfig,
+      shouldPersistConfig: incremented !== prevEffective,
     };
   }
 

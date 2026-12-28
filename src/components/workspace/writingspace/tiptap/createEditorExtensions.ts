@@ -115,15 +115,17 @@ export function createEditorExtensions(
  */
 export function createTiptapEditorProps(options?: {
   className?: string;
+  spellcheck?: boolean;
 }): EditorProps {
   const editorClassName =
     options?.className ??
     'w-full h-auto outline-none min-h-[400px] novela-editor-content';
+  const spellcheckAttr = options?.spellcheck ? 'true' : 'false';
 
   return {
     attributes: {
       class: editorClassName,
-      spellcheck: 'true',
+      spellcheck: spellcheckAttr,
     },
     transformPastedHTML(html: string): string {
       // ProseMirror(집필실) 내부 복사 HTML의 data-pm-slice 표식으로 내부 강조색/형광펜을 보존하고,

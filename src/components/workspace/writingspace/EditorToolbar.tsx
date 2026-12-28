@@ -318,7 +318,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
   const hasDueForeshadowing = useMemo(() => {
     if (!foreshadowings || foreshadowings.length === 0) return false;
-    return foreshadowings.some(f => !f.isResolved && f.targetChapter <= currentDocIndex);
+    return foreshadowings.some(
+      f => !f.isResolved && f.targetChapter !== null && f.targetChapter <= currentDocIndex
+    );
   }, [foreshadowings, currentDocIndex]);
 
   const [fontSizeInput, setFontSizeInput] = useState(

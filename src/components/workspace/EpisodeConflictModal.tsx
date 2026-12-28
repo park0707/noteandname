@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -6,10 +6,11 @@ import {
   Check,
   CloudDownload,
   UploadCloud,
-  FileText,
-  Folder,
   RefreshCw,
+  CheckCircle2,
 } from 'lucide-react';
+import EpisodeDiffMergePanel, { type DiffMergeTargetItem } from './EpisodeDiffMergePanel';
+import { htmlToPlainTextForMerge } from '../../lib/episodeSyncUtils';
 
 export interface SaveConflictEpisodeItem {
   id: string;
@@ -33,36 +34,7 @@ interface EpisodeConflictModalProps {
   errorMessage?: string | null;
   onOverwriteServer: () => void;
   onLoadServerLatest: () => void;
-}
-
-function formatDateTime(iso: string | null): string {
-  if (!iso) return '-';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '-';
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mi = String(d.getMinutes()).padStart(2, '0');
-  return `${d.getFullYear()}.${mm}.${dd} ${hh}:${mi}`;
-}
-
-function htmlToPlainText(html: string): string {
-  if (!html) return '';
-  const withBreaks = html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|h[1-6]|li|blockquote)>/gi, '\n');
-  if (typeof DOMParser !== 'undefined') {
-    const doc = new DOMParser().parseFromString(withBreaks, 'text/html');
-    return (doc.body.textContent || '').replace(/\u200B/g, '').trim();
-  }
-  return withBreaks.replace(/<[^>]*>/g, '').replace(/\u200B/g, '').trim();
-}
-
-function buildPlainPreview(html: string | null, maxLen = 120): string {
-  if (!html) return '(내용 없음)';
-  const plain = htmlToPlainText(html).replace(/\s+/g, ' ').trim();
-  if (!plain) return '(내용 없음)';
-  return plain.length > maxLen ? `${plain.slice(0, maxLen)}…` : plain;
+  onSaveMerged?: (mergedPlainById: { [episodeId: string]: string }) => void;
 }
 
 function buildLocalCopyPayload(conflicts: SaveConflictEpisodeItem[]): string {
@@ -70,11 +42,11 @@ function buildLocalCopyPayload(conflicts: SaveConflictEpisodeItem[]): string {
   const targets = docItems.length > 0 ? docItems : conflicts;
   if (targets.length === 1) {
     const only = targets[0];
-    const body = htmlToPlainText(only.localContent);
+    const body = htmlToPlainTextForMerge(only.localContent);
     return `${only.title || '제목 없음'}\n\n${body}`;
   }
   return targets
-    .map(item => `=== ${item.title || '제목 없음'} ===\n\n${htmlToPlainText(item.localContent)}`)
+    .map(item => `=== ${item.title || '제목 없음'} ===\n\n${htmlToPlainTextForMerge(item.localContent)}`)
     .join('\n\n\n');
 }
 
@@ -86,18 +58,47 @@ export default function EpisodeConflictModal({
   errorMessage,
   onOverwriteServer,
   onLoadServerLatest,
+  onSaveMerged,
 }: EpisodeConflictModalProps) {
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [fallbackCopyText, setFallbackCopyText] = useState<string | null>(null);
+  const [activeMode, setActiveMode] = useState<'diff' | 'merge'>('diff');
+  const [mergedDrafts, setMergedDrafts] = useState<{ [episodeId: string]: string }>({});
 
   useEffect(() => {
     if (!isOpen) {
       setCopiedNotice(false);
       setFallbackCopyText(null);
+      setActiveMode('diff');
+      setMergedDrafts({});
     }
   }, [isOpen]);
 
+  const panelItems: DiffMergeTargetItem[] = useMemo(
+    () =>
+      conflicts.map(item => ({
+        id: item.id,
+        title: item.title,
+        isFolder: item.isFolder,
+        localContent: item.localContent,
+        serverContent: item.serverDeletedState === 'deleted' ? null : item.serverContent,
+        localCharCount: item.localCharCount,
+        serverCharCount: item.serverDeletedState === 'deleted' ? null : item.serverCharCount,
+        localUpdatedAt: item.localUpdatedAt,
+        serverUpdatedAt: item.serverUpdatedAt,
+        statusBadge:
+          item.serverDeletedState === 'trashed'
+            ? '서버에서 휴지통 이동됨'
+            : item.serverDeletedState === 'deleted'
+              ? '서버에서 삭제됨'
+              : undefined,
+      })),
+    [conflicts]
+  );
+
   if (!isOpen || typeof document === 'undefined') return null;
+
+  const hasMergedEdits = Object.keys(mergedDrafts).length > 0;
 
   const handleCopyLocal = async () => {
     const text = buildLocalCopyPayload(conflicts);
@@ -122,7 +123,7 @@ export default function EpisodeConflictModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="episode-conflict-modal-title"
-        className={`relative w-full max-w-xl max-h-[90vh] rounded-2xl border p-6 shadow-2xl flex flex-col gap-4 overflow-hidden ${
+        className={`relative w-full max-w-4xl max-h-[92vh] rounded-2xl border p-5 sm:p-6 shadow-2xl flex flex-col gap-4 overflow-hidden ${
           isDark
             ? 'bg-[#121316] border-white/[0.1] text-[#EDEDEF] shadow-black/80'
             : 'bg-white border-black/[0.1] text-[#121316] shadow-black/15'
@@ -139,83 +140,22 @@ export default function EpisodeConflictModal({
             >
               다른 기기에서 더 최신 원고가 저장되었습니다
             </h2>
-            <p className={`mt-1.5 text-xs leading-relaxed ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-              구버전으로 최신 원고가 덮어씌워지는 것을 방지하기 위해 자동 저장을 일시 중단했습니다.
-              내 원고를 먼저 복사해 두거나, 반영할 버전을 선택해 주세요.
+            <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+              서버 최신본과 내 현재 원고를 좌우로 비교하거나, 직접 편집해 두 기기의 내용을 하나로 병합 저장할 수 있습니다.
             </p>
           </div>
         </div>
 
-        <div
-          className={`flex-1 min-h-0 max-h-64 overflow-y-auto rounded-xl border p-2.5 flex flex-col gap-2.5 ${
-            isDark ? 'bg-[#08090A] border-white/[0.06]' : 'bg-[#F4F4F6] border-black/[0.06]'
-          }`}
-        >
-          {conflicts.map(item => (
-            <div
-              key={item.id}
-              className={`p-3 rounded-lg border text-xs flex flex-col gap-2 ${
-                isDark ? 'bg-[#121316] border-white/[0.06]' : 'bg-white border-black/[0.06]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  {item.isFolder ? (
-                    <Folder className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0" />
-                  ) : (
-                    <FileText className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0" />
-                  )}
-                  <span className={`font-semibold truncate ${isDark ? 'text-white' : 'text-[#121316]'}`}>
-                    {item.title || '제목 없음'}
-                  </span>
-                </div>
-                {item.serverDeletedState !== 'active' && (
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-500/15 text-red-400 shrink-0">
-                    {item.serverDeletedState === 'trashed' ? '서버에서 휴지통 이동됨' : '서버에서 삭제됨'}
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                <div
-                  className={`p-2 rounded-lg border ${
-                    isDark ? 'bg-white/[0.02] border-white/[0.06]' : 'bg-black/[0.02] border-black/[0.06]'
-                  }`}
-                >
-                  <div className="font-semibold text-[#7480E2] mb-0.5">
-                    내 현재 원고 ({!item.isFolder ? `${item.localCharCount.toLocaleString()}자 · ` : ''}
-                    {formatDateTime(item.localUpdatedAt)})
-                  </div>
-                  {!item.isFolder && (
-                    <p className={`line-clamp-2 break-words ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                      {buildPlainPreview(item.localContent)}
-                    </p>
-                  )}
-                </div>
-                <div
-                  className={`p-2 rounded-lg border ${
-                    isDark ? 'bg-white/[0.02] border-white/[0.06]' : 'bg-black/[0.02] border-black/[0.06]'
-                  }`}
-                >
-                  <div className="font-semibold text-amber-400 mb-0.5">
-                    서버 최신본 (
-                    {item.serverDeletedState === 'deleted'
-                      ? '삭제됨'
-                      : `${!item.isFolder && item.serverCharCount !== null ? `${item.serverCharCount.toLocaleString()}자 · ` : ''}${formatDateTime(item.serverUpdatedAt)}`}
-                    )
-                  </div>
-                  {!item.isFolder && (
-                    <p className={`line-clamp-2 break-words ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-                      {item.serverDeletedState === 'deleted'
-                        ? '다른 기기에서 영구 삭제된 회차입니다.'
-                        : buildPlainPreview(item.serverContent)}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
+        <EpisodeDiffMergePanel
+          isDark={isDark}
+          items={panelItems}
+          mergedDrafts={mergedDrafts}
+          onChangeMergedDraft={(episodeId, nextPlain) =>
+            setMergedDrafts(prev => ({ ...prev, [episodeId]: nextPlain }))
+          }
+          activeMode={activeMode}
+          onActiveModeChange={setActiveMode}
+        />
 
         {fallbackCopyText !== null && (
           <div className="flex flex-col gap-1 shrink-0">
@@ -301,6 +241,21 @@ export default function EpisodeConflictModal({
               )}
               <span>내 현재 원고로 덮어쓰기</span>
             </button>
+            {onSaveMerged && (activeMode === 'merge' || hasMergedEdits) && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => onSaveMerged(mergedDrafts)}
+                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>병합본으로 저장</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

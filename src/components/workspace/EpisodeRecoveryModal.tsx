@@ -1,17 +1,20 @@
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   HardDrive,
   CloudDownload,
-  FileText,
-  Folder,
   RefreshCw,
+  CheckCircle2,
 } from 'lucide-react';
+import EpisodeDiffMergePanel, { type DiffMergeTargetItem } from './EpisodeDiffMergePanel';
 
 export interface DirtyEpisodeConflictItem {
   id: string;
   title: string;
   isFolder: boolean;
+  localContent?: string;
+  serverContent?: string | null;
   localCharCount: number;
   serverCharCount: number | null;
   localUpdatedAt: string;
@@ -26,17 +29,7 @@ interface EpisodeRecoveryModalProps {
   errorMessage?: string | null;
   onRecoverLocal: () => void;
   onLoadServer: () => void;
-}
-
-function formatDateTime(iso: string | null): string {
-  if (!iso) return '-';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '-';
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mi = String(d.getMinutes()).padStart(2, '0');
-  return `${d.getFullYear()}.${mm}.${dd} ${hh}:${mi}`;
+  onSaveMerged?: (mergedPlainById: { [episodeId: string]: string }) => void;
 }
 
 export default function EpisodeRecoveryModal({
@@ -47,8 +40,38 @@ export default function EpisodeRecoveryModal({
   errorMessage,
   onRecoverLocal,
   onLoadServer,
+  onSaveMerged,
 }: EpisodeRecoveryModalProps) {
+  const [activeMode, setActiveMode] = useState<'diff' | 'merge'>('diff');
+  const [mergedDrafts, setMergedDrafts] = useState<{ [episodeId: string]: string }>({});
+
+  useEffect(() => {
+    if (!isOpen) {
+      setActiveMode('diff');
+      setMergedDrafts({});
+    }
+  }, [isOpen]);
+
+  const panelItems: DiffMergeTargetItem[] = useMemo(
+    () =>
+      conflicts.map(item => ({
+        id: item.id,
+        title: item.title,
+        isFolder: item.isFolder,
+        localContent: item.localContent ?? '',
+        serverContent: item.serverContent ?? null,
+        localCharCount: item.localCharCount,
+        serverCharCount: item.serverCharCount,
+        localUpdatedAt: item.localUpdatedAt,
+        serverUpdatedAt: item.serverUpdatedAt,
+        statusBadge: item.serverCharCount === null ? '서버에 없음' : undefined,
+      })),
+    [conflicts]
+  );
+
   if (!isOpen || typeof document === 'undefined') return null;
+
+  const hasMergedEdits = Object.keys(mergedDrafts).length > 0;
 
   return createPortal(
     <div className="fixed inset-0 z-[9996] flex items-center justify-center p-4 font-sans">
@@ -57,7 +80,7 @@ export default function EpisodeRecoveryModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="episode-recovery-modal-title"
-        className={`relative w-full max-w-lg max-h-[88vh] rounded-2xl border p-6 shadow-2xl flex flex-col gap-4 overflow-hidden ${
+        className={`relative w-full max-w-4xl max-h-[90vh] rounded-2xl border p-5 sm:p-6 shadow-2xl flex flex-col gap-4 overflow-hidden ${
           isDark
             ? 'bg-[#121316] border-white/[0.1] text-[#EDEDEF] shadow-black/80'
             : 'bg-white border-black/[0.1] text-[#121316] shadow-black/15'
@@ -74,52 +97,22 @@ export default function EpisodeRecoveryModal({
             >
               서버에 동기화되지 않은 로컬 원고가 있습니다
             </h2>
-            <p className={`mt-1.5 text-xs leading-relaxed ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-              오프라인 편집 또는 네트워크 오류로 서버에 반영되지 못한 최신 변경사항이 감지되었습니다.
-              사용할 원고 버전을 선택해 주세요.
+            <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
+              서버 버전과 내 로컬 원고의 차이점을 비교해 보고, 원하는 버전을 선택하거나 직접 편집해 병합 저장할 수 있습니다.
             </p>
           </div>
         </div>
 
-        <div
-          className={`flex-1 min-h-0 max-h-60 overflow-y-auto rounded-xl border p-2.5 flex flex-col gap-2 ${
-            isDark ? 'bg-[#08090A] border-white/[0.06]' : 'bg-[#F4F4F6] border-black/[0.06]'
-          }`}
-        >
-          {conflicts.map(item => (
-            <div
-              key={item.id}
-              className={`p-3 rounded-lg border text-xs flex flex-col gap-1.5 ${
-                isDark ? 'bg-[#121316] border-white/[0.06]' : 'bg-white border-black/[0.06]'
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                {item.isFolder ? (
-                  <Folder className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0" />
-                ) : (
-                  <FileText className="w-3.5 h-3.5 text-[#5E6AD2] shrink-0" />
-                )}
-                <span className={`font-semibold truncate ${isDark ? 'text-white' : 'text-[#121316]'}`}>
-                  {item.title || '제목 없음'}
-                </span>
-              </div>
-              <div className={`grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] ${
-                isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'
-              }`}>
-                <span>
-                  로컬: {!item.isFolder ? `${item.localCharCount.toLocaleString()}자 · ` : ''}
-                  {formatDateTime(item.localUpdatedAt)}
-                </span>
-                <span>
-                  서버:{' '}
-                  {item.serverCharCount === null
-                    ? '서버에 없음 (신규/삭제됨)'
-                    : `${!item.isFolder ? `${item.serverCharCount.toLocaleString()}자 · ` : ''}${formatDateTime(item.serverUpdatedAt)}`}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
+        <EpisodeDiffMergePanel
+          isDark={isDark}
+          items={panelItems}
+          mergedDrafts={mergedDrafts}
+          onChangeMergedDraft={(episodeId, nextPlain) =>
+            setMergedDrafts(prev => ({ ...prev, [episodeId]: nextPlain }))
+          }
+          activeMode={activeMode}
+          onActiveModeChange={setActiveMode}
+        />
 
         {errorMessage && (
           <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-xl px-3 py-2 shrink-0">
@@ -156,6 +149,21 @@ export default function EpisodeRecoveryModal({
             )}
             <span>로컬 최신본 복구 (DB에 반영)</span>
           </button>
+          {onSaveMerged && (activeMode === 'merge' || hasMergedEdits) && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => onSaveMerged(mergedDrafts)}
+              className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {isSubmitting ? (
+                <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
+              <span>병합본으로 저장 (DB에 반영)</span>
+            </button>
+          )}
         </div>
       </div>
     </div>,

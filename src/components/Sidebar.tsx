@@ -30,6 +30,7 @@ interface SidebarProps {
   selectedProject: Project | null;
   onBackToProjects: () => void;
   onOpenProjectSettings?: () => void;
+  onUpdateProjectDetails?: (newName: string, newDescription: string) => Promise<void>;
   onBeforeSignOut?: () => Promise<boolean>;
   onBeforeNavigateHome?: () => Promise<boolean>;
   targetWordCount?: number;
@@ -44,7 +45,7 @@ export default function Sidebar({
   onFeatureSelect,
   selectedProject,
   onBackToProjects,
-  onOpenProjectSettings,
+  onUpdateProjectDetails,
   onBeforeSignOut,
   onBeforeNavigateHome,
   targetWordCount,
@@ -146,75 +147,33 @@ export default function Sidebar({
         </button>
       </div>
 
-      {/* 프로젝트 뒤로가기 및 작품 설정 버튼 */}
+      {/* 프로젝트 목록 복귀 버튼 (#3: 작품명은 상단 헤더 고정 표시 · 작품 설정은 하단 통합 설정 모달로 일원화) */}
       {selectedProject && (
         <div className={`flex flex-col gap-1.5 shrink-0 border-b border-inherit ${collapsed ? 'px-2 py-2.5 items-center' : 'px-3 py-2.5'}`}>
           {collapsed ? (
-            <>
-              <button
-                onClick={onBackToProjects}
-                title="프로젝트 목록으로"
-                className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-150 ${
-                  isDark
-                    ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
-                    : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
-                }`}
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              {onOpenProjectSettings && (
-                <button
-                  onClick={onOpenProjectSettings}
-                  title={`${selectedProject.name} — 작품 설정`}
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-150 ${
-                    isDark
-                      ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
-                      : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
-                  }`}
-                >
-                  <Settings className="w-4 h-4" />
-                </button>
-              )}
-            </>
+            <button
+              onClick={onBackToProjects}
+              title="프로젝트 목록으로"
+              className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-all duration-150 ${
+                isDark
+                  ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
+                  : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
+              }`}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
           ) : (
-            <>
-              <button
-                onClick={onBackToProjects}
-                className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border transition-all duration-150 ${
-                  isDark
-                    ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
-                    : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
-                }`}
-              >
-                <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
-                <span>프로젝트 목록</span>
-              </button>
-              <div
-                className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 border ${
-                  isDark ? 'border-white/[0.06] bg-white/[0.03]' : 'border-black/[0.06] bg-black/[0.02]'
-                }`}
-              >
-                <span
-                  title={selectedProject.name}
-                  className={`text-xs font-bold truncate ${isDark ? 'text-white' : 'text-[#121316]'}`}
-                >
-                  {selectedProject.name}
-                </span>
-                {onOpenProjectSettings && (
-                  <button
-                    onClick={onOpenProjectSettings}
-                    title="작품 설정"
-                    className={`p-1.5 rounded-lg transition-colors shrink-0 ${
-                      isDark
-                        ? 'text-[#A1A1AA] hover:bg-white/[0.08] hover:text-white'
-                        : 'text-[#55555A] hover:bg-black/[0.06] hover:text-[#121316]'
-                    }`}
-                  >
-                    <Settings className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </>
+            <button
+              onClick={onBackToProjects}
+              className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border transition-all duration-150 ${
+                isDark
+                  ? 'border-white/[0.06] bg-white/[0.02] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#EDEDEF] hover:border-white/[0.12]'
+                  : 'border-black/[0.06] bg-black/[0.01] text-[#55555A] hover:bg-black/[0.03] hover:text-[#121316] hover:border-black/[0.12]'
+              }`}
+            >
+              <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>프로젝트 목록</span>
+            </button>
           )}
         </div>
       )}
@@ -299,7 +258,9 @@ export default function Sidebar({
             isOpen={showSettings}
             themeMode={themeMode}
             setThemeMode={setThemeMode}
+            selectedProject={selectedProject}
             selectedProjectId={selectedProject?.id ?? null}
+            onUpdateProjectDetails={onUpdateProjectDetails}
             targetWordCount={targetWordCount}
             onTargetWordCountChange={onTargetWordCountChange}
             activeEpisodeCount={activeEpisodeCount}

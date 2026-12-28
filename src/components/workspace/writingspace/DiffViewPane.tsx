@@ -9,7 +9,7 @@ interface DiffViewPaneProps {
   activeEpisode: Episode;
   setIsDiffMode: (v: boolean) => void;
   setDiffTargetSnapshot: (snap: Snapshot | null) => void;
-  handleRestoreSnapshot: (content: string) => void;
+  handleRestoreSnapshot: (content: string, sourceEpisodeId?: string) => void;
   themeStyles: any;
 }
 
@@ -63,7 +63,7 @@ export default function DiffViewPane(props: DiffViewPaneProps) {
         <div className="flex items-center gap-1.5 flex-wrap shrink-0">
           <button
             onClick={() => {
-              handleRestoreSnapshot(diffTargetSnapshot.content);
+              handleRestoreSnapshot(diffTargetSnapshot.content, diffTargetSnapshot.episodeId);
               setIsDiffMode(false);
               setDiffTargetSnapshot(null);
             }}

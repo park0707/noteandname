@@ -14,7 +14,7 @@ interface PlantForeshadowingModalProps {
     title: string,
     description: string,
     createdChapter: number,
-    targetChapter: number,
+    targetChapter: number | null,
     plantedEpisodeId?: string,
     plantedEpisodeTitle?: string
   ) => void;
@@ -34,6 +34,7 @@ export default function PlantForeshadowingModal({
   const [description, setDescription] = useState('');
   const [targetEpisodeId, setTargetEpisodeId] = useState<string>('');
   const [offsetChapters, setOffsetChapters] = useState<number>(30);
+  const [isTargetUndecided, setIsTargetUndecided] = useState<boolean>(false);
 
   // 현재 선택된 문서의 1-based 순번 및 에피소드 찾기
   const selectedDocIndex = useMemo(() => {
@@ -51,6 +52,7 @@ export default function PlantForeshadowingModal({
       setTitle('');
       setDescription('');
       setOffsetChapters(30);
+      setIsTargetUndecided(false);
       const defaultId = selectedEpisodeId || (orderedDocs[0]?.id || '');
       setTargetEpisodeId(defaultId);
     }
@@ -75,7 +77,9 @@ export default function PlantForeshadowingModal({
     if (!title.trim()) return;
 
     const createdChapter = selectedDocIndex;
-    const targetChapter = createdChapter + Math.max(1, offsetChapters);
+    const targetChapter = isTargetUndecided
+      ? null
+      : createdChapter + Math.max(1, offsetChapters);
 
     onPlant(
       title.trim(),
@@ -189,36 +193,57 @@ export default function PlantForeshadowingModal({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-semibold text-gray-400">회수 주기 (몇 화 뒤 회수)</label>
-              <div className="flex items-center gap-1">
+          <div className="flex flex-col gap-2">
+            <label className="flex items-center justify-between gap-2 cursor-pointer">
+              <span className="text-xs font-semibold text-gray-400">회수 목표 화수 설정</span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#7480E2]">
                 <input
-                  type="number"
-                  min="1"
-                  required
-                  value={offsetChapters}
-                  onChange={e => setOffsetChapters(parseInt(e.target.value) || 1)}
-                  className={`w-full px-3 py-2 rounded-xl text-xs border outline-none transition-all ${
-                    isDark
-                      ? 'bg-[#121316] border-white/[0.08] text-white focus:border-[#5E6AD2]/60'
-                      : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]/60'
-                  }`}
+                  type="checkbox"
+                  aria-label="회수 시점 미정"
+                  checked={isTargetUndecided}
+                  onChange={e => setIsTargetUndecided(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2] cursor-pointer"
                 />
-                <span className="text-xs text-gray-400 font-bold shrink-0">화 뒤</span>
-              </div>
-            </div>
+                <span>회수 시점 미정 (미설정)</span>
+              </span>
+            </label>
 
-            <div className="flex flex-col gap-1.5 justify-end pb-1">
-              <div className={`p-2.5 rounded-xl border text-[11px] flex flex-col justify-center ${
-                isDark ? 'bg-[#121316] border-white/[0.06] text-gray-300' : 'bg-gray-50 border-black/[0.06] text-gray-700'
-              }`}>
-                <span className="text-[10px] text-gray-500 font-semibold">목표 회수 회차 산정</span>
-                <span className="font-bold text-[#7480E2] inline-flex items-center flex-wrap gap-0.5">
-                  <span>{selectedDocIndex}화 + {Math.max(1, offsetChapters)}화</span>
-                  <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <span className="text-emerald-400">{calculatedTargetChapter}화</span>
-                </span>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-semibold text-gray-500">회수 주기 (몇 화 뒤 회수)</label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min="1"
+                    required={!isTargetUndecided}
+                    disabled={isTargetUndecided}
+                    value={offsetChapters}
+                    onChange={e => setOffsetChapters(parseInt(e.target.value) || 1)}
+                    className={`w-full px-3 py-2 rounded-xl text-xs border outline-none transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                      isDark
+                        ? 'bg-[#121316] border-white/[0.08] text-white focus:border-[#5E6AD2]/60'
+                        : 'bg-gray-50 border-black/[0.08] text-gray-900 focus:border-[#5E6AD2]/60'
+                    }`}
+                  />
+                  <span className="text-xs text-gray-400 font-bold shrink-0">화 뒤</span>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5 justify-end pb-1">
+                <div className={`p-2.5 rounded-xl border text-[11px] flex flex-col justify-center ${
+                  isDark ? 'bg-[#121316] border-white/[0.06] text-gray-300' : 'bg-gray-50 border-black/[0.06] text-gray-700'
+                }`}>
+                  <span className="text-[10px] text-gray-500 font-semibold">목표 회수 회차 산정</span>
+                  {isTargetUndecided ? (
+                    <span className="font-bold text-gray-400">미정 (추후 설정 가능)</span>
+                  ) : (
+                    <span className="font-bold text-[#7480E2] inline-flex items-center flex-wrap gap-0.5">
+                      <span>{selectedDocIndex}화 + {Math.max(1, offsetChapters)}화</span>
+                      <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span className="text-emerald-400">{calculatedTargetChapter}화</span>
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           </div>

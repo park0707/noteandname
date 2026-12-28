@@ -235,8 +235,13 @@ function sortEpisodesInLevel(items: Episode[]): Episode[] {
   return [...items].sort((a, b) => {
     if (a.isFolder && !b.isFolder) return -1;
     if (!a.isFolder && b.isFolder) return 1;
-    if (a.orderIndex !== undefined && b.orderIndex !== undefined && a.orderIndex !== b.orderIndex) {
-      return a.orderIndex - b.orderIndex;
+    const aHasOrder = a.orderIndex !== undefined;
+    const bHasOrder = b.orderIndex !== undefined;
+    if (aHasOrder && bHasOrder && a.orderIndex !== b.orderIndex) {
+      return a.orderIndex! - b.orderIndex!;
+    }
+    if (aHasOrder !== bHasOrder) {
+      return aHasOrder ? -1 : 1;
     }
     return a.title.localeCompare(b.title, 'ko', { numeric: true, sensitivity: 'base' });
   });

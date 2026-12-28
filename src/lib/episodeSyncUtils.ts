@@ -166,11 +166,33 @@ export function computeNextUpdatedAtIso(
   return new Date(targetMs).toISOString();
 }
 
-export function dispatchEditorFlushSync(): boolean {
-  if (typeof window === 'undefined') return false;
-  const detail = { hadPending: false };
+export interface EditorFlushDelta {
+  episodeId: string;
+  content: string;
+  charCount: number;
+  updatedAt: string;
+}
+
+export function collectEditorFlushDeltas(): {
+  hadPending: boolean;
+  deltas: EditorFlushDelta[];
+} {
+  if (typeof window === 'undefined') {
+    return { hadPending: false, deltas: [] };
+  }
+  const detail: { hadPending: boolean; deltas: EditorFlushDelta[] } = {
+    hadPending: false,
+    deltas: [],
+  };
   window.dispatchEvent(new CustomEvent('novelflow:flush-editor-sync', { detail }));
-  return detail.hadPending;
+  return {
+    hadPending: detail.hadPending || detail.deltas.length > 0,
+    deltas: detail.deltas,
+  };
+}
+
+export function dispatchEditorFlushSync(): boolean {
+  return collectEditorFlushDeltas().hadPending;
 }
 
 export function buildEpisodeFingerprint(ep: Episode, orderIdx: number): string {
@@ -217,4 +239,35 @@ export function classifySupabaseSaveError(err: unknown): string {
     return '오프라인 상태이거나 네트워크 오류로 서버 저장에 실패했습니다. (로컬 임시 보관 중)';
   }
   return '서버 저장 중 오류가 발생했습니다. 클릭하여 다시 시도해 주세요.';
+}
+
+export function htmlToPlainTextForMerge(html: string | null | undefined): string {
+  if (!html) return '';
+  const withBreaks = html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|h[1-6]|li|blockquote)>/gi, '\n');
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(withBreaks, 'text/html');
+    return (doc.body.textContent || '').replace(/\u200B/g, '').trimEnd();
+  }
+  return withBreaks.replace(/<[^>]*>/g, '').replace(/\u200B/g, '').trimEnd();
+}
+
+export function plainTextToEpisodeHtml(text: string): string {
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = normalized.split('\n');
+  const escapeHtml = (s: string) =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  if (lines.length === 0 || (lines.length === 1 && lines[0] === '')) {
+    return '<p></p>';
+  }
+  return lines.map(line => (line === '' ? '<p><br></p>' : `<p>${escapeHtml(line)}</p>`)).join('');
+}
+
+export function countPlainTextWithSpaces(text: string): number {
+  return text.replace(/[\r\n\u200B]/g, '').length;
 }

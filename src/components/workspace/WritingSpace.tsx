@@ -20,6 +20,7 @@ import { supabase } from '../../lib/supabase';
 import {
   writeLocalOrWarn,
   filterValidObjectsWithStringId,
+  type EditorFlushDelta,
 } from '../../lib/episodeSyncUtils';
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 
@@ -218,10 +219,16 @@ export default function WritingSpace(props: WritingSpaceProps) {
   const isHydratingRef = useRef<boolean>(false);
   const tiptapEditorRef = useRef<Editor | null>(null);
 
-  const commitEditorContentRef = useRef<(targetEpisodeId: string, html: string, plainText: string) => void>(
-    () => {}
-  );
-  const flushPendingSyncRef = useRef<(overrideEpisodeId?: string | null, forceCheckDiff?: boolean) => boolean>(() => false);
+  const commitEditorContentRef = useRef<
+    (targetEpisodeId: string, html: string, plainText: string, updatedAt?: string) => void
+  >(() => {});
+  const flushPendingSyncRef = useRef<
+    (
+      overrideEpisodeId?: string | null,
+      forceCheckDiff?: boolean,
+      outDeltas?: EditorFlushDelta[]
+    ) => boolean
+  >(() => false);
   const blurFlushTimerRef = useRef<number | null>(null);
   const handleManualSaveRef = useRef<() => void>(() => {});
   const manualSaveToastTimerRef = useRef<number | null>(null);
@@ -239,7 +246,15 @@ export default function WritingSpace(props: WritingSpaceProps) {
     () => createEditorExtensions({ placeholder: '내용을 입력하세요...' }),
     []
   );
-  const tiptapEditorProps = useMemo(() => createTiptapEditorProps(), []);
+  const tiptapEditorProps = useMemo(
+    () =>
+      createTiptapEditorProps({
+        spellcheck:
+          typeof window !== 'undefined' &&
+          localStorage.getItem('novelflow_editor_spellcheck') === 'true',
+      }),
+    []
+  );
 
   const tiptapEditor = useEditor({
     extensions: tiptapExtensions,
@@ -398,7 +413,12 @@ export default function WritingSpace(props: WritingSpaceProps) {
     const handleEditorPrefsChanged = (e: Event) => {
       const detail = (
         e as CustomEvent<{
-          key?: 'lineHeight' | 'editorWidth' | 'typewriterMode' | 'charTooltipEnabled';
+          key?:
+            | 'lineHeight'
+            | 'editorWidth'
+            | 'typewriterMode'
+            | 'charTooltipEnabled'
+            | 'spellcheckEnabled';
           value?: string | boolean;
           projectId?: string | null;
         }>
@@ -419,6 +439,11 @@ export default function WritingSpace(props: WritingSpaceProps) {
         (!detail.projectId || detail.projectId === selectedProject.id)
       ) {
         setCharacterTooltipEnabled(detail.value);
+      } else if (detail.key === 'spellcheckEnabled' && typeof detail.value === 'boolean') {
+        const dom = tiptapEditorRef.current?.view?.dom as HTMLElement | undefined;
+        if (dom) {
+          dom.setAttribute('spellcheck', detail.value ? 'true' : 'false');
+        }
       }
     };
     window.addEventListener('novelflow:editor-prefs-changed', handleEditorPrefsChanged);
@@ -763,21 +788,33 @@ export default function WritingSpace(props: WritingSpaceProps) {
         flushPendingSyncRef.current(undefined, true);
       }
     };
+    const handlePageHide = () => {
+      flushPendingSyncRef.current(undefined, true);
+    };
     const handleFlushEditorSyncEvent = (e: Event) => {
+      const customEvent = e as CustomEvent<{
+        hadPending?: boolean;
+        deltas?: EditorFlushDelta[];
+      }>;
       const hadTimer = pendingSyncTimerRef.current !== null;
-      const didFlushDelta = flushPendingSyncRef.current(undefined, true);
+      const didFlushDelta = flushPendingSyncRef.current(
+        undefined,
+        true,
+        customEvent.detail?.deltas
+      );
       if (hadTimer || didFlushDelta) {
-        const customEvent = e as CustomEvent<{ hadPending?: boolean }>;
         if (customEvent.detail) {
           customEvent.detail.hadPending = true;
         }
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('novelflow:flush-editor-sync', handleFlushEditorSyncEvent);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('novelflow:flush-editor-sync', handleFlushEditorSyncEvent);
       if (blurFlushTimerRef.current !== null) {
@@ -1482,6 +1519,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       const snapId = crypto.randomUUID();
       const backupSnap: Snapshot = {
         id: snapId,
+        episodeId: episode.id,
         timestamp,
         name: snapName,
         memo: snapMemo,
@@ -1700,9 +1738,15 @@ export default function WritingSpace(props: WritingSpaceProps) {
   handleSelectionChangeRef.current = handleSelectionChange;
   centerTypewriterCaretRef.current = centerTypewriterCaret;
 
-  const commitEditorContent = (targetEpisodeId: string, html: string, plainText: string) => {
+  const commitEditorContent = (
+    targetEpisodeId: string,
+    html: string,
+    plainText: string,
+    updatedAt?: string
+  ) => {
     const counts = countPlainText(plainText);
     const charCount = counts.withSpaces;
+    const nextUpdatedAt = updatedAt || new Date().toISOString();
 
     markContentChanged();
     lastSyncedHtmlRef.current = { episodeId: targetEpisodeId, html };
@@ -1718,7 +1762,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
     setEpisodes(prev =>
       prev.map(ep =>
         ep.id === targetEpisodeId
-          ? { ...ep, content: html, charCount: charCount, updatedAt: new Date().toISOString() }
+          ? { ...ep, content: html, charCount: charCount, updatedAt: nextUpdatedAt }
           : ep
       )
     );
@@ -1729,7 +1773,8 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
   const flushPendingEditorSync = (
     overrideEpisodeId?: string | null,
-    forceCheckDiff = false
+    forceCheckDiff = false,
+    outDeltas?: EditorFlushDelta[]
   ): boolean => {
     const hadTimer = pendingSyncTimerRef.current !== null;
     if (hadTimer) {
@@ -1756,18 +1801,31 @@ export default function WritingSpace(props: WritingSpaceProps) {
       ) {
         return false;
       }
-      commitEditorContent(
-        targetId,
-        latestHtml,
-        currentEditor.getText({ blockSeparator: '' })
-      );
+      const plainText = currentEditor.getText({ blockSeparator: '' });
+      const updatedAt = new Date().toISOString();
+      if (outDeltas) {
+        outDeltas.push({
+          episodeId: targetId,
+          content: latestHtml,
+          charCount: countPlainText(plainText).withSpaces,
+          updatedAt,
+        });
+      }
+      commitEditorContent(targetId, latestHtml, plainText, updatedAt);
       return true;
     } else if (editorRef.current && hadTimer) {
-      commitEditorContent(
-        targetId,
-        editorRef.current.innerHTML,
-        editorRef.current.textContent || ''
-      );
+      const latestHtml = editorRef.current.innerHTML;
+      const plainText = editorRef.current.textContent || '';
+      const updatedAt = new Date().toISOString();
+      if (outDeltas) {
+        outDeltas.push({
+          episodeId: targetId,
+          content: latestHtml,
+          charCount: countPlainText(plainText).withSpaces,
+          updatedAt,
+        });
+      }
+      commitEditorContent(targetId, latestHtml, plainText, updatedAt);
       return true;
     }
     return false;
@@ -2047,8 +2105,11 @@ export default function WritingSpace(props: WritingSpaceProps) {
             )}
 
             <div className="flex-1 flex overflow-hidden">
-              {isDiffMode && diffTargetSnapshot ? (
-                /* 좌우 분할 Diff 비교 뷰 (DEF-703: 지연 로딩 분리) */
+              {isDiffMode &&
+              diffTargetSnapshot &&
+              (!diffTargetSnapshot.episodeId ||
+                diffTargetSnapshot.episodeId === selectedEpisodeId) ? (
+                /* 좌우 분할 Diff 비교 뷰 (DEF-703: 지연 로딩 분리 · DEF-P1-03: 회차 일치 가드) */
                 <Suspense
                   fallback={
                     <div

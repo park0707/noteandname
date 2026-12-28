@@ -242,21 +242,21 @@ export function useArchivesSync({
       } catch (err) {
         if (isCancelled) return;
         console.error('Failed to load archives from Supabase, fallback to local:', err);
+        let fallbackArchives: ArchiveItem[] = [];
         const saved = localStorage.getItem(archiveKey);
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            archiveItemsRef.current = filterValidObjectsWithStringId<ArchiveItem>(parsed);
-            setArchiveItems(archiveItemsRef.current);
+            fallbackArchives = filterValidObjectsWithStringId<ArchiveItem>(parsed);
           } catch (e) {
             console.error(e);
-            archiveItemsRef.current = [];
-            setArchiveItems([]);
+            fallbackArchives = [];
           }
-        } else {
-          archiveItemsRef.current = [];
-          setArchiveItems([]);
         }
+        // DEF-P1-06: 로컬 폴백 배열을 hydratedArchivesRef와 동일 참조로 고정해 무편집 구캐시 자동 upsert 차단
+        hydratedArchivesRef.current = fallbackArchives;
+        archiveItemsRef.current = fallbackArchives;
+        setArchiveItems(fallbackArchives);
       } finally {
         if (!isCancelled) {
           loadedArchivesProjectIdRef.current = projectId;

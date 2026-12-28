@@ -300,7 +300,7 @@ function PanelRenderer(props: PanelRendererProps) {
             : 'bg-[#F4F4F6] border-black/[0.04]'
         }`}
       >
-        {/* 좌측 패널 정보 */}
+        {/* 좌측 패널 정보 (#3: 작품명 상단 헤더 고정 표시 + 현재 기능/회차) */}
         <div className="flex items-center gap-2 min-w-0 flex-1 pr-2">
           <div
             className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
@@ -308,11 +308,25 @@ function PanelRenderer(props: PanelRendererProps) {
             }`}
           />
           <span
+            title={selectedProject.name}
+            className={`text-xs font-bold tracking-wide truncate max-w-[160px] sm:max-w-[240px] shrink-0 ${
+              isDark ? 'text-white' : 'text-[#121316]'
+            }`}
+          >
+            {selectedProject.name}
+          </span>
+          <span
+            aria-hidden="true"
+            className={`text-[11px] shrink-0 ${isDark ? 'text-white/25' : 'text-black/25'}`}
+          >
+            /
+          </span>
+          <span
             className={`text-xs font-semibold tracking-wide truncate ${
               isFocused && showCloseButton
                 ? isDark
-                  ? 'text-white font-bold'
-                  : 'text-black font-bold'
+                  ? 'text-[#E4E4E7] font-bold'
+                  : 'text-[#121316] font-bold'
                 : isDark
                 ? 'text-[#A1A1AA]'
                 : 'text-[#55555A]'
