@@ -11,6 +11,8 @@ import type { Project, Episode, Node, Foreshadowing, ArchiveItem } from './types
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
+import { isProjectCacheOwnedBy, safeGetItem } from '../../lib/safeStorage';
+import { writeLocalOrWarn } from '../../lib/episodeSyncUtils';
 
 
 // --- Types for WorldMap ---
@@ -1578,6 +1580,18 @@ export default function WorldMap({
   }, [gridVisible, gridSize, zoom, pan.x, pan.y, gridViewport.width, gridViewport.height, liveDpr]);
 
   // --- LocalStorage key helpers ---
+  const loadedProjectIdRef = useRef<string | null>(null);
+  const hydratedWorldMapRef = useRef<{
+    elementsBySnapshot: Record<string, MapElement[]>;
+    snapshots: MapSnapshot[];
+    presetBg: 'vintage' | 'cosmic' | 'grid';
+    scale: MapScale;
+    gridSize: number;
+    characterPositions: Record<string, Record<string, { x: number; y: number; trail: Array<{ x: number; y: number }> }>>;
+    savedBookmarks: Array<{ id: string; name: string; x: number; y: number; zoom: number }>;
+    mapTags: MapTagItem[];
+  } | null>(null);
+
   const getStorageKeys = useCallback(() => ({
     elementKey: `novelflow_worldmap_elements_${selectedProject.id}`,
     snapshotKey: `novelflow_worldmap_snapshots_${selectedProject.id}`,
@@ -1590,9 +1604,32 @@ export default function WorldMap({
   // --- 초기 로드: Supabase 우선, 없으면 localStorage, 없으면 기본값 ---
   useEffect(() => {
     if (!selectedProject) return;
+    // SEC-01: 타 계정 소유 프로젝트의 세계관 지도 로드·로컬 캐시 읽기/덮어쓰기 차단
+    if (selectedProject.user_id && user?.id && selectedProject.user_id !== user.id) {
+      loadedProjectIdRef.current = null;
+      setIsLoading(false);
+      return;
+    }
 
+    let isCancelled = false;
+    loadedProjectIdRef.current = null;
     setIsLoading(true);
+    const projectId = selectedProject.id;
+    const canUseLocalCache = isProjectCacheOwnedBy(projectId, user?.id ?? null);
     const { elementKey, snapshotKey, configKey, charPosKey, bookmarksKey, tagsKey } = getStorageKeys();
+
+    const safeParseJson = <T,>(raw: string | null): T | undefined => {
+      if (!raw) return undefined;
+      try {
+        return JSON.parse(raw) as T;
+      } catch (e) {
+        console.error('WorldMap: 손상된 로컬 데이터 무시:', e);
+        return undefined;
+      }
+    };
+
+    const isPlainObj = (val: unknown): val is Record<string, unknown> =>
+      Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 
     const applyData = (data: {
       elementsBySnapshot?: Record<string, MapElement[]>;
@@ -1603,87 +1640,179 @@ export default function WorldMap({
       savedBookmarks?: Array<{ id: string; name: string; x: number; y: number; zoom: number }>;
       mapTags?: MapTagItem[];
     }) => {
-      if (data.elementsBySnapshot && Object.keys(data.elementsBySnapshot).length > 0) {
-        setElementsBySnapshot(data.elementsBySnapshot);
-      } else if (data.elements && data.elements.length > 0) {
-        setElementsBySnapshot({
-          'snap-default': data.elements,
+      let nextElementsBySnapshot: Record<string, MapElement[]>;
+      if (isPlainObj(data.elementsBySnapshot) && Object.keys(data.elementsBySnapshot).length > 0) {
+        const sanitizedBySnap: Record<string, MapElement[]> = {};
+        Object.entries(data.elementsBySnapshot).forEach(([snapId, list]) => {
+          if (Array.isArray(list)) {
+            sanitizedBySnap[snapId] = list.filter(
+              (el): el is MapElement => isPlainObj(el) && typeof el.id === 'string' && typeof el.type === 'string'
+            );
+          }
         });
+        nextElementsBySnapshot =
+          Object.keys(sanitizedBySnap).length > 0 ? sanitizedBySnap : { 'snap-default': [] };
+      } else if (Array.isArray(data.elements) && data.elements.length > 0) {
+        const sanitizedElements = data.elements.filter(
+          (el): el is MapElement => isPlainObj(el) && typeof el.id === 'string' && typeof el.type === 'string'
+        );
+        nextElementsBySnapshot = { 'snap-default': sanitizedElements };
       } else {
-        setElementsBySnapshot({
-          'snap-default': [],
-        });
+        nextElementsBySnapshot = { 'snap-default': [] };
       }
+      setElementsBySnapshot(nextElementsBySnapshot);
 
-      if (data.snapshots && data.snapshots.length > 0) {
-        setSnapshots(data.snapshots);
-        setActiveSnapshotId(data.snapshots[data.snapshots.length - 1].id);
-      } else {
-        const defaultSnaps: MapSnapshot[] = [
-          { id: 'snap-default', order: 0, name: '기본 상태', date: '', description: '' }
-        ];
-        setSnapshots(defaultSnaps);
-        setActiveSnapshotId('snap-default');
-      }
+      const validSnapshots = Array.isArray(data.snapshots)
+        ? data.snapshots.filter(
+            (s): s is MapSnapshot => isPlainObj(s) && typeof s.id === 'string' && typeof s.name === 'string'
+          )
+        : [];
+      const nextSnapshots: MapSnapshot[] =
+        validSnapshots.length > 0
+          ? validSnapshots
+          : [{ id: 'snap-default', order: 0, name: '기본 상태', date: '', description: '' }];
+      setSnapshots(nextSnapshots);
+      setActiveSnapshotId(nextSnapshots[nextSnapshots.length - 1].id);
 
-      if (data.config) {
-        setPresetBg((data.config.presetBg as 'vintage' | 'cosmic' | 'grid') || 'vintage');
-        setScale(data.config.scale || { pixels: 100, value: 50, unit: 'km' });
-        if (data.config.gridSize && typeof data.config.gridSize === 'number') {
-          setGridSize(Math.max(5, Math.min(1000, data.config.gridSize)));
-        } else {
-          setGridSize(40);
+      let nextPresetBg: 'vintage' | 'cosmic' | 'grid' = 'vintage';
+      let nextScale: MapScale = { pixels: 100, value: 50, unit: 'km' };
+      let nextGridSize = 40;
+      if (isPlainObj(data.config)) {
+        const presetBgVal = data.config.presetBg;
+        nextPresetBg =
+          presetBgVal === 'vintage' || presetBgVal === 'cosmic' || presetBgVal === 'grid'
+            ? presetBgVal
+            : 'vintage';
+        const cfgScale = data.config.scale;
+        if (
+          isPlainObj(cfgScale) &&
+          typeof cfgScale.pixels === 'number' &&
+          Number.isFinite(cfgScale.pixels) &&
+          typeof cfgScale.value === 'number' &&
+          Number.isFinite(cfgScale.value) &&
+          typeof cfgScale.unit === 'string'
+        ) {
+          nextScale = cfgScale;
         }
-      } else {
-        setPresetBg('vintage');
-        setScale({ pixels: 100, value: 50, unit: 'km' });
-        setGridSize(40);
+        if (typeof data.config.gridSize === 'number' && Number.isFinite(data.config.gridSize)) {
+          nextGridSize = Math.max(5, Math.min(1000, data.config.gridSize));
+        }
       }
+      setPresetBg(nextPresetBg);
+      setScale(nextScale);
+      setGridSize(nextGridSize);
 
-      if (data.characterPositions && Object.keys(data.characterPositions).length > 0) {
-        setCharacterPositions(data.characterPositions);
-      } else {
-        setCharacterPositions({});
+      // SEC-03: characterPositions 중첩 스냅샷·좌표·trail 배열 shape 심층 검증 (trail.map 크래시 차단)
+      const nextCharacterPositions: Record<
+        string,
+        Record<string, { x: number; y: number; trail: Array<{ x: number; y: number }> }>
+      > = {};
+      if (isPlainObj(data.characterPositions)) {
+        Object.entries(data.characterPositions).forEach(([snapId, snapMap]) => {
+          if (!isPlainObj(snapMap)) return;
+          const sanitizedSnapMap: Record<
+            string,
+            { x: number; y: number; trail: Array<{ x: number; y: number }> }
+          > = {};
+          Object.entries(snapMap).forEach(([nodeId, rawPos]) => {
+            if (
+              !isPlainObj(rawPos) ||
+              typeof rawPos.x !== 'number' ||
+              !Number.isFinite(rawPos.x) ||
+              typeof rawPos.y !== 'number' ||
+              !Number.isFinite(rawPos.y)
+            ) {
+              return;
+            }
+            const safeTrail = Array.isArray(rawPos.trail)
+              ? rawPos.trail
+                  .filter(
+                    (pt): pt is { x: number; y: number } =>
+                      isPlainObj(pt) &&
+                      typeof pt.x === 'number' &&
+                      Number.isFinite(pt.x) &&
+                      typeof pt.y === 'number' &&
+                      Number.isFinite(pt.y)
+                  )
+                  .map(pt => ({ x: pt.x, y: pt.y }))
+              : [];
+            sanitizedSnapMap[nodeId] = { x: rawPos.x, y: rawPos.y, trail: safeTrail };
+          });
+          if (Object.keys(sanitizedSnapMap).length > 0) {
+            nextCharacterPositions[snapId] = sanitizedSnapMap;
+          }
+        });
       }
+      setCharacterPositions(nextCharacterPositions);
 
-      setSavedBookmarks(Array.isArray(data.savedBookmarks) ? data.savedBookmarks : []);
-      setMapTags(Array.isArray(data.mapTags) ? data.mapTags : []);
+      const validBookmarks = Array.isArray(data.savedBookmarks)
+        ? data.savedBookmarks.filter(
+            (b): b is { id: string; name: string; x: number; y: number; zoom: number } =>
+              isPlainObj(b) &&
+              typeof b.id === 'string' &&
+              typeof b.name === 'string' &&
+              typeof b.x === 'number' &&
+              Number.isFinite(b.x) &&
+              typeof b.y === 'number' &&
+              Number.isFinite(b.y) &&
+              typeof b.zoom === 'number' &&
+              Number.isFinite(b.zoom)
+          )
+        : [];
+      const validTags = Array.isArray(data.mapTags)
+        ? data.mapTags.filter(
+            (t): t is MapTagItem => isPlainObj(t) && typeof t.id === 'string' && typeof t.name === 'string'
+          )
+        : [];
+      setSavedBookmarks(validBookmarks);
+      setMapTags(validTags);
+
+      // 하이드레이션 기준 참조 스냅샷 기록 (초기 로드 직후 무편집 저장 스킵 + 첫 사용자 편집 100% 보존)
+      hydratedWorldMapRef.current = {
+        elementsBySnapshot: nextElementsBySnapshot,
+        snapshots: nextSnapshots,
+        presetBg: nextPresetBg,
+        scale: nextScale,
+        gridSize: nextGridSize,
+        characterPositions: nextCharacterPositions,
+        savedBookmarks: validBookmarks,
+        mapTags: validTags,
+      };
       setIsLoading(false);
     };
 
     const loadFromLocalStorage = () => {
-      const savedElements = localStorage.getItem(elementKey);
-      const savedSnapshots = localStorage.getItem(snapshotKey);
-      const savedConfig = localStorage.getItem(configKey);
-      const savedCharPos = localStorage.getItem(charPosKey);
-      const savedBms = localStorage.getItem(bookmarksKey);
-      const savedTags = localStorage.getItem(tagsKey);
+      if (!canUseLocalCache) {
+        applyData({});
+        return;
+      }
+
+      const savedElements = safeGetItem(elementKey);
+      const savedSnapshots = safeGetItem(snapshotKey);
+      const savedConfig = safeGetItem(configKey);
+      const savedCharPos = safeGetItem(charPosKey);
+      const savedBms = safeGetItem(bookmarksKey);
+      const savedTags = safeGetItem(tagsKey);
 
       let parsedSnapshotElements: Record<string, MapElement[]> | undefined = undefined;
       let parsedLegacyElements: MapElement[] | undefined = undefined;
-      if (savedElements) {
-        try {
-          const parsed = JSON.parse(savedElements);
-          if (Array.isArray(parsed)) {
-            parsedLegacyElements = parsed;
-          } else if (parsed && typeof parsed === 'object') {
-            parsedSnapshotElements = parsed;
-          }
-        } catch (e) {
-          console.error(e);
-        }
+      const parsedElementsRaw = safeParseJson<unknown>(savedElements);
+      if (Array.isArray(parsedElementsRaw)) {
+        parsedLegacyElements = parsedElementsRaw as MapElement[];
+      } else if (isPlainObj(parsedElementsRaw)) {
+        parsedSnapshotElements = parsedElementsRaw as Record<string, MapElement[]>;
       }
 
+      // SEC-03: 5개 키 모두 safeParseJson(try/catch) 경유로 손상 JSON 크래시 원천 차단
       applyData({
         elementsBySnapshot: parsedSnapshotElements,
         elements: parsedLegacyElements,
-        snapshots: savedSnapshots ? JSON.parse(savedSnapshots) : undefined,
-        config: savedConfig ? JSON.parse(savedConfig) : undefined,
-        characterPositions: savedCharPos ? JSON.parse(savedCharPos) : undefined,
-        savedBookmarks: savedBms ? JSON.parse(savedBms) : undefined,
-        mapTags: savedTags ? JSON.parse(savedTags) : undefined,
+        snapshots: safeParseJson<MapSnapshot[]>(savedSnapshots),
+        config: safeParseJson<{ customBgImage: string | null; presetBg: string; scale: MapScale; gridSize?: number }>(savedConfig),
+        characterPositions: safeParseJson<Record<string, Record<string, { x: number; y: number; trail: Array<{ x: number; y: number }> }>>>(savedCharPos),
+        savedBookmarks: safeParseJson<Array<{ id: string; name: string; x: number; y: number; zoom: number }>>(savedBms),
+        mapTags: safeParseJson<MapTagItem[]>(savedTags),
       });
-      setIsLoading(false);
     };
 
     if (!user) {
@@ -1697,9 +1826,10 @@ export default function WorldMap({
         const { data, error } = await supabase
           .from('projects')
           .select('worldmap_data')
-          .eq('id', selectedProject.id)
+          .eq('id', projectId)
           .single();
 
+        if (isCancelled) return;
         if (error) throw error;
 
         if (data?.worldmap_data) {
@@ -1713,37 +1843,67 @@ export default function WorldMap({
             mapTags?: MapTagItem[];
           };
           applyData(wm);
-          if (wm.elementsBySnapshot) localStorage.setItem(elementKey, JSON.stringify(wm.elementsBySnapshot));
-          else if (wm.elements) localStorage.setItem(elementKey, JSON.stringify(wm.elements));
-          if (wm.snapshots) localStorage.setItem(snapshotKey, JSON.stringify(wm.snapshots));
-          if (wm.config) localStorage.setItem(configKey, JSON.stringify(wm.config));
-          if (wm.characterPositions) localStorage.setItem(charPosKey, JSON.stringify(wm.characterPositions));
-          if (wm.savedBookmarks) localStorage.setItem(bookmarksKey, JSON.stringify(wm.savedBookmarks));
-          if (wm.mapTags) localStorage.setItem(tagsKey, JSON.stringify(wm.mapTags));
+          if (canUseLocalCache) {
+            if (wm.elementsBySnapshot) writeLocalOrWarn(elementKey, JSON.stringify(wm.elementsBySnapshot));
+            else if (wm.elements) writeLocalOrWarn(elementKey, JSON.stringify(wm.elements));
+            if (wm.snapshots) writeLocalOrWarn(snapshotKey, JSON.stringify(wm.snapshots));
+            if (wm.config) writeLocalOrWarn(configKey, JSON.stringify(wm.config));
+            if (wm.characterPositions) writeLocalOrWarn(charPosKey, JSON.stringify(wm.characterPositions));
+            if (wm.savedBookmarks) writeLocalOrWarn(bookmarksKey, JSON.stringify(wm.savedBookmarks));
+            if (wm.mapTags) writeLocalOrWarn(tagsKey, JSON.stringify(wm.mapTags));
+          }
         } else {
           loadFromLocalStorage();
         }
       } catch (err) {
+        if (isCancelled) return;
         console.error('WorldMap: Supabase 로드 실패, localStorage fallback 사용:', err);
         loadFromLocalStorage();
       } finally {
-        setIsLoading(false);
+        if (!isCancelled) {
+          loadedProjectIdRef.current = projectId;
+          setIsLoading(false);
+        }
       }
     })();
+
+    return () => {
+      isCancelled = true;
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedProject.id]);
+  }, [selectedProject.id, user?.id]);
 
   // --- Supabase + localStorage 자동 저장 (debounce 2초) ---
   const saveWorldMapData = useCallback(() => {
     if (!selectedProject) return;
+    // SEC-03: 초기 로드 완료 전 저장 실행(빈값 덮어쓰기·마운트 즉시 Quota 크래시) 차단
+    if (loadedProjectIdRef.current !== selectedProject.id) return;
+    const hydrated = hydratedWorldMapRef.current;
+    if (
+      hydrated &&
+      hydrated.elementsBySnapshot === elementsBySnapshot &&
+      hydrated.snapshots === snapshots &&
+      hydrated.presetBg === presetBg &&
+      hydrated.scale === scale &&
+      hydrated.gridSize === gridSize &&
+      hydrated.characterPositions === characterPositions &&
+      hydrated.savedBookmarks === savedBookmarks &&
+      hydrated.mapTags === mapTags
+    ) {
+      return;
+    }
+    hydratedWorldMapRef.current = null;
+    if (selectedProject.user_id && user?.id && selectedProject.user_id !== user.id) return;
+    if (!isProjectCacheOwnedBy(selectedProject.id, user?.id ?? null)) return;
+
     const { elementKey, snapshotKey, configKey, charPosKey, bookmarksKey, tagsKey } = getStorageKeys();
 
-    localStorage.setItem(elementKey, JSON.stringify(elementsBySnapshot));
-    localStorage.setItem(snapshotKey, JSON.stringify(snapshots));
-    localStorage.setItem(configKey, JSON.stringify({ customBgImage: null, presetBg, scale, gridSize }));
-    localStorage.setItem(charPosKey, JSON.stringify(characterPositions));
-    localStorage.setItem(bookmarksKey, JSON.stringify(savedBookmarks));
-    localStorage.setItem(tagsKey, JSON.stringify(mapTags));
+    writeLocalOrWarn(elementKey, JSON.stringify(elementsBySnapshot));
+    writeLocalOrWarn(snapshotKey, JSON.stringify(snapshots));
+    writeLocalOrWarn(configKey, JSON.stringify({ customBgImage: null, presetBg, scale, gridSize }));
+    writeLocalOrWarn(charPosKey, JSON.stringify(characterPositions));
+    writeLocalOrWarn(bookmarksKey, JSON.stringify(savedBookmarks));
+    writeLocalOrWarn(tagsKey, JSON.stringify(mapTags));
 
     if (!user) return;
 
@@ -1871,6 +2031,7 @@ export default function WorldMap({
       // 캐릭터 위치 (characterPositions)
       if (activeSnapshotId && characterPositions[activeSnapshotId]) {
         Object.values(characterPositions[activeSnapshotId]).forEach(pos => {
+          if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number') return;
           const dist = Math.hypot(coords.x - pos.x, coords.y - pos.y);
           if (dist < minDistance) {
             minDistance = dist;
@@ -6120,7 +6281,7 @@ export default function WorldMap({
                 return (
                   <React.Fragment key={`char-${node.id}`}>
                     {/* 동선 경로 점선 그리기 */}
-                    {charPos.trail && charPos.trail.length > 1 && (
+                    {Array.isArray(charPos.trail) && charPos.trail.length > 1 && (
                       <svg className="absolute inset-0 w-full h-full overflow-visible" style={{ pointerEvents: 'none' }}>
                         <polyline 
                           points={charPos.trail.map(p => `${p.x},${p.y}`).join(' ')}

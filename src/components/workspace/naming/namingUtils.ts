@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { HANJA_DICTIONARY, HANJA_SURNAMES } from '../../../data/hanja_dict';
 import { MYTHOLOGY_SEEDS } from '../../../data/mythology_seeds';
+import { safeGetItem, safeSetItem } from '../../../lib/safeStorage';
 
 // ============================================================================
 // 1. 카테고리별 네이밍 템플릿 어휘 워드 풀 (Pool)
@@ -514,10 +515,18 @@ export function generateHanjaNames(
 export function getSavedNameBank(projectId: string): NameBankItem[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(`novelflow_name_bank_${projectId}`);
+    const raw = safeGetItem(`novelflow_name_bank_${projectId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is NameBankItem =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        typeof (item as { name?: unknown }).name === 'string'
+    );
   } catch {
     return [];
   }
@@ -533,11 +542,7 @@ export function saveNameBankItem(projectId: string, item: Omit<NameBankItem, 'id
 
   // 중복 방지
   const updated = [newItem, ...current.filter(c => c.name !== item.name)];
-  try {
-    localStorage.setItem(`novelflow_name_bank_${projectId}`, JSON.stringify(updated));
-  } catch (e) {
-    console.error('Failed to save name bank:', e);
-  }
+  safeSetItem(`novelflow_name_bank_${projectId}`, JSON.stringify(updated));
   return updated;
 }
 
@@ -549,21 +554,13 @@ export function updateNameBankStatus(projectId: string, itemId: string, status: 
     }
     return item;
   });
-  try {
-    localStorage.setItem(`novelflow_name_bank_${projectId}`, JSON.stringify(updated));
-  } catch (e) {
-    console.error('Failed to update name bank:', e);
-  }
+  safeSetItem(`novelflow_name_bank_${projectId}`, JSON.stringify(updated));
   return updated;
 }
 
 export function deleteNameBankItem(projectId: string, itemId: string): NameBankItem[] {
   const current = getSavedNameBank(projectId);
   const updated = current.filter(item => item.id !== itemId);
-  try {
-    localStorage.setItem(`novelflow_name_bank_${projectId}`, JSON.stringify(updated));
-  } catch (e) {
-    console.error('Failed to delete name bank item:', e);
-  }
+  safeSetItem(`novelflow_name_bank_${projectId}`, JSON.stringify(updated));
   return updated;
 }

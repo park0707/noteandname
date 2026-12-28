@@ -4,6 +4,9 @@ import { useBlocker } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import {
   STORAGE_QUOTA_WARNING_EVENT,
+  hasUnsavedLocalDraftsForUser,
+  isProjectCacheOwnedBy,
+  recordProjectOwners,
   safeGetItem,
   safeRemoveItem,
   safeSetItem,
@@ -65,6 +68,25 @@ const MAX_TARGET_WORD_COUNT = 100000;
 function clampTargetWordCount(value: number): number {
   if (!Number.isFinite(value)) return 5000;
   return Math.min(MAX_TARGET_WORD_COUNT, Math.max(MIN_TARGET_WORD_COUNT, Math.round(value)));
+}
+
+function sanitizeChronologyConfig(raw: unknown): ProjectChronologyConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      calendarEraName: '',
+      baseStartYear: null,
+      ageCountMode: 'standard',
+    };
+  }
+  const cc = raw as Record<string, unknown>;
+  const calendarEraName = typeof cc.calendarEraName === 'string' ? cc.calendarEraName : '';
+  const baseStartYear =
+    typeof cc.baseStartYear === 'number' && Number.isFinite(cc.baseStartYear)
+      ? Math.round(cc.baseStartYear)
+      : null;
+  const ageCountMode =
+    cc.ageCountMode === 'korean_traditional' ? 'korean_traditional' : 'standard';
+  return { calendarEraName, baseStartYear, ageCountMode };
 }
 
 function reconcilePanelsEpisodeSelection(
@@ -154,14 +176,52 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   selectedProjectRef.current = selectedProject;
   const userIdRef = useRef<string | null>(userId);
   userIdRef.current = userId;
+  const prevAuthenticatedUserIdRef = useRef<string | null>(userId);
   const sessionExpiredRef = useRef<boolean>(sessionExpired);
   sessionExpiredRef.current = sessionExpired;
+
+  const resetWorkspaceForAccountMismatch = useCallback(() => {
+    loadedNodesProjectIdRef.current = null;
+    hydratedNodesRef.current = null;
+    syncedNodeIdsRef.current = {};
+    loadedHistoryProjectIdRef.current = null;
+    hydratedHistoryRef.current = null;
+    syncedHistoryIdsRef.current = {};
+    loadedSettingsProjectIdRef.current = null;
+    setSelectedProject(null);
+    setRelationNodes([]);
+    setCharacterHistoryLogs([]);
+    setTargetWordCount(5000);
+    setChronologyConfig({
+      calendarEraName: '',
+      baseStartYear: null,
+      ageCountMode: 'standard',
+    });
+    setRemoteTabUpdatedNotice(false);
+    setAuxSyncWarning(null);
+    setLayoutTree({
+      type: 'panel',
+      id: 'main-panel',
+      activeFeature: 'projects',
+      selectedEpisodeId: null,
+    });
+    setFocusedPanelId('main-panel');
+  }, []);
 
   useEffect(() => {
     if (userId) {
       bypassNavigationBlockerRef.current = false;
+      // SEC-01: 동일 인스턴스 내에서 userId가 다른 계정으로 전환된 경우 즉시 5개 도메인·선택 프로젝트 강제 초기화
+      if (
+        prevAuthenticatedUserIdRef.current !== null &&
+        prevAuthenticatedUserIdRef.current !== userId
+      ) {
+        setProjects([]);
+        resetWorkspaceForAccountMismatch();
+      }
+      prevAuthenticatedUserIdRef.current = userId;
     }
-  }, [userId]);
+  }, [userId, resetWorkspaceForAccountMismatch]);
 
   const notifyOtherTabsSaved = useCallback((projectId: string) => {
     try {
@@ -281,7 +341,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
       // 연결된 로컬 연대기·관계도 노드·유사도 무시 쌍의 아카이브 ID 동시 치환
       const historyKey = `novelflow_char_history_${projectId}`;
       try {
-        const rawHist = localStorage.getItem(historyKey);
+        const rawHist = safeGetItem(historyKey);
         if (rawHist) {
           const parsedHist = filterValidObjectsWithStringId<CharacterHistoryLog>(
             JSON.parse(rawHist)
@@ -304,7 +364,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
 
       const nodesKey = `novelflow_nodes_${projectId}`;
       try {
-        const rawNodes = localStorage.getItem(nodesKey);
+        const rawNodes = safeGetItem(nodesKey);
         if (rawNodes) {
           const parsedNodes = filterValidObjectsWithStringId<Node>(JSON.parse(rawNodes));
           if (parsedNodes.length > 0) {
@@ -329,7 +389,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
 
       const ignoredSimKey = `novelflow_ignored_similarity_${projectId}`;
       try {
-        const rawPairs = localStorage.getItem(ignoredSimKey);
+        const rawPairs = safeGetItem(ignoredSimKey);
         if (rawPairs) {
           const parsedRawPairs = JSON.parse(rawPairs);
           if (Array.isArray(parsedRawPairs)) {
@@ -451,11 +511,30 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
       } else {
         const fetchedProjects = (data as Project[]) || [];
         setProjects(fetchedProjects);
+        // SEC-01: 조회된 프로젝트의 소유자 매핑 기록
+        recordProjectOwners(
+          userId,
+          fetchedProjects.map(p => p.id)
+        );
+
+        // SEC-01: 현재 선택된 프로젝트가 현재 계정의 프로젝트 목록에 없거나 user_id가 불일치하면 즉시 해제 및 상태 초기화
+        const currentSelected = selectedProjectRef.current;
+        if (currentSelected) {
+          const ownedMatch = fetchedProjects.find(
+            p => p.id === currentSelected.id && (!p.user_id || p.user_id === userId)
+          );
+          if (!ownedMatch) {
+            resetWorkspaceForAccountMismatch();
+          }
+        }
+
         // #7: 새로고침(F5) 시 직전 작업 중이던 프로젝트를 자동 복원
         if (!selectedProjectRef.current && userId) {
           const lastProjectId = safeGetItem(`novelflow_last_project_id_${userId}`);
           if (lastProjectId) {
-            const matched = fetchedProjects.find(p => p.id === lastProjectId);
+            const matched = fetchedProjects.find(
+              p => p.id === lastProjectId && (!p.user_id || p.user_id === userId)
+            );
             if (matched) {
               setSelectedProject(matched);
             } else {
@@ -471,7 +550,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     } finally {
       setLoadingProjects(false);
     }
-  }, [userId]);
+  }, [userId, resetWorkspaceForAccountMismatch]);
 
   useEffect(() => {
     fetchProjects();
@@ -491,11 +570,20 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     }
 
     if (!userId) return;
+    // SEC-01: 타 계정 소유 프로젝트의 설정 로드·로컬 캐시 읽기 차단
+    if (
+      selectedProjectRef.current?.id === selectedProjectId &&
+      selectedProjectRef.current.user_id &&
+      selectedProjectRef.current.user_id !== userId
+    ) {
+      return;
+    }
 
     let isCancelled = false;
     loadedSettingsProjectIdRef.current = null;
 
     const settingsKey = `novelflow_project_settings_${selectedProjectId}`;
+    const canUseLocalCache = isProjectCacheOwnedBy(selectedProjectId, userId);
     let localWordCount = 5000;
     let localChronology: ProjectChronologyConfig = {
       calendarEraName: '',
@@ -504,25 +592,29 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     };
     let existingSettingsObj: Record<string, unknown> = {};
 
-    try {
-      const parsed = JSON.parse(localStorage.getItem(settingsKey) || '{}');
-      existingSettingsObj =
-        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>)
-          : {};
-      if (typeof existingSettingsObj.targetWordCount === 'number' && existingSettingsObj.targetWordCount > 0) {
-        localWordCount = clampTargetWordCount(existingSettingsObj.targetWordCount);
+    if (canUseLocalCache) {
+      try {
+        const parsed = JSON.parse(safeGetItem(settingsKey) || '{}');
+        existingSettingsObj =
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+        if (
+          typeof existingSettingsObj.targetWordCount === 'number' &&
+          Number.isFinite(existingSettingsObj.targetWordCount) &&
+          existingSettingsObj.targetWordCount > 0
+        ) {
+          localWordCount = clampTargetWordCount(existingSettingsObj.targetWordCount);
+        }
+        if (
+          existingSettingsObj.chronologyConfig &&
+          typeof existingSettingsObj.chronologyConfig === 'object'
+        ) {
+          localChronology = sanitizeChronologyConfig(existingSettingsObj.chronologyConfig);
+        }
+      } catch {
+        // 파싱 실패 시 기본값 유지
       }
-      if (existingSettingsObj.chronologyConfig && typeof existingSettingsObj.chronologyConfig === 'object') {
-        const cc = existingSettingsObj.chronologyConfig as Partial<ProjectChronologyConfig>;
-        localChronology = {
-          calendarEraName: cc.calendarEraName ?? '',
-          baseStartYear: cc.baseStartYear ?? null,
-          ageCountMode: cc.ageCountMode ?? 'standard',
-        };
-      }
-    } catch {
-      // 파싱 실패 시 기본값 유지
     }
 
     setTargetWordCount(localWordCount);
@@ -538,31 +630,35 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
 
         if (isCancelled || error) return;
 
-        const hasDbWordCount = typeof data?.target_word_count === 'number' && data.target_word_count > 0;
-        const hasDbChronology = data?.chronology_config != null && typeof data.chronology_config === 'object';
+        const hasDbWordCount =
+          typeof data?.target_word_count === 'number' &&
+          Number.isFinite(data.target_word_count) &&
+          data.target_word_count > 0;
+        const hasDbChronology =
+          data?.chronology_config != null &&
+          typeof data.chronology_config === 'object' &&
+          !Array.isArray(data.chronology_config);
 
         const resolvedWordCount = hasDbWordCount
           ? clampTargetWordCount(data.target_word_count)
           : localWordCount;
         const resolvedChronology: ProjectChronologyConfig = hasDbChronology
-          ? {
-              calendarEraName: data.chronology_config.calendarEraName ?? '',
-              baseStartYear: data.chronology_config.baseStartYear ?? null,
-              ageCountMode: data.chronology_config.ageCountMode ?? 'standard',
-            }
+          ? sanitizeChronologyConfig(data.chronology_config)
           : localChronology;
 
         setTargetWordCount(resolvedWordCount);
         setChronologyConfig(resolvedChronology);
 
-        writeLocalOrWarn(
-          settingsKey,
-          JSON.stringify({
-            ...existingSettingsObj,
-            targetWordCount: resolvedWordCount,
-            chronologyConfig: resolvedChronology,
-          })
-        );
+        if (canUseLocalCache) {
+          writeLocalOrWarn(
+            settingsKey,
+            JSON.stringify({
+              ...existingSettingsObj,
+              targetWordCount: resolvedWordCount,
+              chronologyConfig: resolvedChronology,
+            })
+          );
+        }
 
         // DB 컬럼이 NULL(미저장)이면 로컬/확정 기본값을 최초 1회 DB로 이관
         if (!hasDbWordCount || !hasDbChronology) {
@@ -589,25 +685,28 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   // 목표 글자 수·작중 연대표 변경 시 로컬스토리지 & Supabase projects 동기화
   useEffect(() => {
     if (!selectedProjectId || loadedSettingsProjectIdRef.current !== selectedProjectId) return;
+    const canUseLocalCache = !userId || isProjectCacheOwnedBy(selectedProjectId, userId);
 
     const settingsKey = `novelflow_project_settings_${selectedProjectId}`;
-    let existing: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(localStorage.getItem(settingsKey) || '{}');
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        existing = parsed as Record<string, unknown>;
+    if (canUseLocalCache) {
+      let existing: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(safeGetItem(settingsKey) || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          existing = parsed as Record<string, unknown>;
+        }
+      } catch {
+        existing = {};
       }
-    } catch {
-      existing = {};
+      writeLocalOrWarn(
+        settingsKey,
+        JSON.stringify({
+          ...existing,
+          targetWordCount,
+          chronologyConfig,
+        })
+      );
     }
-    writeLocalOrWarn(
-      settingsKey,
-      JSON.stringify({
-        ...existing,
-        targetWordCount,
-        chronologyConfig,
-      })
-    );
 
     if (!userId) return;
 
@@ -645,12 +744,16 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   // 프로젝트 선택 시 마지막 프로젝트/작업 화면(feature·회차) 복원 및 기록 (#7)
   useEffect(() => {
     if (selectedProjectId) {
-      if (userIdRef.current) {
+      const canUseLocalCache =
+        !userIdRef.current || isProjectCacheOwnedBy(selectedProjectId, userIdRef.current);
+      if (userIdRef.current && canUseLocalCache) {
         safeSetItem(`novelflow_last_project_id_${userIdRef.current}`, selectedProjectId);
       }
       let restoredFeature = 'editor';
       let restoredEpisodeId: string | null = null;
-      const savedStateRaw = safeGetItem(`novelflow_last_workspace_state_${selectedProjectId}`);
+      const savedStateRaw = canUseLocalCache
+        ? safeGetItem(`novelflow_last_workspace_state_${selectedProjectId}`)
+        : null;
       if (savedStateRaw) {
         try {
           const parsed = JSON.parse(savedStateRaw) as {
@@ -696,6 +799,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
   // 현재 활성 기능/회차 상태를 프로젝트별로 기록해 새로고침(F5) 후 동일 위치로 복원 (#7)
   useEffect(() => {
     if (!selectedProjectId) return;
+    if (userIdRef.current && !isProjectCacheOwnedBy(selectedProjectId, userIdRef.current)) return;
     const panel = findPanel(layoutTree, focusedPanelId);
     if (!panel || panel.activeFeature === 'projects') return;
     safeSetItem(
@@ -715,20 +819,37 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         await new Promise(resolve => setTimeout(resolve, 0));
       }
       flushPendingLocalEpisodesSave();
+      const signOutCacheNotice =
+        actionLabel === '로그아웃'
+          ? '\n로그아웃 시 브라우저 임시 원고도 함께 삭제됩니다.'
+          : '';
       if (episodeRecoveryConflictRef.current || episodeSaveConflictRef.current) {
         return showConfirm(
-          `아직 충돌 해결이 완료되지 않은 원고가 있습니다. 그래도 ${actionLabel}하시겠습니까?`
+          `아직 충돌 해결이 완료되지 않은 원고가 있습니다. 그래도 ${actionLabel}하시겠습니까?${signOutCacheNotice}`
         );
       }
       if (!pendingEpisodesSaveRef.current && editorSaveStatusRef.current === 'saved') {
+        // SEC-02: 프로젝트 목록 화면이나 타 프로젝트에 미동기화 임시 원고가 남아 있을 때 로그아웃 무경고 유실 차단
+        if (actionLabel === '로그아웃' && hasUnsavedLocalDraftsForUser(userIdRef.current)) {
+          return showConfirm(
+            `아직 서버에 저장되지 않은 원고가 있습니다. 그래도 ${actionLabel}하시겠습니까?${signOutCacheNotice}`
+          );
+        }
         return true;
       }
       const ok = pendingEpisodesSaveRef.current
         ? await flushPendingEpisodes({ reloadAfterOfflineFlush: false })
         : false;
-      if (ok) return true;
+      if (ok) {
+        if (actionLabel === '로그아웃' && hasUnsavedLocalDraftsForUser(userIdRef.current)) {
+          return showConfirm(
+            `아직 서버에 저장되지 않은 원고가 있습니다. 그래도 ${actionLabel}하시겠습니까?${signOutCacheNotice}`
+          );
+        }
+        return true;
+      }
       return showConfirm(
-        `아직 서버에 저장되지 않은 원고가 있습니다. 그래도 ${actionLabel}하시겠습니까?`
+        `아직 서버에 저장되지 않은 원고가 있습니다. 그래도 ${actionLabel}하시겠습니까?${signOutCacheNotice}`
       );
     },
     [
@@ -909,6 +1030,13 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     }
 
     if (!userId) return;
+    if (
+      selectedProjectRef.current?.id === selectedProjectId &&
+      selectedProjectRef.current.user_id &&
+      selectedProjectRef.current.user_id !== userId
+    ) {
+      return;
+    }
 
     let isCancelled = false;
     loadedNodesProjectIdRef.current = null;
@@ -918,6 +1046,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     const loadNodes = async () => {
       const nodesKey = `novelflow_nodes_${selectedProjectId}`;
       const nodesSyncedKey = `novelflow_nodes_db_synced_${selectedProjectId}`;
+      const canUseLocalCache = isProjectCacheOwnedBy(selectedProjectId, userId);
 
       // Supabase DB 연동
       try {
@@ -931,20 +1060,18 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
 
         if (data && data.length > 0) {
           let localNodeMap: { [key: string]: Node } = {};
-          try {
-            const localRaw = localStorage.getItem(nodesKey);
-            if (localRaw) {
-              const parsedLocalNodes = JSON.parse(localRaw);
-              if (Array.isArray(parsedLocalNodes)) {
-                (parsedLocalNodes as Node[]).forEach(n => {
-                  if (n && typeof n.id === 'string') {
-                    localNodeMap[n.id] = n;
-                  }
+          if (canUseLocalCache) {
+            try {
+              const localRaw = safeGetItem(nodesKey);
+              if (localRaw) {
+                const parsedLocalNodes = JSON.parse(localRaw);
+                filterValidObjectsWithStringId<Node>(parsedLocalNodes).forEach(n => {
+                  localNodeMap[n.id] = n;
                 });
               }
+            } catch {
+              localNodeMap = {};
             }
-          } catch {
-            localNodeMap = {};
           }
 
           const dbNodes: Node[] = data.map(d => {
@@ -967,23 +1094,27 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           syncedNodeIdsRef.current = nextNodeIds;
           hydratedNodesRef.current = dbNodes;
           setRelationNodes(dbNodes);
-          writeLocalOrWarn(nodesKey, JSON.stringify(dbNodes));
-          writeLocalOrWarn(nodesSyncedKey, '1');
+          if (canUseLocalCache) {
+            writeLocalOrWarn(nodesKey, JSON.stringify(dbNodes));
+            writeLocalOrWarn(nodesSyncedKey, '1');
+          }
         } else {
-          const alreadySynced = localStorage.getItem(nodesSyncedKey) === '1';
-          if (alreadySynced) {
+          const alreadySynced = canUseLocalCache && safeGetItem(nodesSyncedKey) === '1';
+          if (alreadySynced || !canUseLocalCache) {
             const emptyNodes: Node[] = [];
             hydratedNodesRef.current = emptyNodes;
             setRelationNodes(emptyNodes);
-            writeLocalOrWarn(nodesKey, '[]');
+            if (canUseLocalCache) {
+              writeLocalOrWarn(nodesKey, '[]');
+            }
           } else {
-            // 최초 1회: 로컬스토리지 복구(비UUID ID 정규화 포함), 없으면 빈 배열
-            const saved = localStorage.getItem(nodesKey);
+            // 최초 1회: 로컬스토리지 복구(비UUID ID 정규화 및 SEC-03 원소 shape 필터 포함), 없으면 빈 배열
+            const saved = safeGetItem(nodesKey);
             let rawNodes: Node[] = [];
             if (saved !== null) {
               try {
                 const parsed = JSON.parse(saved);
-                if (Array.isArray(parsed)) rawNodes = parsed;
+                rawNodes = filterValidObjectsWithStringId<Node>(parsed);
               } catch (e) {
                 console.error(e);
               }
@@ -1000,11 +1131,15 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             if (Object.keys(nodeIdRemap).length > 0) {
               const linksKey = `novelflow_relation_links_${selectedProjectId}`;
               try {
-                const savedLinks = localStorage.getItem(linksKey);
+                const savedLinks = safeGetItem(linksKey);
                 if (savedLinks) {
                   const parsedLinks = JSON.parse(savedLinks);
                   if (Array.isArray(parsedLinks)) {
-                    const remappedLinks = parsedLinks.map((l: { from?: string; to?: string }) => ({
+                    const validLinks = parsedLinks.filter(
+                      (l): l is { from?: string; to?: string } =>
+                        Boolean(l) && typeof l === 'object' && !Array.isArray(l)
+                    );
+                    const remappedLinks = validLinks.map(l => ({
                       ...l,
                       from: l.from && nodeIdRemap[l.from] ? nodeIdRemap[l.from] : l.from,
                       to: l.to && nodeIdRemap[l.to] ? nodeIdRemap[l.to] : l.to,
@@ -1054,15 +1189,11 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         if (isCancelled) return;
         console.error('Failed to load nodes from Supabase, fallback:', err);
         let fallbackNodes: Node[] = [];
-        const saved = localStorage.getItem(nodesKey);
+        const saved = canUseLocalCache ? safeGetItem(nodesKey) : null;
         if (saved) {
           try {
             const parsedNodes = JSON.parse(saved);
-            fallbackNodes = Array.isArray(parsedNodes)
-              ? (parsedNodes as Node[]).filter(
-                  (n): n is Node => Boolean(n && typeof n === 'object' && typeof n.id === 'string')
-                )
-              : [];
+            fallbackNodes = filterValidObjectsWithStringId<Node>(parsedNodes);
           } catch (e) {
             console.error(e);
             fallbackNodes = [];
@@ -1092,7 +1223,9 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     let isCancelled = false;
     const projectId = selectedProjectId;
     const nodesKey = `novelflow_nodes_${projectId}`;
-    writeLocalOrWarn(nodesKey, JSON.stringify(relationNodes));
+    if (!userId || isProjectCacheOwnedBy(projectId, userId)) {
+      writeLocalOrWarn(nodesKey, JSON.stringify(relationNodes));
+    }
 
     if (!userId) return;
 
@@ -1188,11 +1321,19 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     }
 
     if (!userId) return;
+    if (
+      selectedProjectRef.current?.id === selectedProjectId &&
+      selectedProjectRef.current.user_id &&
+      selectedProjectRef.current.user_id !== userId
+    ) {
+      return;
+    }
 
     loadedHistoryProjectIdRef.current = null;
     hydratedHistoryRef.current = null;
     syncedHistoryIdsRef.current = {};
     const historyKey = `novelflow_char_history_${selectedProjectId}`;
+    const canUseLocalCache = isProjectCacheOwnedBy(selectedProjectId, userId);
 
     let isCancelled = false;
 
@@ -1235,15 +1376,17 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           syncedHistoryIdsRef.current = nextHistIds;
           hydratedHistoryRef.current = dbLogs;
           setCharacterHistoryLogs(dbLogs);
-          writeLocalOrWarn(historyKey, JSON.stringify(dbLogs));
-          writeLocalOrWarn(historySyncedKey, '1');
+          if (canUseLocalCache) {
+            writeLocalOrWarn(historyKey, JSON.stringify(dbLogs));
+            writeLocalOrWarn(historySyncedKey, '1');
+          }
         } else {
           await waitForArchiveSync();
           if (isCancelled) return;
 
-          const alreadySynced = localStorage.getItem(historySyncedKey) === '1';
-          const saved = localStorage.getItem(historyKey);
-          if (!alreadySynced && saved) {
+          const alreadySynced = canUseLocalCache && safeGetItem(historySyncedKey) === '1';
+          const saved = canUseLocalCache ? safeGetItem(historyKey) : null;
+          if (canUseLocalCache && !alreadySynced && saved) {
             let validLogs: CharacterHistoryLog[] = [];
             try {
               validLogs = filterValidObjectsWithStringId<CharacterHistoryLog>(JSON.parse(saved));
@@ -1264,15 +1407,17 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             const emptyLogs: CharacterHistoryLog[] = [];
             hydratedHistoryRef.current = emptyLogs;
             setCharacterHistoryLogs(emptyLogs);
-            writeLocalOrWarn(historyKey, '[]');
-            writeLocalOrWarn(historySyncedKey, '1');
+            if (canUseLocalCache) {
+              writeLocalOrWarn(historyKey, '[]');
+              writeLocalOrWarn(historySyncedKey, '1');
+            }
           }
         }
       } catch {
         if (isCancelled) return;
         // character_history_logs 테이블 오류 시에도 로컬스토리지로 무중단 폴백
         let fallbackLogs: CharacterHistoryLog[] = [];
-        const saved = localStorage.getItem(historyKey);
+        const saved = canUseLocalCache ? safeGetItem(historyKey) : null;
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
@@ -1305,7 +1450,9 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
     let isCancelled = false;
     const projectId = selectedProjectId;
     const historyKey = `novelflow_char_history_${projectId}`;
-    writeLocalOrWarn(historyKey, JSON.stringify(characterHistoryLogs));
+    if (!userId || isProjectCacheOwnedBy(projectId, userId)) {
+      writeLocalOrWarn(historyKey, JSON.stringify(characterHistoryLogs));
+    }
 
     if (!userId) return;
 

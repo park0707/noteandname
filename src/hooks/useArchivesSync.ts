@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { RefObject } from 'react';
 import { supabase } from '../lib/supabase';
+import { isProjectCacheOwnedBy, safeGetItem } from '../lib/safeStorage';
 import {
   ensureUUID,
   isValidUUID,
@@ -125,9 +126,17 @@ export function useArchivesSync({
     }
 
     if (!userId) return;
+    if (
+      selectedProjectRef.current?.id === selectedProjectId &&
+      selectedProjectRef.current.user_id &&
+      selectedProjectRef.current.user_id !== userId
+    ) {
+      return;
+    }
 
     let isCancelled = false;
     const projectId = selectedProjectId;
+    const canUseLocalCache = isProjectCacheOwnedBy(projectId, userId);
     loadedArchivesProjectIdRef.current = null;
     hydratedArchivesRef.current = null;
     syncedArchiveIdsRef.current = {};
@@ -148,20 +157,18 @@ export function useArchivesSync({
 
         if (data && data.length > 0) {
           let localArchMap: { [key: string]: ArchiveItem } = {};
-          try {
-            const localSaved = localStorage.getItem(archiveKey);
-            if (localSaved) {
-              const parsedLocal = JSON.parse(localSaved);
-              if (Array.isArray(parsedLocal)) {
-                (parsedLocal as ArchiveItem[]).forEach(item => {
-                  if (item && typeof item.id === 'string') {
-                    localArchMap[item.id] = item;
-                  }
+          if (canUseLocalCache) {
+            try {
+              const localSaved = safeGetItem(archiveKey);
+              if (localSaved) {
+                const parsedLocal = JSON.parse(localSaved);
+                filterValidObjectsWithStringId<ArchiveItem>(parsedLocal).forEach(item => {
+                  localArchMap[item.id] = item;
                 });
               }
+            } catch {
+              localArchMap = {};
             }
-          } catch {
-            localArchMap = {};
           }
 
           const dbArchives: ArchiveItem[] = data.map(d => {
@@ -192,11 +199,13 @@ export function useArchivesSync({
           hydratedArchivesRef.current = dbArchives;
           archiveItemsRef.current = dbArchives;
           setArchiveItems(dbArchives);
-          writeLocalOrWarn(archiveKey, JSON.stringify(dbArchives));
-          writeLocalOrWarn(archiveSyncedKey, '1');
+          if (canUseLocalCache) {
+            writeLocalOrWarn(archiveKey, JSON.stringify(dbArchives));
+            writeLocalOrWarn(archiveSyncedKey, '1');
+          }
         } else {
-          const alreadySynced = localStorage.getItem(archiveSyncedKey) === '1';
-          const saved = localStorage.getItem(archiveKey);
+          const alreadySynced = canUseLocalCache && safeGetItem(archiveSyncedKey) === '1';
+          const saved = canUseLocalCache ? safeGetItem(archiveKey) : null;
           let localItems: ArchiveItem[] = [];
           if (saved) {
             try {
@@ -209,7 +218,7 @@ export function useArchivesSync({
             }
           }
 
-          if (!alreadySynced && localItems.length > 0) {
+          if (canUseLocalCache && !alreadySynced && localItems.length > 0) {
             // 최초 1회: DB 테이블 생성 이전 로컬 데이터를 비UUID 정규화 후 Supabase로 자동 이관
             const archIdRemap: { [oldId: string]: string } = {};
             const normalizedItems: ArchiveItem[] = localItems.map(item => {
@@ -235,15 +244,17 @@ export function useArchivesSync({
             hydratedArchivesRef.current = emptyArchives;
             archiveItemsRef.current = emptyArchives;
             setArchiveItems(emptyArchives);
-            writeLocalOrWarn(archiveKey, '[]');
-            writeLocalOrWarn(archiveSyncedKey, '1');
+            if (canUseLocalCache) {
+              writeLocalOrWarn(archiveKey, '[]');
+              writeLocalOrWarn(archiveSyncedKey, '1');
+            }
           }
         }
       } catch (err) {
         if (isCancelled) return;
         console.error('Failed to load archives from Supabase, fallback to local:', err);
         let fallbackArchives: ArchiveItem[] = [];
-        const saved = localStorage.getItem(archiveKey);
+        const saved = canUseLocalCache ? safeGetItem(archiveKey) : null;
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
@@ -268,7 +279,7 @@ export function useArchivesSync({
     return () => {
       isCancelled = true;
     };
-  }, [selectedProjectId, userId, runArchiveDbSync, remoteRefreshTick]);
+  }, [selectedProjectId, userId, selectedProjectRef, runArchiveDbSync, remoteRefreshTick]);
 
   // 아카이브 데이터 변경 시 자동 저장 (로컬 즉시 + Supabase 디바운스 Upsert & 명시적 삭제 ID 정밀 Delete)
   useEffect(() => {

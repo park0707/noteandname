@@ -59,6 +59,8 @@ import {
   Redo2,
 } from 'lucide-react';
 import type { Node, ArchiveItem, ArchiveCategory } from './types';
+import { useAuth } from '../../context/AuthContext';
+import { isProjectCacheOwnedBy, safeGetItem, safeSetItem } from '../../lib/safeStorage';
 
 /** 캔버스 관계선 위 및 서식 목록의 기본 표시 최대 글자 수 (N = 8) */
 const MAX_CANVAS_LABEL_CHARS = 8;
@@ -66,7 +68,34 @@ const MAX_CANVAS_LABEL_CHARS = 8;
 /** 실행 취소(Undo) / 다시 실행(Redo) 최대 보관 스냅샷 수 */
 const MAX_HISTORY_STEPS = 50;
 
-const RELATION_TEMPLATES_STORAGE_KEY = 'novelflow_relation_templates_v1';
+function getRelationTemplatesStorageKey(userId: string): string {
+  return `novelflow_relation_templates_v1_${userId}`;
+}
+
+function filterValidRelationTemplates(raw: unknown): RelationPresetTemplate[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (t): t is RelationPresetTemplate =>
+      Boolean(t) &&
+      typeof t === 'object' &&
+      !Array.isArray(t) &&
+      typeof (t as { id?: unknown }).id === 'string' &&
+      typeof (t as { name?: unknown }).name === 'string' &&
+      typeof (t as { label?: unknown }).label === 'string'
+  );
+}
+
+function filterValidRelationLinks(raw: unknown): RelationEdgeItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (l): l is RelationEdgeItem =>
+      Boolean(l) &&
+      typeof l === 'object' &&
+      !Array.isArray(l) &&
+      typeof (l as { from?: unknown }).from === 'string' &&
+      typeof (l as { to?: unknown }).to === 'string'
+  );
+}
 
 export type RelationLineStyle = 'solid' | 'dashed' | 'dotted';
 export type RelationCurveType = 'bezier' | 'smoothstep' | 'step' | 'straight';
@@ -629,6 +658,9 @@ export default function RelationsMap({
   setRelationNodes,
   archiveItems = [],
 }: RelationsMapProps) {
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
+
   // 미니 아카이브 모달 오픈 및 카테고리/검색 필터 상태
   const [isSelectModalOpen, setIsSelectModalOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<ArchiveCategory | 'all'>('all');
@@ -665,50 +697,98 @@ export default function RelationsMap({
   const [templateNotice, setTemplateNotice] = useState('');
   const [isTemplateListOpen, setIsTemplateListOpen] = useState(false);
 
-  // 사용자 정의 관계 서식 목록 (localStorage 영구 저장)
-  const [relationTemplates, setRelationTemplates] = useState<RelationPresetTemplate[]>(() => {
-    try {
-      const saved = localStorage.getItem(RELATION_TEMPLATES_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    return DEFAULT_RELATION_TEMPLATES;
+  // SEC-02 & SEC-03: 사용자별 스코핑 관계 서식 목록 (원자적 owner+dirty 상태로 초기 마운트·계정 전환 덮어쓰기 원천 차단)
+  const [templatesState, setTemplatesState] = useState<{
+    userId: string | null;
+    items: RelationPresetTemplate[];
+    dirty: boolean;
+  }>({
+    userId: null,
+    items: DEFAULT_RELATION_TEMPLATES,
+    dirty: false,
   });
+  const relationTemplates = templatesState.items;
+  const setRelationTemplates = useCallback<Dispatch<SetStateAction<RelationPresetTemplate[]>>>(
+    (updater) => {
+      setTemplatesState((prev) => ({
+        userId: prev.userId,
+        items: typeof updater === 'function' ? updater(prev.items) : updater,
+        dirty: true,
+      }));
+    },
+    []
+  );
 
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        RELATION_TEMPLATES_STORAGE_KEY,
-        JSON.stringify(relationTemplates)
-      );
-    } catch (e) {
-      console.error(e);
+    if (!userId) {
+      setTemplatesState({ userId: null, items: DEFAULT_RELATION_TEMPLATES, dirty: false });
+      return;
     }
-  }, [relationTemplates]);
-
-  // 프로젝트별 관계선 스토리지 키
-  const effectiveProjectKey = useMemo(() => {
-    const pid = projectId || archiveItems[0]?.projectId || 'default';
-    return `novelflow_relation_links_${pid}`;
-  }, [projectId, archiveItems]);
-
-  // 동적 관계선 목록 상태 (localStorage 연동)
-  const [relationLinks, setRelationLinks] = useState<RelationEdgeItem[]>(() => {
+    const key = getRelationTemplatesStorageKey(userId);
+    let nextTemplates: RelationPresetTemplate[] = DEFAULT_RELATION_TEMPLATES;
     try {
-      const saved = localStorage.getItem(effectiveProjectKey);
+      const saved = safeGetItem(key);
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        const parsed = filterValidRelationTemplates(JSON.parse(saved));
+        if (parsed.length > 0) {
+          nextTemplates = parsed;
+        }
       }
     } catch (e) {
       console.error(e);
     }
-    return [];
+    setTemplatesState({ userId, items: nextTemplates, dirty: false });
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId || !templatesState.dirty || templatesState.userId !== userId) return;
+    safeSetItem(getRelationTemplatesStorageKey(userId), JSON.stringify(templatesState.items));
+  }, [templatesState, userId]);
+
+  // 프로젝트별 관계선 스토리지 키
+  const effectiveProjectId = useMemo(
+    () => projectId || archiveItems[0]?.projectId || 'default',
+    [projectId, archiveItems]
+  );
+  const effectiveProjectKey = useMemo(
+    () => `novelflow_relation_links_${effectiveProjectId}`,
+    [effectiveProjectId]
+  );
+
+  // 동적 관계선 목록 상태 (원자적 projectKey+dirty 상태로 초기 마운트·프로젝트 전환 덮어쓰기 원천 차단)
+  const [linksState, setLinksState] = useState<{
+    projectKey: string;
+    items: RelationEdgeItem[];
+    dirty: boolean;
+  }>(() => {
+    if (!userId || !isProjectCacheOwnedBy(effectiveProjectId, userId)) {
+      return { projectKey: effectiveProjectKey, items: [], dirty: false };
+    }
+    try {
+      const saved = safeGetItem(effectiveProjectKey);
+      if (saved) {
+        return {
+          projectKey: effectiveProjectKey,
+          items: filterValidRelationLinks(JSON.parse(saved)),
+          dirty: false,
+        };
+      }
+    } catch (e) {
+      console.error(e);
+    }
+    return { projectKey: effectiveProjectKey, items: [], dirty: false };
   });
+  const relationLinks = linksState.items;
+  const setRelationLinks = useCallback<Dispatch<SetStateAction<RelationEdgeItem[]>>>(
+    (updater) => {
+      setLinksState((prev) => ({
+        projectKey: prev.projectKey,
+        items: typeof updater === 'function' ? updater(prev.items) : updater,
+        dirty: true,
+      }));
+    },
+    []
+  );
 
   // Undo / Redo 통합 히스토리 스택 참조 및 툴바 버튼 활성 카운트 상태
   const historyRef = useRef<{
@@ -774,7 +854,7 @@ export default function RelationsMap({
     setContextMenu(null);
     setEdgeEditor(null);
     setHistoryCounts({ undo: nextUndo.length, redo: nextRedo.length });
-  }, [setRelationNodes]);
+  }, [setRelationNodes, setRelationLinks]);
 
   const handleRedo = useCallback(() => {
     if (historyRef.current.redo.length === 0) return;
@@ -801,7 +881,7 @@ export default function RelationsMap({
     setContextMenu(null);
     setEdgeEditor(null);
     setHistoryCounts({ undo: nextUndo.length, redo: nextRedo.length });
-  }, [setRelationNodes]);
+  }, [setRelationNodes, setRelationLinks]);
 
   // 프로젝트 전환 시 해당 프로젝트의 관계선 복원 및 히스토리 스택 초기화
   useEffect(() => {
@@ -809,29 +889,35 @@ export default function RelationsMap({
     dragStartSnapshotRef.current = null;
     setHistoryCounts({ undo: 0, redo: 0 });
 
+    if (!userId || !isProjectCacheOwnedBy(effectiveProjectId, userId)) {
+      setLinksState({ projectKey: effectiveProjectKey, items: [], dirty: false });
+      return;
+    }
+
+    let nextLinks: RelationEdgeItem[] = [];
     try {
-      const saved = localStorage.getItem(effectiveProjectKey);
+      const saved = safeGetItem(effectiveProjectKey);
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setRelationLinks(parsed);
-          return;
-        }
+        nextLinks = filterValidRelationLinks(JSON.parse(saved));
       }
     } catch (e) {
       console.error(e);
     }
-    setRelationLinks([]);
-  }, [effectiveProjectKey]);
+    setLinksState({ projectKey: effectiveProjectKey, items: nextLinks, dirty: false });
+  }, [effectiveProjectKey, effectiveProjectId, userId]);
 
   // 관계선 변경 시 자동 저장
   useEffect(() => {
-    try {
-      localStorage.setItem(effectiveProjectKey, JSON.stringify(relationLinks));
-    } catch (e) {
-      console.error(e);
+    if (
+      !userId ||
+      !linksState.dirty ||
+      linksState.projectKey !== effectiveProjectKey ||
+      !isProjectCacheOwnedBy(effectiveProjectId, userId)
+    ) {
+      return;
     }
-  }, [relationLinks, effectiveProjectKey]);
+    safeSetItem(effectiveProjectKey, JSON.stringify(linksState.items));
+  }, [linksState, effectiveProjectKey, effectiveProjectId, userId]);
 
   // 아카이브에서 캐릭터/항목 삭제 시 연결된 관계선 실시간 연쇄 정리 (분할 화면 동시 마운트 대응)
   useEffect(() => {
@@ -855,7 +941,7 @@ export default function RelationsMap({
 
     window.addEventListener('novelflow:prune-relation-links', handlePruneLinks);
     return () => window.removeEventListener('novelflow:prune-relation-links', handlePruneLinks);
-  }, [projectId, archiveItems]);
+  }, [projectId, archiveItems, setRelationLinks]);
 
   // 컨테이너 경계 내 팝오버 좌표 클램핑 헬퍼
   const clampToCanvas = useCallback(
@@ -1342,7 +1428,7 @@ export default function RelationsMap({
         return [...prev, newLink];
       });
     },
-    [pushHistory]
+    [pushHistory, setRelationLinks]
   );
 
   // 관계 명칭 필수 입력 검증 헬퍼
@@ -1391,7 +1477,7 @@ export default function RelationsMap({
       setContextMenu(null);
       setEdgeEditor(null);
     },
-    [pushHistory, setRelationNodes]
+    [pushHistory, setRelationNodes, setRelationLinks]
   );
 
   const handleDeleteNodeFromCanvas = () => {

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { RefObject } from 'react';
 import { supabase } from '../lib/supabase';
-import { safeGetItem, safeRemoveItem } from '../lib/safeStorage';
+import { isProjectCacheOwnedBy, safeGetItem, safeRemoveItem } from '../lib/safeStorage';
 import {
   ensureUUID,
   filterValidObjectsWithStringId,
@@ -131,9 +131,17 @@ export function useForeshadowingsSync({
     }
 
     if (!userId) return;
+    if (
+      selectedProjectRef.current?.id === selectedProjectId &&
+      selectedProjectRef.current.user_id &&
+      selectedProjectRef.current.user_id !== userId
+    ) {
+      return;
+    }
 
     let isCancelled = false;
     const projectId = selectedProjectId;
+    const canUseLocalCache = isProjectCacheOwnedBy(projectId, userId);
     const isSameProjectReload = activeProjectIdRef.current === projectId;
     activeProjectIdRef.current = projectId;
 
@@ -178,10 +186,13 @@ export function useForeshadowingsSync({
           createdAt: d.created_at,
         }));
 
-        const persistedDirty = readForeshadowingsDirtyMeta(projectId);
+        const persistedDirty = canUseLocalCache
+          ? readForeshadowingsDirtyMeta(projectId)
+          : { upsertedIds: [], deletedIds: [] };
         const hasPersistedDirty =
           persistedDirty.upsertedIds.length > 0 || persistedDirty.deletedIds.length > 0;
         const hasInMemoryOfflineDirty =
+          canUseLocalCache &&
           isSameProjectReload &&
           loadFailedForeshadowingsProjectIdRef.current === projectId &&
           offlineDirtyForeshadowingsRef.current;
@@ -192,7 +203,7 @@ export function useForeshadowingsSync({
           if (isSameProjectReload && foreshadowingsRef.current.length > 0) {
             localSource = foreshadowingsRef.current;
           } else {
-            const saved = localStorage.getItem(fsKey);
+            const saved = safeGetItem(fsKey);
             if (saved) {
               try {
                 localSource = filterValidObjectsWithStringId<Foreshadowing>(JSON.parse(saved));
@@ -320,14 +331,16 @@ export function useForeshadowingsSync({
           syncedForeshadowingIdsRef.current = nextFsIds;
           syncedForeshadowingFingerprintsRef.current = nextFsFps;
           setForeshadowings(dbFs);
-          writeLocalOrWarn(fsKey, JSON.stringify(dbFs));
-          writeLocalOrWarn(fsSyncedKey, '1');
+          if (canUseLocalCache) {
+            writeLocalOrWarn(fsKey, JSON.stringify(dbFs));
+            writeLocalOrWarn(fsSyncedKey, '1');
+          }
         } else {
           // DEF-P1-02: 이미 DB와 동기화된 이력이 있으면 타 기기 전량 삭제로 간주해 로컬 캐시 유령 부활 차단
-          const alreadySynced = localStorage.getItem(fsSyncedKey) === '1';
-          const saved = localStorage.getItem(fsKey);
+          const alreadySynced = canUseLocalCache && safeGetItem(fsSyncedKey) === '1';
+          const saved = canUseLocalCache ? safeGetItem(fsKey) : null;
           let fsToUpsert: Foreshadowing[] = [];
-          if (!alreadySynced && saved) {
+          if (canUseLocalCache && !alreadySynced && saved) {
             try {
               const parsed = JSON.parse(saved);
               if (Array.isArray(parsed)) {
@@ -337,7 +350,7 @@ export function useForeshadowingsSync({
               console.error(e);
             }
           }
-          if (!alreadySynced && fsToUpsert.length > 0) {
+          if (canUseLocalCache && !alreadySynced && fsToUpsert.length > 0) {
             const sanitized = fsToUpsert.map(f => ({
               ...f,
               id: ensureUUID(f.id),
@@ -387,8 +400,10 @@ export function useForeshadowingsSync({
             syncedForeshadowingIdsRef.current = {};
             syncedForeshadowingFingerprintsRef.current = {};
             setForeshadowings(emptyFs);
-            writeLocalOrWarn(fsKey, '[]');
-            writeLocalOrWarn(fsSyncedKey, '1');
+            if (canUseLocalCache) {
+              writeLocalOrWarn(fsKey, '[]');
+              writeLocalOrWarn(fsSyncedKey, '1');
+            }
           }
         }
       } catch (err) {
@@ -404,7 +419,7 @@ export function useForeshadowingsSync({
         }
 
         let fallbackFs: Foreshadowing[] = [];
-        const saved = localStorage.getItem(fsKey);
+        const saved = canUseLocalCache ? safeGetItem(fsKey) : null;
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
@@ -434,6 +449,7 @@ export function useForeshadowingsSync({
   }, [
     selectedProjectId,
     userId,
+    selectedProjectRef,
     foreshadowingsReloadTick,
     remoteRefreshTick,
     clearAuxSyncError,

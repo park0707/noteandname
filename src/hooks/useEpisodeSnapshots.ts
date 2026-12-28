@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction, RefObject } from 'react';
 import type { Editor } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import { supabase } from '../lib/supabase';
+import { isProjectCacheOwnedBy, safeGetItem } from '../lib/safeStorage';
 import {
   writeLocalOrWarn,
   filterValidObjectsWithStringId,
@@ -175,11 +176,12 @@ export function useEpisodeSnapshots({
       }
 
       const snapKey = `novelflow_snapshots_${projectId}_${selectedEpisodeId}`;
+      const canUseLocalCache = !userId || isProjectCacheOwnedBy(projectId, userId);
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
       if (!userId) {
-        const savedSnaps = localStorage.getItem(snapKey);
+        const savedSnaps = safeGetItem(snapKey);
         if (savedSnaps) {
           try {
             const rawParsed = JSON.parse(savedSnaps);
@@ -242,7 +244,9 @@ export function useEpisodeSnapshots({
           });
 
           setHistorySnapshots(filtered);
-          writeLocalOrWarn(snapKey, JSON.stringify(filtered));
+          if (canUseLocalCache) {
+            writeLocalOrWarn(snapKey, JSON.stringify(filtered));
+          }
 
           // Background cleanup: Delete non-bookmarked versions older than 30 days
           const cleanupDateString = thirtyDaysAgo.toISOString();
@@ -263,7 +267,7 @@ export function useEpisodeSnapshots({
       } catch (err) {
         if (isCancelled) return;
         console.error('Failed to load snapshots from Supabase:', err);
-        const savedSnaps = localStorage.getItem(snapKey);
+        const savedSnaps = canUseLocalCache ? safeGetItem(snapKey) : null;
         if (savedSnaps) {
           try {
             const rawParsed = JSON.parse(savedSnaps);
@@ -304,36 +308,44 @@ export function useEpisodeSnapshots({
 
   useEffect(() => {
     if (selectedEpisodeId && loadedEpisodeIdRef.current === selectedEpisodeId) {
+      if (userId && !isProjectCacheOwnedBy(projectId, userId)) return;
       const snapKey = `novelflow_snapshots_${projectId}_${selectedEpisodeId}`;
       writeLocalOrWarn(snapKey, JSON.stringify(historySnapshots));
     }
-  }, [historySnapshots, selectedEpisodeId, projectId]);
+  }, [historySnapshots, selectedEpisodeId, projectId, userId]);
 
   // Load auto-save configuration from localStorage & sync with Supabase projects.editor_autosave_config
   useEffect(() => {
     if (!projectId) return;
     let isCancelled = false;
     const configKey = `novelflow_autosave_config_${projectId}`;
+    const canUseLocalCache = !userId || isProjectCacheOwnedBy(projectId, userId);
 
-    let localCfg = {
-      wordsEnabled: true,
-      wordsThreshold: 1000,
-      timeEnabled: false,
-      timeInterval: 15,
+    // SEC-03: 임계치 0/음수/NaN 오염 시 매 입력마다 episode_versions INSERT 폭주 차단 클램핑
+    const sanitizeAutosaveConfig = (raw: unknown) => {
+      const obj = raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : {};
+      const wordsEnabled = typeof obj.wordsEnabled === 'boolean' ? obj.wordsEnabled : true;
+      const wordsThreshold =
+        typeof obj.wordsThreshold === 'number' && Number.isFinite(obj.wordsThreshold)
+          ? Math.min(50000, Math.max(100, Math.round(obj.wordsThreshold)))
+          : 1000;
+      const timeEnabled = typeof obj.timeEnabled === 'boolean' ? obj.timeEnabled : false;
+      const timeInterval =
+        typeof obj.timeInterval === 'number' && Number.isFinite(obj.timeInterval)
+          ? Math.min(180, Math.max(1, Math.round(obj.timeInterval)))
+          : 15;
+      return { wordsEnabled, wordsThreshold, timeEnabled, timeInterval };
     };
 
-    const saved = localStorage.getItem(configKey);
+    let localCfg = sanitizeAutosaveConfig(null);
+
+    const saved = canUseLocalCache ? safeGetItem(configKey) : null;
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          localCfg = {
-            wordsEnabled: parsed.wordsEnabled ?? true,
-            wordsThreshold: parsed.wordsThreshold ?? 1000,
-            timeEnabled: parsed.timeEnabled ?? false,
-            timeInterval: parsed.timeInterval ?? 15,
-          };
-        }
+        localCfg = sanitizeAutosaveConfig(parsed);
       } catch (e) {
         console.error('Failed to parse autosave config:', e);
       }
@@ -358,17 +370,14 @@ export function useEpisodeSnapshots({
 
         const dbCfg = data?.editor_autosave_config;
         if (dbCfg && typeof dbCfg === 'object') {
-          const resolved = {
-            wordsEnabled: dbCfg.wordsEnabled ?? true,
-            wordsThreshold: dbCfg.wordsThreshold ?? 1000,
-            timeEnabled: dbCfg.timeEnabled ?? false,
-            timeInterval: dbCfg.timeInterval ?? 15,
-          };
+          const resolved = sanitizeAutosaveConfig(dbCfg);
           setAutoSaveWordsEnabled(resolved.wordsEnabled);
           setAutoSaveWordsThreshold(resolved.wordsThreshold);
           setAutoSaveTimeEnabled(resolved.timeEnabled);
           setAutoSaveTimeInterval(resolved.timeInterval);
-          writeLocalOrWarn(configKey, JSON.stringify(resolved));
+          if (canUseLocalCache) {
+            writeLocalOrWarn(configKey, JSON.stringify(resolved));
+          }
         } else {
           await supabase
             .from('projects')
@@ -522,21 +531,32 @@ export function useEpisodeSnapshots({
     timeOn: boolean,
     interval: number
   ) => {
+    const safeThreshold =
+      typeof threshold === 'number' && Number.isFinite(threshold)
+        ? Math.min(50000, Math.max(100, Math.round(threshold)))
+        : 1000;
+    const safeInterval =
+      typeof interval === 'number' && Number.isFinite(interval)
+        ? Math.min(180, Math.max(1, Math.round(interval)))
+        : 15;
+
     setAutoSaveWordsEnabled(wordsOn);
-    setAutoSaveWordsThreshold(threshold);
+    setAutoSaveWordsThreshold(safeThreshold);
     setAutoSaveTimeEnabled(timeOn);
-    setAutoSaveTimeInterval(interval);
+    setAutoSaveTimeInterval(safeInterval);
 
     const nextCfg = {
       wordsEnabled: wordsOn,
-      wordsThreshold: threshold,
+      wordsThreshold: safeThreshold,
       timeEnabled: timeOn,
-      timeInterval: interval,
+      timeInterval: safeInterval,
     };
 
     if (projectId) {
       const configKey = `novelflow_autosave_config_${projectId}`;
-      writeLocalOrWarn(configKey, JSON.stringify(nextCfg));
+      if (!userId || isProjectCacheOwnedBy(projectId, userId)) {
+        writeLocalOrWarn(configKey, JSON.stringify(nextCfg));
+      }
 
       if (userId) {
         void (async () => {

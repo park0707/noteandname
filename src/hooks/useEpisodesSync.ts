@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { RefObject } from 'react';
 import { supabase } from '../lib/supabase';
-import { safeGetItem } from '../lib/safeStorage';
+import { isProjectCacheOwnedBy, safeGetItem } from '../lib/safeStorage';
 import {
   fetchUserEpisodeNamingConfig,
   hasHydratedEpisodeNamingConfig,
@@ -18,6 +18,7 @@ import {
   filterValidObjectsWithStringId,
   getEpisodesDbSyncedKey,
   isDifferentTimestamp,
+  isValidUUID,
   markDirtyEpisodesMeta,
   plainTextToEpisodeHtml,
   readDirtyEpisodesMeta,
@@ -42,6 +43,100 @@ export interface EpisodeRecoveryConflictState {
   localEpisodes: Episode[];
   dirtyMeta: DirtyEpisodesMetaMap;
   conflicts: DirtyEpisodeConflictItem[];
+}
+
+type EpisodeUpsertRow = {
+  id: string;
+  parent_id: string | null;
+  [key: string]: unknown;
+};
+
+/**
+ * SEC-03 & SEC-05: 손상된 로컬 데이터의 자기참조(parent_id === id) 또는 비UUID parent_id가
+ * episodes RLS WITH CHECK(42501) 및 UUID 캐스트(22P02)로 저장 전체를 영구 차단하지 않도록 정제합니다.
+ */
+function sanitizeParentIdForDb(
+  episodeId: string,
+  parentId: string | null | undefined
+): string | null {
+  if (!parentId || parentId === episodeId || !isValidUUID(parentId)) {
+    return null;
+  }
+  return parentId;
+}
+
+/**
+ * SEC-05: `episodes` RLS WITH CHECK가 `parent_id`의 동일 프로젝트 소속을 검증하므로,
+ * 단일 배치에 폴더와 하위 회차가 함께 포함된 경우 부모 행부터 순차 업서트합니다.
+ * 배치 내부 부모-자식 의존성이 없으면 기존과 동일하게 단일 upsert 1회로 실행됩니다.
+ */
+async function upsertEpisodesInParentOrder(
+  rows: EpisodeUpsertRow[]
+): Promise<{ data: Array<{ id: string; updated_at: string }>; error: unknown }> {
+  if (rows.length <= 1) {
+    const { data, error } = await supabase
+      .from('episodes')
+      .upsert(rows)
+      .select('id, updated_at');
+    return {
+      data: (data as Array<{ id: string; updated_at: string }> | null) || [],
+      error,
+    };
+  }
+
+  const batchIds = new Set(rows.map(r => r.id));
+  const hasIntraBatchParent = rows.some(
+    r => typeof r.parent_id === 'string' && r.parent_id !== r.id && batchIds.has(r.parent_id)
+  );
+  if (!hasIntraBatchParent) {
+    const { data, error } = await supabase
+      .from('episodes')
+      .upsert(rows)
+      .select('id, updated_at');
+    return {
+      data: (data as Array<{ id: string; updated_at: string }> | null) || [],
+      error,
+    };
+  }
+
+  const resolvedIds = new Set<string>();
+  let remaining = rows;
+  const allReturned: Array<{ id: string; updated_at: string }> = [];
+
+  while (remaining.length > 0) {
+    const wave: EpisodeUpsertRow[] = [];
+    const nextRemaining: EpisodeUpsertRow[] = [];
+    for (const row of remaining) {
+      const parentId = row.parent_id;
+      const waitsForBatchParent =
+        typeof parentId === 'string' &&
+        parentId !== row.id &&
+        batchIds.has(parentId) &&
+        !resolvedIds.has(parentId);
+      if (waitsForBatchParent) {
+        nextRemaining.push(row);
+      } else {
+        wave.push(row);
+      }
+    }
+
+    const toSend = wave.length > 0 ? wave : nextRemaining;
+    const { data, error } = await supabase
+      .from('episodes')
+      .upsert(toSend)
+      .select('id, updated_at');
+    if (error) {
+      return { data: allReturned, error };
+    }
+    if (Array.isArray(data)) {
+      allReturned.push(...(data as Array<{ id: string; updated_at: string }>));
+    }
+    toSend.forEach(r => resolvedIds.add(r.id));
+    if (wave.length === 0) break;
+    remaining = nextRemaining;
+  }
+
+  return { data: allReturned, error: null };
 }
 
 export interface UseEpisodesSyncParams {
@@ -143,12 +238,21 @@ export function useEpisodesSync({
     }
 
     if (!userId) return;
+    // SEC-01: 타 계정 소유 프로젝트의 휴지통 로드·로컬 캐시 읽기/덮어쓰기 차단
+    if (
+      selectedProjectRef.current?.id === projectId &&
+      selectedProjectRef.current.user_id &&
+      selectedProjectRef.current.user_id !== userId
+    ) {
+      return;
+    }
 
     let isCancelled = false;
     loadedTrashProjectIdRef.current = null;
 
     const loadTrash = async () => {
       const trashKey = `novelflow_trash_${projectId}`;
+      const canUseLocalCache = isProjectCacheOwnedBy(projectId, userId);
       try {
         const { data, error } = await supabase
           .from('episodes')
@@ -177,12 +281,14 @@ export function useEpisodesSync({
             updatedAt: d.updated_at || d.deleted_at || new Date().toISOString(),
           }));
           setTrashEpisodes(dbTrash);
-          writeLocalOrWarn(trashKey, JSON.stringify(dbTrash));
+          if (canUseLocalCache) {
+            writeLocalOrWarn(trashKey, JSON.stringify(dbTrash));
+          }
         }
       } catch (err) {
         if (isCancelled) return;
         console.error('Failed to fetch trash from Supabase, loading fallback:', err);
-        const savedTrash = safeGetItem(trashKey);
+        const savedTrash = canUseLocalCache ? safeGetItem(trashKey) : null;
         if (savedTrash) {
           try {
             const parsed = JSON.parse(savedTrash);
@@ -204,12 +310,13 @@ export function useEpisodesSync({
     return () => {
       isCancelled = true;
     };
-  }, [selectedProjectId, userId, remoteRefreshTick, episodesReloadTick]);
+  }, [selectedProjectId, userId, selectedProjectRef, remoteRefreshTick, episodesReloadTick]);
 
   useEffect(() => {
     if (!selectedProjectId || loadedTrashProjectIdRef.current !== selectedProjectId) return;
+    if (userIdRef.current && !isProjectCacheOwnedBy(selectedProjectId, userIdRef.current)) return;
     writeLocalOrWarn(`novelflow_trash_${selectedProjectId}`, JSON.stringify(trashEpisodes));
-  }, [trashEpisodes, selectedProjectId]);
+  }, [trashEpisodes, selectedProjectId, userIdRef]);
 
   // 에피소드 배열을 Supabase DB에 영속화하는 공용 헬퍼 (직렬 체인 + Dirty 회차 정밀 Upsert + QA-06 updated_at 낙관적 잠금 + 빈 배열 오삭제·세대 가드 포함)
   const persistEpisodesToDb = useCallback(
@@ -282,7 +389,7 @@ export function useEpisodesSync({
                     content: ep.content,
                     char_count: ep.charCount || 0,
                     is_folder: ep.isFolder || false,
-                    parent_id: ep.parentId || null,
+                    parent_id: sanitizeParentIdForDb(ep.id, ep.parentId),
                     order_index: ep.orderIndex !== undefined ? ep.orderIndex : idx,
                     updated_at: nextUpdatedAt,
                     story_year: ep.storyYear ?? null,
@@ -380,10 +487,9 @@ export function useEpisodesSync({
               });
 
               if (forceOverwrite) {
-                const { data: upsertedRows, error } = await supabase
-                  .from('episodes')
-                  .upsert(dirtyEntries.map(entry => entry.row))
-                  .select('id, updated_at');
+                const { data: upsertedRows, error } = await upsertEpisodesInParentOrder(
+                  dirtyEntries.map(entry => entry.row)
+                );
                 if (error) throw error;
                 const returnedMap: { [id: string]: string } = {};
                 (upsertedRows || []).forEach((r: { id: string; updated_at: string }) => {
@@ -457,10 +563,9 @@ export function useEpisodesSync({
 
                 // QA-06 2단계: 신규 회차 Upsert + 기존 회차 조건부 Update(CAS)로 TOCTOU 경합 차단
                 if (newEntries.length > 0) {
-                  const { data: insertedRows, error: insertErr } = await supabase
-                    .from('episodes')
-                    .upsert(newEntries.map(entry => entry.row))
-                    .select('id, updated_at');
+                  const { data: insertedRows, error: insertErr } = await upsertEpisodesInParentOrder(
+                    newEntries.map(entry => entry.row)
+                  );
                   if (insertErr) throw insertErr;
                   const insertedMap: { [id: string]: string } = {};
                   (insertedRows || []).forEach((r: { id: string; updated_at: string }) => {
@@ -1328,6 +1433,15 @@ export function useEpisodesSync({
     // QA-03: 세션 만료 등으로 userId가 null이 된 경우 기존 메모리/미저장 ref를 초기화하지 않고 보존
     if (!userId) return;
 
+    // SEC-01: 타 계정 소유 프로젝트의 에피소드 로드 및 타인 로컬 백업 읽기/덮어쓰기 원천 차단
+    if (
+      selectedProjectRef.current?.id === selectedProjectId &&
+      selectedProjectRef.current.user_id &&
+      selectedProjectRef.current.user_id !== userId
+    ) {
+      return;
+    }
+
     const isExplicitReload =
       lastProcessedReloadTickRef.current !== episodesReloadTick ||
       lastProcessedRemoteTickRef.current !== remoteRefreshTick;
@@ -1367,6 +1481,7 @@ export function useEpisodesSync({
     const loadEpisodes = async () => {
       const epKey = `novelflow_episodes_${projectId}`;
       const epSyncedKey = getEpisodesDbSyncedKey(projectId);
+      const canUseLocalCache = isProjectCacheOwnedBy(projectId, userId);
 
       try {
         const PAGE_SIZE = 1000;
@@ -1395,19 +1510,21 @@ export function useEpisodesSync({
 
         let localEpisodes: Episode[] = [];
         const localEpMap: { [key: string]: Episode } = {};
-        try {
-          const localSaved = safeGetItem(epKey);
-          if (localSaved) {
-            const parsedLocal = JSON.parse(localSaved);
-            if (Array.isArray(parsedLocal)) {
-              localEpisodes = filterValidObjectsWithStringId<Episode>(parsedLocal);
-              localEpisodes.forEach(ep => {
-                localEpMap[ep.id] = ep;
-              });
+        if (canUseLocalCache) {
+          try {
+            const localSaved = safeGetItem(epKey);
+            if (localSaved) {
+              const parsedLocal = JSON.parse(localSaved);
+              if (Array.isArray(parsedLocal)) {
+                localEpisodes = filterValidObjectsWithStringId<Episode>(parsedLocal);
+                localEpisodes.forEach(ep => {
+                  localEpMap[ep.id] = ep;
+                });
+              }
             }
+          } catch {
+            localEpisodes = [];
           }
-        } catch {
-          localEpisodes = [];
         }
 
         const dbEpisodes: Episode[] =
@@ -1428,8 +1545,8 @@ export function useEpisodesSync({
               }))
             : [];
 
-        // QA-01: 로컬 미동기화(dirty) 최신본 감지 시 DB 구버전 자동 덮어쓰기 차단 → 선택 모달 표시
-        const dirtyMeta = readDirtyEpisodesMeta(projectId);
+        // QA-01: 로컬 미동기화(dirty) 최신본 감지 시 DB 구버전 자동 덮어쓰기 차단 → 선택 모달 표시 (SEC-01: 본인 소유 캐시에 한함)
+        const dirtyMeta = canUseLocalCache ? readDirtyEpisodesMeta(projectId) : {};
         const dirtyIds = Object.keys(dirtyMeta);
         if (dirtyIds.length > 0) {
           const dbEpIndexById: { [id: string]: number } = {};
@@ -1486,6 +1603,9 @@ export function useEpisodesSync({
         if (dbEpisodes.length > 0) {
           applyLoadedEpisodes(projectId, dbEpisodes, userId);
           writeLocalOrWarn(epSyncedKey, '1');
+        } else if (!canUseLocalCache) {
+          // SEC-01: 타인 소유 캐시로 식별된 프로젝트는 로컬 백업을 절대 덮어쓰거나 읽지 않음
+          return;
         } else {
           // QA-11: 최초 1회 DB 동기화 완료 이후에는 DB 0건일 때 오래된 로컬 캐시 재업서트(유령 부활) 차단
           const alreadySynced = safeGetItem(epSyncedKey) === '1';
@@ -1499,7 +1619,7 @@ export function useEpisodesSync({
               content: p.content,
               char_count: p.charCount || 0,
               is_folder: p.isFolder || false,
-              parent_id: p.parentId || null,
+              parent_id: sanitizeParentIdForDb(p.id, p.parentId),
               order_index: p.orderIndex !== undefined ? p.orderIndex : idx,
               story_year: p.storyYear ?? null,
               story_time_label: p.storyTimeLabel || null,
@@ -1507,10 +1627,8 @@ export function useEpisodesSync({
               deleted_at: null,
               updated_at: p.updatedAt || new Date().toISOString(),
             }));
-            const { data: migratedRows, error: upsertError } = await supabase
-              .from('episodes')
-              .upsert(upsertData)
-              .select('id, updated_at');
+            const { data: migratedRows, error: upsertError } =
+              await upsertEpisodesInParentOrder(upsertData);
             if (isCancelled) return;
             if (upsertError) throw upsertError;
             const migratedUpdatedMap: { [id: string]: string } = {};
@@ -1587,7 +1705,7 @@ export function useEpisodesSync({
         loadFailedEpisodesProjectIdRef.current = projectId;
         setEditorSaveStatus('error');
         setEditorSaveError(classifySupabaseSaveError(err));
-        const saved = safeGetItem(epKey);
+        const saved = canUseLocalCache ? safeGetItem(epKey) : null;
         if (saved) {
           try {
             const rawParsed = JSON.parse(saved);
@@ -1624,6 +1742,7 @@ export function useEpisodesSync({
   }, [
     selectedProjectId,
     userId,
+    selectedProjectRef,
     episodesReloadTick,
     remoteRefreshTick,
     flushPendingLocalEpisodesSave,

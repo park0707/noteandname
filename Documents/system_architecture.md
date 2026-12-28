@@ -24,7 +24,7 @@
 ### 1-2. 백엔드 및 BaaS (Supabase) 스택
 *   **Supabase Database (PostgreSQL / pgvector)**: 원고 에피소드 저장, 캐릭터 설정 및 RAG용 임베딩 데이터(pgvector) 통합 관리.
 *   **Supabase Realtime**: Tauri 데스크톱 위젯과 웹 브라우저 에디터 간의 작성 내용 실시간 데이터 양방향 싱크.
-*   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY` 단일 키 정책) 서버 은닉, 허용 오리진 CORS 제한(고정 4개 + `ALLOWED_ORIGINS`), 사용자별 레이트 리밋(`15/60s`), 프롬프트 서버 조립 및 Google AI Studio 단일 공급자 2단계 모델 체인(`Gemini 3.5 Flash Lite → 3.8 Flash`) 실행(`ai-naming` **v7**, `ai-character-extract` **v7** — `verify_jwt: true` + `auth.getUser` 실사용자 이중 검증).
+*   **Supabase Edge Functions (Deno / TypeScript)**: AI 비밀키(`GEMINI_API_KEY` 단일 키 정책) 서버 은닉, 허용 오리진 CORS 제한(고정 4개 + `ALLOWED_ORIGINS`), Postgres 영속 레이트 리밋(`public.ai_rate_limits` + `public.consume_ai_rate_limit` RPC — 사용자별 분당 15회 + 일일 통합 200회, 장애 시 메모리 폴백), 비신뢰 데이터 프롬프트 경계 태그(`<episode_title>`, `<archive_entities>`, `<manuscript_data>`, `<user_naming_input>`) 및 Google AI Studio 단일 공급자 2단계 모델 체인(`Gemini 3.5 Flash Lite → 3.8 Flash`) 실행(`ai-naming` **v10**, `ai-character-extract` **v10** — `verify_jwt: true` + `auth.getUser` 실사용자 이중 검증).
 *   **Supabase Auth**: 소셜(Google, Kakao) OAuth 전용 인증 제공 (이메일/비밀번호 가입·로그인 배제).
 
 ---
@@ -502,6 +502,13 @@ CREATE TABLE IF NOT EXISTS public.nodes (
   - **QA-12 (배포 보안 HTTP 헤더)**: `vercel.json`에 `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` 추가.
   - **QA-21 (에러 모니터링 & 작품 일괄 ZIP 백업)**: `src/lib/errorReporter.ts` + `ErrorBoundary.tsx` 연동(`VITE_SENTRY_DSN` 설정 시에만 `@sentry/browser` MIT 동적 로드, 미설정 시 무해·0 요청), `exportDocumentUtils.ts` + `EditorToolbar.tsx`에 `fflate` (MIT, 동적 로드, UTF-8 `0x0800` 지원) 기반 **'작품 전체 일괄 백업 (ZIP)'**(`.txt`/`.md`, 폴더 계층·순번·충돌 회피·순환/고아 구제·라이브 편집 플러시) 추가 및 `InfoPage.tsx` MIT 출처 고지 반영.
   - **남은 운영 후속 과제**: ① Supabase 대시보드 `Enable Email provider` OFF 처리 및 `Redirect URLs`에 `${배포도메인}/app` 등록 확인 ② 로그인 화면 UI 디자인 보강 ③ Google Cloud Console `프로덕션` 게시 및 Kakao Developers 플랫폼·Redirect URI·`카카오계정(이메일)` 활성화.
+- **[완료 — 2026-12-28] Part 2 보안 취약점(`SEC-01`~`SEC-05`) 전량 조치 · Edge Functions v10 배포 · Postgres 영속 레이트 리밋 & 보조 FK RLS 강화**:
+  - **Edge Functions v10 (`ai-naming` v10, `ai-character-extract` v10, `ACTIVE`, `verify_jwt: true`)**: 프롬프트 경계 태그(`<episode_title>`, `<archive_entities>`, `<manuscript_data>`, `<user_naming_input>`) 및 여닫힘/공백 변형 태그 이스케이프 적용, Postgres 영속 레이트 리밋(`public.ai_rate_limits` + `public.consume_ai_rate_limit` — `SECURITY INVOKER`, `SET search_path = ''`, `service_role` 전용 실행, `pg_advisory_xact_lock` 기반 사용자별 분당 15회 + 일일 통합 200회 원자 제어, DB 장애 시 인메모리 슬라이딩 윈도우 폴백) 연동 완료.
+  - **라이브 DB 마이그레이션 3건 적용 (`20261228121004`, `20261228121026`, `20261228121151`)**: `sec05_secondary_fk_same_project_rls` + `sec05_fix_episodes_rls_self_recursion`(`character_history_logs(character_id, episode_id)`, `nodes(archive_item_id)`, `episodes(parent_id)` 동일 프로젝트 소속 `WITH CHECK` 강제 및 비노출 `private.episode_belongs_to_user_project` 헬퍼로 `42P17` 자기참조 재귀 차단, nullable FK `NULL` 허용), `sec04_persistent_ai_rate_limits`(`public.ai_rate_limits` RLS ON + `ai_rate_limits_select_own` + `anon`/`authenticated` 직접 권한 전면 회수). Supabase DB Security Advisor 경고 `0건` 유지.
+  - **클라이언트 보안(`SEC-01`~`SEC-03`)**: 교차 계정 세션 복구 3중 격리, 로그아웃 전량 캐시 정리 및 미저장 원고 확인 모달 안내 강화(`"로그아웃 시 브라우저 임시 원고도 함께 삭제됩니다."`), `src/` 내 raw `localStorage` 호출 `0건`(`safeStorage.ts` 단일화), `useEpisodesSync.ts` 부모 우선 계층 업서트(`upsertEpisodesInParentOrder`) 적용 완료.
+- **[정식 배포 직전 최후 단계 필수 — `localhost` CORS 분리 (`ALLOWED_ORIGINS`)]**:
+  - 현재 개발 편의를 위해 `supabase/functions/_shared/aiChain.ts`의 `DEFAULT_ALLOWED_ORIGINS`에 `http://localhost:5173`, `http://127.0.0.1:5173`이 포함되어 있음.
+  - **정식 프로덕션 출시 직전 최후 단계**에서 `DEFAULT_ALLOWED_ORIGINS`는 상용 도메인(`https://noteandname.vercel.app` 등)만 남기고, 로컬 개발용 `http://localhost:5173`, `http://127.0.0.1:5173`은 필요 시 별도 개발 환경의 `ALLOWED_ORIGINS` 시크릿으로 분리한 뒤 Edge Function을 재배포해야 함.
 - **[추후 권장 (선택) — 2026-12-22] Sentry 클라이언트 에러 모니터링 연결키(`VITE_SENTRY_DSN`) 등록**:
   - **현황**: `src/lib/errorReporter.ts` + `ErrorBoundary.tsx` 연동 기반은 구현 완료 상태이며, `VITE_SENTRY_DSN` 미설정 시 `@sentry/browser`가 로드되지 않아 성능·네트워크 영향이 0임. 초기 단계에서는 키 미등록으로 보류하고 실운영 트래픽 확보 후 적용 권장.
   - **적용 절차**: Sentry 무료 Developer 플랜(월 5,000건) 프로젝트 생성 → `DSN` 복사 → Vercel `Settings → Environment Variables`에 `VITE_SENTRY_DSN` 등록 → `Redeploy` 1회 실행(코드 변경 불필요, `maxBreadcrumbs: 0` 및 `beforeSend` 스크러빙으로 원고·토큰 유출 차단 내장).

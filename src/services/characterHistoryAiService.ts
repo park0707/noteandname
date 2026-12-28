@@ -11,6 +11,7 @@ import {
   isValidKoreanTokenBoundary,
 } from '../hooks/useCharacterEntityHighlights';
 import { invokeAiEdgeFunction } from './multiAiService';
+import { safeGetItem, safeSetItem } from '../lib/safeStorage';
 
 // ============================================================================
 // Archive Entity Narrative & History AI Extraction Service
@@ -309,20 +310,44 @@ export async function extractCharacterStatusChanges(params: {
   );
   const cacheKey = `novelflow_char_extract_cache_${episodeId}`;
 
-  // 2단계 방어: 동일 본문 해시 캐시 적중 시 API 호출 없이 즉시 반환
+  // 2단계 방어: 동일 본문 해시 캐시 적중 시 API 호출 없이 즉시 반환 (SEC-03: 캐시 원소 shape 검증)
   if (!forceRefresh) {
     try {
-      const rawCache = localStorage.getItem(cacheKey);
+      const rawCache = safeGetItem(cacheKey);
       if (rawCache) {
-        const parsedCache = JSON.parse(rawCache) as CachedExtractionEntry;
-        if (parsedCache.contentHash === contentHash && Array.isArray(parsedCache.changes)) {
+        const parsedRaw = JSON.parse(rawCache);
+        if (
+          parsedRaw &&
+          typeof parsedRaw === 'object' &&
+          !Array.isArray(parsedRaw) &&
+          typeof parsedRaw.contentHash === 'string' &&
+          parsedRaw.contentHash === contentHash &&
+          Array.isArray(parsedRaw.changes)
+        ) {
+          const validChanges = parsedRaw.changes.filter(
+            (c: unknown): c is ExtractedCharacterChange =>
+              Boolean(c) &&
+              typeof c === 'object' &&
+              !Array.isArray(c) &&
+              typeof (c as { characterId?: unknown }).characterId === 'string' &&
+              typeof (c as { characterName?: unknown }).characterName === 'string' &&
+              typeof (c as { eventTitle?: unknown }).eventTitle === 'string' &&
+              typeof (c as { narrativeSummary?: unknown }).narrativeSummary === 'string'
+          );
           return {
-            changes: parsedCache.changes,
-            providerName: parsedCache.providerName,
+            changes: validChanges,
+            providerName:
+              typeof parsedRaw.providerName === 'string' ? parsedRaw.providerName : '캐시',
             isFromCache: true,
             contentHash,
-            analyzedAt: parsedCache.analyzedAt,
-            wasTruncated: parsedCache.wasTruncated ?? plainText.length > 10_000,
+            analyzedAt:
+              typeof parsedRaw.analyzedAt === 'string'
+                ? parsedRaw.analyzedAt
+                : new Date().toISOString(),
+            wasTruncated:
+              typeof parsedRaw.wasTruncated === 'boolean'
+                ? parsedRaw.wasTruncated
+                : plainText.length > 10_000,
           };
         }
       }
@@ -488,11 +513,7 @@ export async function extractCharacterStatusChanges(params: {
       wasTruncated,
     };
 
-    try {
-      localStorage.setItem(cacheKey, JSON.stringify(cachePayload));
-    } catch {
-      // 로컬스토리지 용량 한도 초과 시 무시
-    }
+    safeSetItem(cacheKey, JSON.stringify(cachePayload));
 
     return {
       changes: aiRes.data,

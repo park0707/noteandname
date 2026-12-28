@@ -2,7 +2,22 @@ import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import type { ArchiveCategory, NamingConstraint, NamingPreset, SubtypeItem, TagGroupKey, TagWeight } from '../types';
 import { CATEGORY_SUBTYPES, EXTENDED_TAG_TAXONOMY } from '../../../data/tag_taxonomy_seeds';
+import { useAuth } from '../../../context/AuthContext';
+import { safeGetItem, safeSetItem } from '../../../lib/safeStorage';
 import { Tag, Sliders, ChevronDown, ChevronUp, Save, Bookmark, ShieldAlert, Sparkles, Wand2, AlertTriangle, Plus, X, Trash2, Check } from 'lucide-react';
+
+function filterValidNamingPresets(raw: unknown): NamingPreset[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (p): p is NamingPreset =>
+      Boolean(p) &&
+      typeof p === 'object' &&
+      !Array.isArray(p) &&
+      typeof (p as { id?: unknown }).id === 'string' &&
+      typeof (p as { name?: unknown }).name === 'string' &&
+      Array.isArray((p as { tagWeights?: unknown }).tagWeights)
+  );
+}
 
 interface TagComboPanelProps {
   selectedCategory: ArchiveCategory;
@@ -37,6 +52,9 @@ export const TagComboPanel: React.FC<TagComboPanelProps> = React.memo(({
   gender,
   onChangeGender
 }) => {
+  const { user } = useAuth();
+  const presetsStorageKey = user?.id ? `novelflow_naming_presets_${user.id}` : null;
+
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [presetNameInput, setPresetNameInput] = useState('');
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -50,16 +68,25 @@ export const TagComboPanel: React.FC<TagComboPanelProps> = React.memo(({
       modalInputRef.current?.focus({ preventScroll: true });
     }
   }, [isCreateModalOpen]);
-  const [savedPresets, setSavedPresets] = useState<NamingPreset[]>(() => {
-    try {
-      const stored = localStorage.getItem('novelflow_naming_presets');
-      if (!stored) return [];
-      const parsed = JSON.parse(stored);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
+  const [savedPresets, setSavedPresets] = useState<NamingPreset[]>([]);
+
+  // SEC-02 & SEC-03: 사용자별 스코핑 키(novelflow_naming_presets_${userId}) 로드 및 shape 검증
+  useEffect(() => {
+    if (!presetsStorageKey) {
+      setSavedPresets([]);
+      return;
     }
-  });
+    try {
+      const stored = safeGetItem(presetsStorageKey);
+      if (!stored) {
+        setSavedPresets([]);
+        return;
+      }
+      setSavedPresets(filterValidNamingPresets(JSON.parse(stored)));
+    } catch {
+      setSavedPresets([]);
+    }
+  }, [presetsStorageKey]);
 
   // 현재 선택된 세부유형 객체 구하기
   const currentSubtypeObj: SubtypeItem | undefined = selectedSubtype
@@ -184,7 +211,9 @@ export const TagComboPanel: React.FC<TagComboPanelProps> = React.memo(({
     };
     const updatedPresets = [...savedPresets, newPreset];
     setSavedPresets(updatedPresets);
-    localStorage.setItem('novelflow_naming_presets', JSON.stringify(updatedPresets));
+    if (presetsStorageKey) {
+      safeSetItem(presetsStorageKey, JSON.stringify(updatedPresets));
+    }
     setPresetNameInput('');
   };
 

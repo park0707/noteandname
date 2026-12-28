@@ -1,5 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
+// NOTE(PRE-LAUNCH): 정식 프로덕션 배포 직전 최후 단계에서 localhost/127.0.0.1 오리진은
+// 개발 환경용 ALLOWED_ORIGINS 시크릿으로 분리해야 합니다.
 const DEFAULT_ALLOWED_ORIGINS = [
   'https://noteandname-phj030707s-projects.vercel.app',
   'https://noteandname.vercel.app',
@@ -50,10 +52,10 @@ export function jsonResponse(
   });
 }
 
-// 인스턴스 메모리 기반 사용자별 슬라이딩 윈도우 레이트 리밋
+// 인스턴스 메모리 기반 슬라이딩 윈도우 레이트 리밋 (DB RPC 일시 장애 시 폴백)
 const rateLimitBuckets = new Map<string, number[]>();
 
-export function checkUserRateLimit(
+function checkInMemoryRateLimit(
   req: Request,
   userId: string,
   bucket: string,
@@ -80,7 +82,7 @@ export function checkUserRateLimit(
     const oldest = recent[0] ?? now;
     const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
     rateLimitBuckets.set(key, recent);
-    console.warn(`[aiChain] rate limit exceeded for ${key} (${recent.length}/${maxRequests})`);
+    console.warn(`[aiChain] memory rate limit exceeded for ${key} (${recent.length}/${maxRequests})`);
     return {
       ok: false,
       response: jsonResponse(
@@ -99,6 +101,107 @@ export function checkUserRateLimit(
   recent.push(now);
   rateLimitBuckets.set(key, recent);
   return { ok: true };
+}
+
+interface PersistentRateLimitRow {
+  allowed?: boolean;
+  limit_type?: string | null;
+  retry_after_sec?: number;
+  minute_count?: number;
+  daily_count?: number;
+}
+
+/**
+ * SEC-04: Postgres 영속 레이트 리밋 (사용자별 분당 15회 + 일일 통합 200회)
+ * - `public.consume_ai_rate_limit` RPC(service_role 전용, advisory xact lock 원자 처리)를 우선 사용합니다.
+ * - DB 일시 장애 또는 환경 누락 시 인스턴스 메모리 슬라이딩 윈도우로 안전 폴백합니다.
+ */
+export async function checkUserRateLimit(
+  req: Request,
+  userId: string,
+  bucket: string,
+  maxRequests = 15,
+  windowMs = 60_000,
+  dailyLimit = 200
+): Promise<{ ok: true } | { ok: false; response: Response }> {
+  const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+
+  if (supabaseUrl && serviceRoleKey) {
+    try {
+      const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      });
+      const { data, error } = await adminClient.rpc('consume_ai_rate_limit', {
+        p_user_id: userId,
+        p_bucket: bucket,
+        p_minute_limit: maxRequests,
+        p_daily_limit: dailyLimit,
+      });
+
+      if (!error && data) {
+        const row: PersistentRateLimitRow | undefined = Array.isArray(data)
+          ? (data[0] as PersistentRateLimitRow | undefined)
+          : (data as PersistentRateLimitRow);
+
+        if (row && typeof row.allowed === 'boolean') {
+          if (row.allowed) {
+            return { ok: true };
+          }
+          const retryAfterSec = Math.max(1, Number(row.retry_after_sec) || 60);
+          if (row.limit_type === 'day') {
+            console.warn(
+              `[aiChain] daily quota exceeded for ${bucket}:${userId} (${row.daily_count ?? dailyLimit}/${dailyLimit})`
+            );
+            return {
+              ok: false,
+              response: jsonResponse(
+                req,
+                {
+                  error: `일일 AI 요청 한도(${dailyLimit}회)에 도달했습니다. 자정(UTC) 이후 다시 시도해 주세요. (429)`,
+                  code: 'DAILY_QUOTA_EXCEEDED',
+                  status: 429,
+                },
+                429,
+                { 'Retry-After': String(retryAfterSec) }
+              ),
+            };
+          }
+          console.warn(
+            `[aiChain] persistent minute rate limit exceeded for ${bucket}:${userId} (${row.minute_count ?? maxRequests}/${maxRequests})`
+          );
+          return {
+            ok: false,
+            response: jsonResponse(
+              req,
+              {
+                error: `요청이 너무 많습니다. ${retryAfterSec}초 후 다시 시도해 주세요. (429)`,
+                code: 'RATE_LIMIT_EXCEEDED',
+                status: 429,
+              },
+              429,
+              { 'Retry-After': String(retryAfterSec) }
+            ),
+          };
+        }
+      }
+
+      console.error(
+        '[aiChain] persistent rate limit RPC error, falling back to memory:',
+        error?.message ?? 'empty RPC result'
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('[aiChain] persistent rate limit RPC threw, falling back to memory:', detail);
+    }
+  } else {
+    console.warn('[aiChain] missing SUPABASE_SERVICE_ROLE_KEY for persistent rate limit; using memory fallback');
+  }
+
+  return checkInMemoryRateLimit(req, userId, bucket, maxRequests, windowMs);
 }
 
 function assertValidJsonPayload(rawText: string, stageName: string): string {

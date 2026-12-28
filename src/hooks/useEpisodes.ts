@@ -2,7 +2,12 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { Project, Episode } from '../components/workspace/types';
 import { supabase } from '../lib/supabase';
-import { safeSetItem, notifyStorageQuotaExceeded } from '../lib/safeStorage';
+import {
+  isProjectCacheOwnedBy,
+  safeGetItem,
+  safeSetItem,
+  notifyStorageQuotaExceeded,
+} from '../lib/safeStorage';
 import { useAuth } from '../context/AuthContext';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 import { getRecursiveDescendants } from '../components/workspace/utils';
@@ -71,6 +76,7 @@ export function useEpisodes(
 
     const loadTrash = async () => {
       const trashKey = `novelflow_trash_${projectId}`;
+      const canUseLocalCache = isProjectCacheOwnedBy(projectId, userId);
 
       try {
         const { data, error } = await supabase
@@ -100,14 +106,14 @@ export function useEpisodes(
             updatedAt: d.updated_at || d.deleted_at || new Date().toISOString()
           }));
           setLocalTrashEpisodes(dbTrash);
-          if (!safeSetItem(trashKey, JSON.stringify(dbTrash))) {
+          if (canUseLocalCache && !safeSetItem(trashKey, JSON.stringify(dbTrash))) {
             notifyStorageQuotaExceeded(trashKey);
           }
         }
       } catch (err) {
         if (isCancelled) return;
         console.error('Failed to fetch trash from Supabase, loading fallback:', err);
-        const savedTrash = localStorage.getItem(trashKey);
+        const savedTrash = canUseLocalCache ? safeGetItem(trashKey) : null;
         if (savedTrash) {
           try {
             const parsed = JSON.parse(savedTrash);
@@ -143,11 +149,12 @@ export function useEpisodes(
   useEffect(() => {
     if (hasExternalTrash) return;
     if (loadedTrashProjectIdRef.current !== selectedProject.id) return;
+    if (userId && !isProjectCacheOwnedBy(selectedProject.id, userId)) return;
     const trashKey = `novelflow_trash_${selectedProject.id}`;
     if (!safeSetItem(trashKey, JSON.stringify(localTrashEpisodes))) {
       notifyStorageQuotaExceeded(trashKey);
     }
-  }, [localTrashEpisodes, selectedProject.id, hasExternalTrash]);
+  }, [localTrashEpisodes, selectedProject.id, userId, hasExternalTrash]);
 
   // 3. 에피소드 추가 (작업 3: 순번 자동 넘버링 추가)
   const handleAddNewItem = useCallback((parentId: string | null = null, isFolder: boolean = false) => {

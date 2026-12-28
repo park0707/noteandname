@@ -488,6 +488,7 @@ export default function EpisodeDiffMergePanel({
               mergedHtmlCacheRef.current[activeItem.id] = el.innerHTML;
               onChangeMergedDraft(activeItem.id, extractEditablePlainText(el));
             }}
+            onDrop={e => e.preventDefault()}
             onPaste={e => {
               e.preventDefault();
               const plain = e.clipboardData.getData('text/plain');

@@ -36,7 +36,7 @@ import type {
 import { useAlertConfirm } from '../../context/AlertConfirmContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { safeSetItem } from '../../lib/safeStorage';
+import { isProjectCacheOwnedBy, safeGetItem, safeSetItem } from '../../lib/safeStorage';
 import { calculateSimilarity } from './utils';
 import { formatLegacyCharacterMetaSummary } from '../../hooks/useCharacterEntityHighlights';
 import JamoSimilarityReportModal from './archive/JamoSimilarityReportModal';
@@ -114,28 +114,35 @@ export default function ArchiveManager({
 
     const tagKey = `novelflow_custom_tags_${projectId}`;
     const ignoredKey = `novelflow_ignored_similarity_${projectId}`;
+    const canUseLocalCache = !user || isProjectCacheOwnedBy(projectId, user.id);
 
     let localTags: string[] = [];
     let localIgnored: string[] = [];
 
-    try {
-      const savedTags = localStorage.getItem(tagKey);
-      if (savedTags) {
-        const parsed = JSON.parse(savedTags);
-        if (Array.isArray(parsed)) localTags = parsed;
+    if (canUseLocalCache) {
+      try {
+        const savedTags = safeGetItem(tagKey);
+        if (savedTags) {
+          const parsed = JSON.parse(savedTags);
+          if (Array.isArray(parsed)) {
+            localTags = parsed.filter((v): v is string => typeof v === 'string');
+          }
+        }
+      } catch (e) {
+        console.error(e);
       }
-    } catch (e) {
-      console.error(e);
-    }
 
-    try {
-      const savedIgnored = localStorage.getItem(ignoredKey);
-      if (savedIgnored) {
-        const parsed = JSON.parse(savedIgnored);
-        if (Array.isArray(parsed)) localIgnored = parsed;
+      try {
+        const savedIgnored = safeGetItem(ignoredKey);
+        if (savedIgnored) {
+          const parsed = JSON.parse(savedIgnored);
+          if (Array.isArray(parsed)) {
+            localIgnored = parsed.filter((v): v is string => typeof v === 'string');
+          }
+        }
+      } catch (e) {
+        console.error(e);
       }
-    } catch (e) {
-      console.error(e);
     }
 
     setCustomTags(localTags);
@@ -154,14 +161,18 @@ export default function ArchiveManager({
         if (isCancelled || error) return;
 
         if (data) {
-          const dbTags = Array.isArray(data.custom_tags) ? (data.custom_tags as string[]) : [];
+          const dbTags = Array.isArray(data.custom_tags)
+            ? data.custom_tags.filter((v): v is string => typeof v === 'string')
+            : [];
           const dbIgnored = Array.isArray(data.ignored_similarity_pairs)
-            ? (data.ignored_similarity_pairs as string[])
+            ? data.ignored_similarity_pairs.filter((v): v is string => typeof v === 'string')
             : [];
           setCustomTags(dbTags);
           setIgnoredSimilarityPairs(dbIgnored);
-          safeSetItem(tagKey, JSON.stringify(dbTags));
-          safeSetItem(ignoredKey, JSON.stringify(dbIgnored));
+          if (canUseLocalCache) {
+            safeSetItem(tagKey, JSON.stringify(dbTags));
+            safeSetItem(ignoredKey, JSON.stringify(dbIgnored));
+          }
         } else if (localTags.length > 0 || localIgnored.length > 0) {
           // DB 행이 아직 없고 기존 로컬 설정이 존재하면 최초 1회 자동 이관
           const { error: migrateErr } = await supabase.from('archive_settings').upsert({
@@ -606,16 +617,19 @@ export default function ArchiveManager({
       const removedSet = new Set(removedNodeIds);
       const linksKey = `novelflow_relation_links_${projectId}`;
       try {
-        const savedLinks = localStorage.getItem(linksKey);
+        const savedLinks = safeGetItem(linksKey);
         if (savedLinks) {
           const parsedLinks = JSON.parse(savedLinks);
           if (Array.isArray(parsedLinks)) {
             const filteredLinks = parsedLinks.filter(
-              (link: { from?: string; to?: string }) =>
-                !(link.from && removedSet.has(link.from)) &&
-                !(link.to && removedSet.has(link.to))
+              (link): link is { from?: string; to?: string } =>
+                Boolean(link) &&
+                typeof link === 'object' &&
+                !Array.isArray(link) &&
+                !((link as { from?: unknown }).from && removedSet.has(String((link as { from?: unknown }).from))) &&
+                !((link as { to?: unknown }).to && removedSet.has(String((link as { to?: unknown }).to)))
             );
-            localStorage.setItem(linksKey, JSON.stringify(filteredLinks));
+            safeSetItem(linksKey, JSON.stringify(filteredLinks));
           }
         }
       } catch (e) {

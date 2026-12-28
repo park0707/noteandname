@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom';
 import { Sun, Moon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useAlertConfirm } from '../context/AlertConfirmContext';
+import { hasUnsavedLocalDraftsForUser } from '../lib/safeStorage';
 
 interface HeaderProps {
   themeMode: 'dark' | 'light';
@@ -10,6 +12,17 @@ interface HeaderProps {
 
 export default function Header({ themeMode, setThemeMode }: HeaderProps) {
   const { user, signOut } = useAuth();
+  const { showConfirm } = useAlertConfirm();
+
+  const handleSignOutClick = async () => {
+    if (user?.id && hasUnsavedLocalDraftsForUser(user.id)) {
+      const confirmed = await showConfirm(
+        '아직 서버에 저장되지 않은 원고가 있습니다. 그래도 로그아웃하시겠습니까?\n로그아웃 시 브라우저 임시 원고도 함께 삭제됩니다.'
+      );
+      if (!confirmed) return;
+    }
+    await signOut();
+  };
 
   return (
     <header className={`w-full h-20 border-b sticky top-0 backdrop-blur-md z-50 transition-colors duration-300 ${themeMode === 'dark' ? 'border-white/[0.06] bg-[#08090A]/85' : 'border-black/[0.06] bg-[#F4F4F6]/85'
@@ -50,7 +63,7 @@ export default function Header({ themeMode, setThemeMode }: HeaderProps) {
                 워크스페이스
               </Link>
               <button
-                onClick={signOut}
+                onClick={() => { void handleSignOutClick(); }}
                 className={`text-[18px] font-semibold transition-colors ${themeMode === 'dark' ? 'text-[#A1A1AA] hover:text-red-400' : 'text-[#555] hover:text-red-500'}`}
               >
                 로그아웃

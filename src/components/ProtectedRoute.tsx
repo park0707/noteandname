@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, ExternalLink, Copy, Check, LogIn, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { safeGetItem } from '../lib/safeStorage';
+import { isProjectCacheOwnedBy, safeGetItem } from '../lib/safeStorage';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -35,7 +35,7 @@ function htmlToPlainText(html: string): string {
   }
 }
 
-function extractCurrentManuscriptForCopy(): string {
+function extractCurrentManuscriptForCopy(lastUserId: string | null): string {
   if (typeof document !== 'undefined') {
     const editors = Array.from(document.querySelectorAll<HTMLElement>('.ProseMirror'));
     const sections: string[] = [];
@@ -62,50 +62,41 @@ function extractCurrentManuscriptForCopy(): string {
     }
   }
 
-  // 집필실이 현재 화면에 열려 있지 않은 경우 localStorage에서 최근 미동기화/저장 원고 폴백 추출
+  // SEC-02: 집필실이 화면에 열려 있지 않은 경우 만료 직전 계정(lastUserId)의
+  // 단일 최근 프로젝트 키(novelflow_last_project_id_${lastUserId})만 안전하게 조회
+  if (!lastUserId) return '';
+
   try {
-    const dirtyProjectIds: string[] = [];
-    const allEpisodeKeys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key) continue;
-      if (key.startsWith('novelflow_episodes_dirty_')) {
-        dirtyProjectIds.push(key.replace('novelflow_episodes_dirty_', ''));
-      } else if (
-        key.startsWith('novelflow_episodes_') &&
-        !key.startsWith('novelflow_episodes_db_synced_')
-      ) {
-        allEpisodeKeys.push(key);
-      }
+    const lastProjectId = safeGetItem(`novelflow_last_project_id_${lastUserId}`);
+    if (!lastProjectId || !isProjectCacheOwnedBy(lastProjectId, lastUserId)) {
+      return '';
     }
 
-    const candidateKeys =
-      dirtyProjectIds.length > 0
-        ? dirtyProjectIds.map(pid => `novelflow_episodes_${pid}`)
-        : allEpisodeKeys;
+    const raw = safeGetItem(`novelflow_episodes_${lastProjectId}`);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return '';
 
     let latestEp: StoredEpisodeLike | null = null;
     let latestTime = -1;
 
-    candidateKeys.forEach(key => {
-      const raw = localStorage.getItem(key);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return;
-      (parsed as StoredEpisodeLike[]).forEach(ep => {
-        if (ep.isFolder) return;
-        const ts = ep.updatedAt ? Date.parse(ep.updatedAt) : 0;
-        if (ts >= latestTime) {
-          latestTime = ts;
-          latestEp = ep;
-        }
-      });
+    (parsed as unknown[]).forEach(item => {
+      // SEC-03: null/비객체 원소 오염 시 전체 복사 중단 방지 가드
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+      const ep = item as StoredEpisodeLike;
+      if (ep.isFolder) return;
+      const parsedTs = typeof ep.updatedAt === 'string' ? Date.parse(ep.updatedAt) : NaN;
+      const ts = Number.isNaN(parsedTs) ? 0 : parsedTs;
+      if (ts >= latestTime) {
+        latestTime = ts;
+        latestEp = ep;
+      }
     });
 
     if (latestEp) {
       const target = latestEp as StoredEpisodeLike;
-      const title = (target.title || '').trim();
-      const body = htmlToPlainText(target.content || '');
+      const title = typeof target.title === 'string' ? target.title.trim() : '';
+      const body = typeof target.content === 'string' ? htmlToPlainText(target.content) : '';
       if (title || body) {
         return title ? `[${title}]\n\n${body}` : body;
       }
@@ -118,7 +109,15 @@ function extractCurrentManuscriptForCopy(): string {
 }
 
 export default function ProtectedRoute({ children, themeMode }: ProtectedRouteProps) {
-  const { user, loading, sessionExpired, clearSessionExpired, recheckSession } = useAuth();
+  const {
+    user,
+    loading,
+    sessionExpired,
+    lastAuthenticatedUserId,
+    accountSwitchCount,
+    clearSessionExpired,
+    recheckSession,
+  } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const effectiveThemeMode: 'dark' | 'light' =
@@ -172,7 +171,7 @@ export default function ProtectedRoute({ children, themeMode }: ProtectedRoutePr
 
   const handleCopyManuscript = async () => {
     window.dispatchEvent(new CustomEvent('novelflow:flush-editor-sync', { detail: { hadPending: false } }));
-    const text = extractCurrentManuscriptForCopy();
+    const text = extractCurrentManuscriptForCopy(lastAuthenticatedUserId);
     if (!text) {
       setCopyState('empty');
       setTimeout(() => setCopyState('idle'), 2500);
@@ -229,11 +228,12 @@ export default function ProtectedRoute({ children, themeMode }: ProtectedRoutePr
   }
 
   // 정상 세션 또는 집필 중 세션 만료(언마운트 차단 + 복구 오버레이 모달)
+  // SEC-01: accountSwitchCount key를 통해 타 계정 전환 시에만 하위 워크스페이스 트리 강제 리마운트 (동일 계정 복구 시 보존)
   return (
     <>
-      {children}
+      <Fragment key={accountSwitchCount}>{children}</Fragment>
       {showSessionExpiredOverlay && (
-        <div className="fixed inset-0 z-[9995] flex items-center justify-center p-4 font-sans">
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 font-sans">
           <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" />
           <div
             role="dialog"

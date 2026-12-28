@@ -17,6 +17,7 @@ import type {
 } from './types';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
+import { isProjectCacheOwnedBy, safeGetItem } from '../../lib/safeStorage';
 import {
   writeLocalOrWarn,
   filterValidObjectsWithStringId,
@@ -251,7 +252,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       createTiptapEditorProps({
         spellcheck:
           typeof window !== 'undefined' &&
-          localStorage.getItem('novelflow_editor_spellcheck') === 'true',
+          safeGetItem('novelflow_editor_spellcheck') === 'true',
       }),
     []
   );
@@ -394,18 +395,19 @@ export default function WritingSpace(props: WritingSpaceProps) {
   }, []);
   const [characterTooltipEnabled, setCharacterTooltipEnabled] = useState<boolean>(() => {
     if (!selectedProject.id) return true;
-    const saved = localStorage.getItem(`novelflow_char_tooltip_enabled_${selectedProject.id}`);
+    if (userId && !isProjectCacheOwnedBy(selectedProject.id, userId)) return true;
+    const saved = safeGetItem(`novelflow_char_tooltip_enabled_${selectedProject.id}`);
     return saved === null ? true : saved === 'true';
   });
 
   const handleToggleCharacterTooltip = useCallback(
     (nextVal: boolean) => {
       setCharacterTooltipEnabled(nextVal);
-      if (selectedProject.id) {
+      if (selectedProject.id && (!userId || isProjectCacheOwnedBy(selectedProject.id, userId))) {
         writeLocalOrWarn(`novelflow_char_tooltip_enabled_${selectedProject.id}`, String(nextVal));
       }
     },
-    [selectedProject.id]
+    [selectedProject.id, userId]
   );
 
   // 설정 모달(SettingsModal)의 집필실 환경 변경 사항 실시간 동기화
@@ -1534,13 +1536,15 @@ export default function WritingSpace(props: WritingSpaceProps) {
       }
 
       const snapKey = `novelflow_snapshots_${selectedProject.id}_${episode.id}`;
-      try {
-        const savedRaw = localStorage.getItem(snapKey);
-        const parsedExisting = savedRaw ? JSON.parse(savedRaw) : [];
-        const existing: Snapshot[] = filterValidObjectsWithStringId<Snapshot>(parsedExisting);
-        writeLocalOrWarn(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
-      } catch {
-        writeLocalOrWarn(snapKey, JSON.stringify([backupSnap]));
+      if (!userId || isProjectCacheOwnedBy(selectedProject.id, userId)) {
+        try {
+          const savedRaw = safeGetItem(snapKey);
+          const parsedExisting = savedRaw ? JSON.parse(savedRaw) : [];
+          const existing: Snapshot[] = filterValidObjectsWithStringId<Snapshot>(parsedExisting);
+          writeLocalOrWarn(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
+        } catch {
+          writeLocalOrWarn(snapKey, JSON.stringify([backupSnap]));
+        }
       }
 
       dbBackupRows.push({

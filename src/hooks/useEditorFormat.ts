@@ -3,7 +3,7 @@ import { useEditorState } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import type { FontOption } from '../lib/fonts';
 import { DEFAULT_FONTS } from '../lib/fonts';
-import { safeSetItem, safeRemoveItem } from '../lib/safeStorage';
+import { safeGetItem, safeSetItem, safeRemoveItem } from '../lib/safeStorage';
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 
 export interface EditorActiveFormatState {
@@ -143,22 +143,23 @@ export function useEditorFormat(editor: Editor | null = null) {
 
   // 3. 줄간격 (localStorage 연동)
   const [lineHeight, setLineHeight] = useState<string>(() => {
-    return localStorage.getItem('novelflow_editor_lineheight') || '1.8';
+    return safeGetItem('novelflow_editor_lineheight') || '1.8';
   });
 
   // 4. 폭 (localStorage 연동)
   const [editorWidth, setEditorWidth] = useState<'narrow' | 'normal' | 'wide'>(() => {
-    return (localStorage.getItem('novelflow_editor_width') as 'narrow' | 'normal' | 'wide') || 'normal';
+    const raw = safeGetItem('novelflow_editor_width');
+    return raw === 'narrow' || raw === 'normal' || raw === 'wide' ? raw : 'normal';
   });
 
   // 5. 타이프라이터 모드 (localStorage 연동)
   const [typewriterMode, setTypewriterMode] = useState<boolean>(() => {
-    return localStorage.getItem('novelflow_editor_typewritermode') === 'true';
+    return safeGetItem('novelflow_editor_typewritermode') === 'true';
   });
 
   const [recentFontIds, setRecentFontIds] = useState<string[]>(() => {
     try {
-      const parsed = JSON.parse(localStorage.getItem('novelflow_recent_fonts') || '[]');
+      const parsed = JSON.parse(safeGetItem('novelflow_recent_fonts') || '[]');
       return Array.isArray(parsed)
         ? parsed.filter((id): id is string => typeof id === 'string')
         : [];
@@ -299,16 +300,25 @@ export function useEditorFormat(editor: Editor | null = null) {
 
     const loadUploadedFonts = async () => {
       try {
-        const saved = JSON.parse(localStorage.getItem('novelflow_uploaded_fonts') || '[]');
+        const saved = JSON.parse(safeGetItem('novelflow_uploaded_fonts') || '[]');
         const items = Array.isArray(saved) ? saved : [];
         const activeIdSet = new Set<string>();
         const restored: FontOption[] = [];
 
         for (const item of items) {
-          if (!item || typeof item.id !== 'string' || typeof item.family !== 'string') continue;
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            typeof item.id !== 'string' ||
+            typeof item.family !== 'string' ||
+            typeof item.dataUrl !== 'string' ||
+            !item.dataUrl.startsWith('data:')
+          ) {
+            continue;
+          }
           activeIdSet.add(item.id);
           try {
-            if (!uploadedFontFacesRef.current[item.id] && typeof item.dataUrl === 'string') {
+            if (!uploadedFontFacesRef.current[item.id]) {
               const response = await fetch(item.dataUrl);
               const buffer = await response.arrayBuffer();
               const fontFace = new FontFace(item.family, buffer);
@@ -414,8 +424,14 @@ export function useEditorFormat(editor: Editor | null = null) {
         reader.readAsDataURL(file);
       });
 
-      const saved = JSON.parse(localStorage.getItem('novelflow_uploaded_fonts') || '[]');
-      const nextSaved = [...(Array.isArray(saved) ? saved : []), { id: fontId, label: family, family, dataUrl }];
+      let savedList: unknown[] = [];
+      try {
+        const parsed = JSON.parse(safeGetItem('novelflow_uploaded_fonts') || '[]');
+        if (Array.isArray(parsed)) savedList = parsed;
+      } catch {
+        savedList = [];
+      }
+      const nextSaved = [...savedList, { id: fontId, label: family, family, dataUrl }];
       const persisted = safeSetItem('novelflow_uploaded_fonts', JSON.stringify(nextSaved));
 
       const newFont: FontOption = {
@@ -456,7 +472,7 @@ export function useEditorFormat(editor: Editor | null = null) {
       if (!confirmed) return;
 
       try {
-        const saved = JSON.parse(localStorage.getItem('novelflow_uploaded_fonts') || '[]');
+        const saved = JSON.parse(safeGetItem('novelflow_uploaded_fonts') || '[]');
         const nextSaved = Array.isArray(saved)
           ? saved.filter((item: { id?: string }) => item?.id !== fontId)
           : [];

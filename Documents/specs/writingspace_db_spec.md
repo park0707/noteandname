@@ -15,9 +15,10 @@
 | `character_history_logs` | 신설 (`episode_id` `ON DELETE SET NULL`, `project_id` `ON DELETE CASCADE`) | `novelflow_char_history_${projectId}` | 소유자 RLS(`projects.user_id = auth.uid()`) 적용 |
 | `foreshadowings` | `target_chapter` `NULL` 허용 (`allow_nullable_foreshadowing_target_chapter` 마이그레이션, 회수 시점 미정 지원) | `novelflow_foreshadowings_${projectId}`,<br>`novelflow_foreshadowings_dirty_${projectId}`,<br>`novelflow_foreshadowings_db_synced_${projectId}` | 400ms 디바운스 `upsert` + 차분 `delete` + 오프라인 dirty 영속 병합 |
 | `user_settings` | 신설 (`user_id uuid PK`, `episode_naming_config jsonb` — `projectStartNumbers` 작품별 시작 번호 포함, `created_at`, `updated_at`) | `novelflow_episode_naming_config_${userId}`,<br>`novelflow_episode_naming_pending_${userId}` | 제목 템플릿 계정 전역 · `start` 모드 시작 번호 작품별 독립 관리 (`DEF-704` 미동기화 보호 포함) |
+| `ai_rate_limits` | 신설 (`user_id`, `bucket`, `window_type` `'minute'\|'day'`, `window_start`, `request_count`, 복합 PK) + `consume_ai_rate_limit` RPC (`SECURITY INVOKER`, `service_role` 전용) | - | Edge Function v10(`ai-naming`, `ai-character-extract`) 사용자별 분당 15회 · 일일 통합 200회 영속 레이트 리밋 |
 | `trash_episodes` | **DROPPED** (`episodes.deleted_at`로 이관 완료 후 제거) | - | `2026-12-18` 마이그레이션 `drop_legacy_trash_episodes` (`20261218092612`)로 `DROP` 완료 |
 
-> **RLS 현황 (2026-12-28 최종 실측)**: `public` 스키마 10개 테이블(`projects`, `episodes`, `episode_versions`, `foreshadowings`, `archives`, `archive_settings`, `character_history_logs`, `nodes`, `relations`, `user_settings`) 전원 `RLS ON`, 테이블당 4종 소유자 정책(`TO authenticated`, `(select auth.uid())` initPlan 패턴), `USING (true)` 0건, `anon` 권한 전면 회수 및 `authenticated` 최소 CRUD 권한(`SELECT`/`INSERT`/`UPDATE`/`DELETE`) 적용 확인.
+> **RLS 현황 (2026-12-28 Part 2 최종 실측)**: `public` 스키마 11개 테이블(`projects`, `episodes`, `episode_versions`, `foreshadowings`, `archives`, `archive_settings`, `character_history_logs`, `nodes`, `relations`, `user_settings`, `ai_rate_limits`) 전원 `RLS ON`, `USING (true)` 0건, `anon` 권한 전면 회수. 도메인 10개 테이블은 4종 소유자 정책(`TO authenticated`, `(select auth.uid())` initPlan 패턴) + `SEC-05` 보조 FK 동일 프로젝트 소속 `WITH CHECK`(`character_history_logs(character_id, episode_id)`, `nodes(archive_item_id)`, `episodes(parent_id)` + 비노출 `private.episode_belongs_to_user_project` 헬퍼) 적용 완료. `ai_rate_limits`는 `anon`/`authenticated` 직접 권한 전면 회수 및 `service_role` RPC 전용으로 격리. DB Security Advisor 경고 0건.
 
 ---
 
