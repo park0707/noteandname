@@ -112,7 +112,15 @@ export function useEpisodes(
           try {
             const parsed = JSON.parse(savedTrash);
             if (Array.isArray(parsed)) {
-              setLocalTrashEpisodes(parsed as Episode[]);
+              setLocalTrashEpisodes(
+                parsed.filter(
+                  (item): item is Episode =>
+                    Boolean(item) &&
+                    typeof item === 'object' &&
+                    !Array.isArray(item) &&
+                    typeof (item as { id?: unknown }).id === 'string'
+                )
+              );
             }
           } catch (e) {
             console.error(e);
@@ -164,7 +172,7 @@ export function useEpisodes(
       const resolved = resolveNextEpisodeTitle(episodes, namingConfig);
       title = resolved.title;
       if (resolved.shouldPersistConfig) {
-        void saveUserEpisodeNamingConfig(userId, resolved.nextConfig);
+        void saveUserEpisodeNamingConfig(userId, resolved.nextConfig, { notifyOnError: true });
       }
     }
 

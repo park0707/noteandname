@@ -1,6 +1,6 @@
 import type { Episode } from '../components/workspace/types';
 import { supabase } from './supabase';
-import { safeGetItem, safeSetItem } from './safeStorage';
+import { safeGetItem, safeRemoveItem, safeSetItem } from './safeStorage';
 
 export type EpisodeNumberingMode = 'count' | 'start';
 
@@ -40,9 +40,28 @@ export interface EpisodeNamingChangedDetail {
 }
 
 const STORAGE_KEY_PREFIX = 'novelflow_episode_naming_config';
+const PENDING_SYNC_KEY_PREFIX = 'novelflow_episode_naming_pending';
+const AUX_SYNC_WARNING_EVENT = 'novelflow:aux-sync-warning';
 
 function getStorageKey(userId?: string | null): string {
   return userId ? `${STORAGE_KEY_PREFIX}_${userId}` : STORAGE_KEY_PREFIX;
+}
+
+function getPendingSyncKey(userId: string): string {
+  return `${PENDING_SYNC_KEY_PREFIX}_${userId}`;
+}
+
+function notifyEpisodeNamingSyncFailure(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent(AUX_SYNC_WARNING_EVENT, {
+      detail: {
+        domain: '회차 자동 제목',
+        message:
+          '다음 회차 번호 클라우드 동기화에 실패했습니다. (로컬에 보관 중 · 네트워크 상태를 확인해 주세요)',
+      },
+    })
+  );
 }
 
 export function sanitizeEpisodeNamingConfig(raw: unknown): EpisodeNamingConfig {
@@ -197,7 +216,24 @@ export function emitEpisodeNamingChanged(
 
 let dbSaveQueue: Promise<void> = Promise.resolve();
 const hydratedUserIds = new Set<string>();
+const pendingSyncUserIds = new Set<string>();
+const saveSeqByUser: { [userId: string]: number } = {};
 const inFlightFetches: { [userId: string]: Promise<EpisodeNamingConfig> | undefined } = {};
+
+export function hasPendingEpisodeNamingSync(userId: string | null): boolean {
+  if (!userId) return false;
+  return pendingSyncUserIds.has(userId) || safeGetItem(getPendingSyncKey(userId)) === '1';
+}
+
+function markPendingEpisodeNamingSync(userId: string): void {
+  pendingSyncUserIds.add(userId);
+  safeSetItem(getPendingSyncKey(userId), '1');
+}
+
+function clearPendingEpisodeNamingSync(userId: string): void {
+  pendingSyncUserIds.delete(userId);
+  safeRemoveItem(getPendingSyncKey(userId));
+}
 
 export function hasHydratedEpisodeNamingConfig(userId: string | null): boolean {
   return Boolean(userId && hydratedUserIds.has(userId));
@@ -211,10 +247,18 @@ export async function fetchUserEpisodeNamingConfig(
     return { ...DEFAULT_EPISODE_NAMING_CONFIG };
   }
 
+  // DEF-704: 직전 DB 저장이 실패해 로컬에 미동기화 번호가 남아 있으면 서버 구값으로 덮어쓰지 않고 로컬 우선 보존
+  if (hasPendingEpisodeNamingSync(userId)) {
+    hydratedUserIds.add(userId);
+    return readCachedEpisodeNamingConfig(userId);
+  }
+
   const existingPromise = inFlightFetches[userId];
   if (existingPromise && !options?.force) {
     return existingPromise;
   }
+
+  const startSeq = saveSeqByUser[userId] ?? 0;
 
   const task = (async () => {
     try {
@@ -230,6 +274,11 @@ export async function fetchUserEpisodeNamingConfig(
       }
 
       hydratedUserIds.add(userId);
+
+      // 조회 도중 로컬 저장이 발생했거나 미동기화 상태가 되었으면 서버 구값으로 덮어쓰기 차단
+      if (hasPendingEpisodeNamingSync(userId) || (saveSeqByUser[userId] ?? 0) !== startSeq) {
+        return readCachedEpisodeNamingConfig(userId);
+      }
 
       if (data && data.episode_naming_config !== undefined && data.episode_naming_config !== null) {
         const sanitized = writeCachedEpisodeNamingConfig(
@@ -258,7 +307,8 @@ export async function fetchUserEpisodeNamingConfig(
 
 export function saveUserEpisodeNamingConfig(
   userId: string | null,
-  config: EpisodeNamingConfig
+  config: EpisodeNamingConfig,
+  options?: { notifyOnError?: boolean }
 ): Promise<{ ok: boolean; config: EpisodeNamingConfig; error?: unknown }> {
   const sanitized = writeCachedEpisodeNamingConfig(config, userId);
   emitEpisodeNamingChanged(sanitized, userId);
@@ -268,6 +318,9 @@ export function saveUserEpisodeNamingConfig(
   }
 
   hydratedUserIds.add(userId);
+  const mySeq = (saveSeqByUser[userId] ?? 0) + 1;
+  saveSeqByUser[userId] = mySeq;
+  markPendingEpisodeNamingSync(userId);
 
   return new Promise(resolve => {
     dbSaveQueue = dbSaveQueue
@@ -283,12 +336,21 @@ export function saveUserEpisodeNamingConfig(
           );
           if (error) {
             console.error('Failed to save user_settings episode_naming_config:', error);
+            if (options?.notifyOnError) {
+              notifyEpisodeNamingSyncFailure();
+            }
             resolve({ ok: false, config: sanitized, error });
             return;
+          }
+          if (saveSeqByUser[userId] === mySeq) {
+            clearPendingEpisodeNamingSync(userId);
           }
           resolve({ ok: true, config: sanitized });
         } catch (err) {
           console.error('Failed to save user_settings episode_naming_config:', err);
+          if (options?.notifyOnError) {
+            notifyEpisodeNamingSyncFailure();
+          }
           resolve({ ok: false, config: sanitized, error: err });
         }
       });

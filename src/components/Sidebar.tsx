@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import SettingsModal from './SettingsModal';
+const SettingsModal = lazy(() => import('./SettingsModal'));
 import {
   LayoutDashboard,
   Sparkles,
@@ -292,18 +292,22 @@ export default function Sidebar({
         </button>
       </div>
 
-      {/* 중앙 통합 설정 모달 */}
-      <SettingsModal
-        isOpen={showSettings}
-        themeMode={themeMode}
-        setThemeMode={setThemeMode}
-        selectedProjectId={selectedProject?.id ?? null}
-        targetWordCount={targetWordCount}
-        onTargetWordCountChange={onTargetWordCountChange}
-        activeEpisodeCount={activeEpisodeCount}
-        onClose={() => setShowSettings(false)}
-        onBeforeSignOut={onBeforeSignOut}
-      />
+      {/* 중앙 통합 설정 모달 (DEF-703: 지연 로딩 분리) */}
+      {showSettings && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen={showSettings}
+            themeMode={themeMode}
+            setThemeMode={setThemeMode}
+            selectedProjectId={selectedProject?.id ?? null}
+            targetWordCount={targetWordCount}
+            onTargetWordCountChange={onTargetWordCountChange}
+            activeEpisodeCount={activeEpisodeCount}
+            onClose={() => setShowSettings(false)}
+            onBeforeSignOut={onBeforeSignOut}
+          />
+        </Suspense>
+      )}
     </aside>
   );
 }

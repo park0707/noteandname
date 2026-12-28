@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { useBlocker } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
@@ -18,14 +18,14 @@ import {
 } from '../lib/episodeNaming';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
-import CreateProjectModal from '../components/CreateProjectModal';
-import ProjectSettingsModal from '../components/ProjectSettingsModal';
-import EpisodeRecoveryModal from '../components/workspace/EpisodeRecoveryModal';
+const CreateProjectModal = lazy(() => import('../components/CreateProjectModal'));
+const ProjectSettingsModal = lazy(() => import('../components/ProjectSettingsModal'));
+const EpisodeRecoveryModal = lazy(() => import('../components/workspace/EpisodeRecoveryModal'));
 import type { DirtyEpisodeConflictItem } from '../components/workspace/EpisodeRecoveryModal';
-import EpisodeConflictModal from '../components/workspace/EpisodeConflictModal';
+const EpisodeConflictModal = lazy(() => import('../components/workspace/EpisodeConflictModal'));
 import type { SaveConflictEpisodeItem } from '../components/workspace/EpisodeConflictModal';
 import { Plus, FolderOpen, Trash2, AlertCircle, AlertTriangle, RefreshCw, X } from 'lucide-react';
-import InfoPage from './InfoPage';
+const InfoPage = lazy(() => import('./InfoPage'));
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 
 // Import new modularized components
@@ -62,6 +62,18 @@ function isValidUUID(id: string | undefined | null): id is string {
 
 function ensureUUID(id: string): string {
   return isValidUUID(id) ? id : crypto.randomUUID();
+}
+
+// DEF-701: 손상된 localStorage 배열([null, 123] 등)에서 비정상 원소를 걸러내는 공용 shape 가드
+function filterValidObjectsWithStringId<T extends { id: string }>(raw: unknown): T[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is T =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      typeof (item as { id?: unknown }).id === 'string'
+  );
 }
 
 function formatDate(iso: string) {
@@ -865,7 +877,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           try {
             const parsed = JSON.parse(savedTrash);
             if (Array.isArray(parsed)) {
-              setTrashEpisodes(parsed as Episode[]);
+              setTrashEpisodes(filterValidObjectsWithStringId<Episode>(parsed));
             }
           } catch (e) {
             console.error(e);
@@ -2086,7 +2098,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           if (localSaved) {
             const parsedLocal = JSON.parse(localSaved);
             if (Array.isArray(parsedLocal)) {
-              localEpisodes = parsedLocal as Episode[];
+              localEpisodes = filterValidObjectsWithStringId<Episode>(parsedLocal);
               localEpisodes.forEach(ep => {
                 localEpMap[ep.id] = ep;
               });
@@ -2254,7 +2266,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             if (isCancelled) return;
             if (upsertError) throw upsertError;
             if (shouldPersistNamingConfig) {
-              void saveUserEpisodeNamingConfig(userId, nextNamingConfig);
+              void saveUserEpisodeNamingConfig(userId, nextNamingConfig, { notifyOnError: true });
             }
             const createdUpdatedMap: { [id: string]: string } = {};
             (createdRows || []).forEach((r: { id: string; updated_at: string }) => {
@@ -2280,7 +2292,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             if (!Array.isArray(rawParsed)) {
               throw new Error('Invalid local episodes payload');
             }
-            const parsed = rawParsed as Episode[];
+            const parsed = filterValidObjectsWithStringId<Episode>(rawParsed);
             const baseline: { [id: string]: string } = {};
             const persistedVersions = readSyncedEpisodeVersions(projectId);
             const baselineUpdatedAt: { [id: string]: string } = {};
@@ -2757,7 +2769,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             try {
               const parsed = JSON.parse(saved);
               if (Array.isArray(parsed)) {
-                fsToUpsert = parsed as Foreshadowing[];
+                fsToUpsert = filterValidObjectsWithStringId<Foreshadowing>(parsed);
               }
             } catch (e) {
               console.error(e);
@@ -2812,7 +2824,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            setForeshadowings(Array.isArray(parsed) ? (parsed as Foreshadowing[]) : []);
+            setForeshadowings(filterValidObjectsWithStringId<Foreshadowing>(parsed));
           } catch (e) {
             console.error(e);
           }
@@ -2996,7 +3008,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           if (saved) {
             try {
               const parsed = JSON.parse(saved);
-              if (Array.isArray(parsed)) localItems = parsed;
+              if (Array.isArray(parsed)) localItems = filterValidObjectsWithStringId<ArchiveItem>(parsed);
             } catch (e) {
               console.error(e);
             }
@@ -3020,8 +3032,8 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
               try {
                 const rawHist = localStorage.getItem(historyKey);
                 if (rawHist) {
-                  const parsedHist = JSON.parse(rawHist) as CharacterHistoryLog[];
-                  if (Array.isArray(parsedHist)) {
+                  const parsedHist = filterValidObjectsWithStringId<CharacterHistoryLog>(JSON.parse(rawHist));
+                  if (parsedHist.length > 0) {
                     const remappedHist = parsedHist.map(l =>
                       archIdRemap[l.characterId]
                         ? { ...l, characterId: archIdRemap[l.characterId] }
@@ -3045,8 +3057,8 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
               try {
                 const rawNodes = localStorage.getItem(nodesKey);
                 if (rawNodes) {
-                  const parsedNodes = JSON.parse(rawNodes) as Node[];
-                  if (Array.isArray(parsedNodes)) {
+                  const parsedNodes = filterValidObjectsWithStringId<Node>(JSON.parse(rawNodes));
+                  if (parsedNodes.length > 0) {
                     const remappedNodes = parsedNodes.map(n =>
                       n.archiveItemId && archIdRemap[n.archiveItemId]
                         ? { ...n, archiveItemId: archIdRemap[n.archiveItemId] }
@@ -3070,8 +3082,9 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
               try {
                 const rawPairs = localStorage.getItem(ignoredSimKey);
                 if (rawPairs) {
-                  const parsedPairs = JSON.parse(rawPairs) as string[];
-                  if (Array.isArray(parsedPairs)) {
+                  const parsedRawPairs = JSON.parse(rawPairs);
+                  if (Array.isArray(parsedRawPairs)) {
+                    const parsedPairs = parsedRawPairs.filter((p): p is string => typeof p === 'string');
                     const remappedPairs = parsedPairs.map(pairKey => {
                       const parts = pairKey.split('__');
                       if (parts.length !== 2) return pairKey;
@@ -3107,7 +3120,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            archiveItemsRef.current = Array.isArray(parsed) ? parsed : [];
+            archiveItemsRef.current = filterValidObjectsWithStringId<ArchiveItem>(parsed);
             setArchiveItems(archiveItemsRef.current);
           } catch (e) {
             console.error(e);
@@ -3226,10 +3239,15 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           const alreadySynced = localStorage.getItem(historySyncedKey) === '1';
           const saved = localStorage.getItem(historyKey);
           if (!alreadySynced && saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed) && parsed.length > 0) {
+            let validLogs: CharacterHistoryLog[] = [];
+            try {
+              validLogs = filterValidObjectsWithStringId<CharacterHistoryLog>(JSON.parse(saved));
+            } catch {
+              validLogs = [];
+            }
+            if (validLogs.length > 0) {
               // 최초 1회 로컬→DB 이관 대상이므로 hydratedHistoryRef를 설정하지 않아 저장 이펙트가 1회 이관 실행
-              setCharacterHistoryLogs(parsed);
+              setCharacterHistoryLogs(validLogs);
             } else {
               const emptyLogs: CharacterHistoryLog[] = [];
               hydratedHistoryRef.current = emptyLogs;
@@ -3252,7 +3270,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            setCharacterHistoryLogs(Array.isArray(parsed) ? (parsed as CharacterHistoryLog[]) : []);
+            setCharacterHistoryLogs(filterValidObjectsWithStringId<CharacterHistoryLog>(parsed));
           } catch {
             setCharacterHistoryLogs([]);
           }
@@ -3622,7 +3640,9 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           ) : (
             <>
               {activeFeature === 'info' ? (
-                <InfoPage themeMode={themeMode} onClose={() => handleFeatureSelect('projects')} />
+                <Suspense fallback={null}>
+                  <InfoPage themeMode={themeMode} onClose={() => handleFeatureSelect('projects')} />
+                </Suspense>
               ) : (
                 <>
                   <div className={`px-8 py-5 border-b flex items-center justify-between shrink-0 ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`}>
@@ -3714,45 +3734,57 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
 
       {/* 프로젝트 생성 모달 */}
       {showCreateModal && (
-        <CreateProjectModal
-          themeMode={themeMode}
-          onClose={() => setShowCreateModal(false)}
-          onSubmit={handleCreateProject}
-        />
+        <Suspense fallback={null}>
+          <CreateProjectModal
+            themeMode={themeMode}
+            onClose={() => setShowCreateModal(false)}
+            onSubmit={handleCreateProject}
+          />
+        </Suspense>
       )}
 
       {/* 작품 설정 모달 */}
       {showProjectSettingsModal && selectedProject && (
-        <ProjectSettingsModal
-          themeMode={themeMode}
-          project={selectedProject}
-          episodeCount={episodes.filter(ep => !ep.isFolder).length}
-          onClose={() => setShowProjectSettingsModal(false)}
-          onSubmit={handleUpdateProjectDetails}
-        />
+        <Suspense fallback={null}>
+          <ProjectSettingsModal
+            themeMode={themeMode}
+            project={selectedProject}
+            episodeCount={episodes.filter(ep => !ep.isFolder).length}
+            onClose={() => setShowProjectSettingsModal(false)}
+            onSubmit={handleUpdateProjectDetails}
+          />
+        </Suspense>
       )}
 
       {/* QA-01: 미동기화 로컬 원고 복구 선택 모달 */}
-      <EpisodeRecoveryModal
-        isDark={isDark}
-        isOpen={Boolean(episodeRecoveryConflict)}
-        conflicts={episodeRecoveryConflict?.conflicts ?? []}
-        isSubmitting={isResolvingRecovery}
-        errorMessage={recoveryError}
-        onRecoverLocal={() => { void handleRecoverLocalEpisodes(); }}
-        onLoadServer={handleLoadServerEpisodes}
-      />
+      {episodeRecoveryConflict && (
+        <Suspense fallback={null}>
+          <EpisodeRecoveryModal
+            isDark={isDark}
+            isOpen={true}
+            conflicts={episodeRecoveryConflict.conflicts}
+            isSubmitting={isResolvingRecovery}
+            errorMessage={recoveryError}
+            onRecoverLocal={() => { void handleRecoverLocalEpisodes(); }}
+            onLoadServer={handleLoadServerEpisodes}
+          />
+        </Suspense>
+      )}
 
       {/* QA-06: 멀티 기기 동시 편집 충돌 해결 모달 */}
-      <EpisodeConflictModal
-        isDark={isDark}
-        isOpen={Boolean(episodeSaveConflict)}
-        conflicts={episodeSaveConflict?.conflicts ?? []}
-        isSubmitting={isResolvingSaveConflict}
-        errorMessage={saveConflictError}
-        onOverwriteServer={() => { void handleOverwriteServerConflict(); }}
-        onLoadServerLatest={handleLoadServerLatestConflict}
-      />
+      {episodeSaveConflict && (
+        <Suspense fallback={null}>
+          <EpisodeConflictModal
+            isDark={isDark}
+            isOpen={true}
+            conflicts={episodeSaveConflict.conflicts}
+            isSubmitting={isResolvingSaveConflict}
+            errorMessage={saveConflictError}
+            onOverwriteServer={() => { void handleOverwriteServerConflict(); }}
+            onLoadServerLatest={handleLoadServerLatestConflict}
+          />
+        </Suspense>
+      )}
 
       {/* DEF-301: 모달 백드롭(z-[9990]) 뒤로 가려지지 않도록 최상위 포털 플로팅 배너 승격 (alertdialog z-[9999] 미만) */}
       {typeof document !== 'undefined' &&

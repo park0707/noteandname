@@ -2,10 +2,10 @@
 
 - **발행 일시**: 2026-12-23 KST
 - **담당 역할**: 릴리즈 매니저 겸 수석 QA 아키텍트
-- **기준 커밋**: `268b5bb` (`집필실 마지막 점검`)
+- **기준 커밋**: `268b5bb` (`집필실 마지막 점검`) → `044af25` + QA 7차 보완 반영 (2026-12-28 최종 마감)
 - **정식 운영 도메인**: `https://noteandname-phj030707s-projects.vercel.app`
   - *(구 주소 `https://noteandname.vercel.app`는 과거 타 계정 Vercel 연결분으로 동결/미사용)*
-- **대상 리포트**: `session1_static_infra.md` ~ `session5_perf_mobile_edge.md` + 세션 6 실측/수동 UAT 통합
+- **대상 리포트**: `session1_static_infra.md` ~ `session5_perf_mobile_edge.md` + 세션 6 실측/수동 UAT + **`session7_final_readiness_audit.md` (포스트-QA `044af25` 통합 감사 및 `DEF-701`~`DEF-704` 마감)**
 
 ---
 
@@ -15,8 +15,8 @@
 |:---|:---|:---|:---:|
 | Blocker 결함 | 0건 | **0건** | PASS |
 | Critical / Major 결함 | 0건 | **0건** | PASS |
-| 코드 결함 해소 (S1~S6 누적) | 전량 | **21건 수정 완료** (미해결 Minor **0건**) | PASS |
-| 정적 빌드 / 린트 / 비밀키 스캔 | 0 에러 · 0 노출 | `tsc -b` **0** · `oxlint` **0** · `vite build` **성공** (`>500 kB` **0건**) · 비밀키 **0건** | PASS |
+| 코드 결함 해소 (S1~S7 누적) | 전량 | **24건 수정 완료** (`DEF-701`·`DEF-703`·`DEF-704` 추가 해소, `DEF-702` 현행 유지 확정, 미해결 Minor **0건**) | PASS |
+| 정적 빌드 / 린트 / 비밀키 스캔 | 0 에러 · 0 노출 | `tsc -b` **0** · `oxlint` **0** · `vite build` **성공** (`WorkspacePage` **`392.10 kB`**, `>500 kB` **0건**) · 비밀키 **0건** | PASS |
 | 라이브 배포 동기화 & 보안 헤더 | 4종 헤더 · SSO OFF | **`200 OK`** · 4종 헤더 반영 · SSO 잠금 해제 확인 | PASS |
 | 외부 콘솔 (`C-08`) | 핵심 설정 완료 | Supabase / Google / Kakao 완료 · **Google AI Studio 유료화(배포 직전 예정)** | **CONDITIONAL** |
 | 실전 OAuth (`D-05`) | Google / Kakao | 양쪽 시크릿 창 로그인·저장·로그아웃·재로그인 **PASS** | PASS |
@@ -59,6 +59,13 @@
   - `DEF-601`: 비-집필실 3개소(`nodes` 폴백·`name_bank`·`naming_presets`) `Array.isArray` + 원소 shape 가드 보강
   - `DEF-602`: `WritingSpace.tsx` 한글 IME 단축키(`Ctrl/Cmd+F, H, Z, Y`) `e.code` 폴백 및 포커스 중 Windows `Process`/`keyCode: 229` Undo/Redo 지원
 
+- **세션 7 (2026-12-28, `044af25` 후속 최종 감사) — 3건 수정 · 1건 현행 유지**:
+  - `DEF-701`: `WorkspacePage.tsx`·`useEpisodes.ts`·`WritingSpace.tsx` 손상 `localStorage` 배열 소비처 전원 원소 shape 가드(`filterValidObjectsWithStringId` / `filterValidSnapshots`) 보강
+  - `DEF-702`: 문서 없는 빈 폴더 전용 작품 ZIP 진입점 **현행 유지 확정**
+  - `DEF-703`: `SettingsModal` 및 온디맨드 모달/`DiffViewPane` 15종 `React.lazy` 지연 로딩 분리 → `WorkspacePage` **`503.99 kB → 392.10 kB` (`-111.89 kB`)**, `>500 kB` 경고 0건 회복
+  - `DEF-704`: `episodeNaming.ts` 미동기화 pending 플래그·단조 시퀀스·실패 안내 토스트(`novelflow:aux-sync-warning`) 도입으로 DB 저장 실패 시 번호 중복 차단 및 자동 복구 완성
+  - 추가 검증: Supabase 10/10 테이블(`user_settings` 포함, `archives`/`archive_settings` 과잉 권한도 정리 확인) RLS/권한 재실측, Phase 1 미완료 회귀 7종 및 프로덕션 빌드(`dist/`) 실 Chrome 재검증 전원 PASS (`pageErrors: 0`, `consoleErrors: 0`).
+
 ---
 
 ## 4. 운영 콘솔·배포 실측 기록 (`C-08`, `D-05`, `D-06`)
@@ -100,4 +107,6 @@
 
 ## 7. 최종 선언
 
-노벨플로우(Novelflow) 집필실의 **배포 전 6/6 QA 세션**을 공식 마감합니다. 위 5절의 **Google AI Studio 유료화 및 월 예산 알림 설정** 완료 즉시 정식 오픈을 권장합니다.
+> **집필실 앱 내부 기준 판정 (2026-12-28 QA 7차 마감)**: **`GO`** (외부 설정 1건인 Google AI Studio 유료화·월 예산 알림 제외 시 코드·데이터·보안·성능·접근성·빌드 전 게이트 100% 통과, 잔여 결함 0건).
+
+노벨플로우(Novelflow) 집필실의 **배포 전 7/7 최종 점검**을 공식 마감합니다. 위 5절의 **Google AI Studio 유료화 및 월 예산 알림 설정** 완료 즉시 정식 오픈을 권장합니다.

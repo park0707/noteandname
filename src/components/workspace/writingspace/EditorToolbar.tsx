@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction, RefObject } from 'react';
-import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import { useEffect, useRef, useState, useMemo, useCallback, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import type { Editor } from '@tiptap/core';
 import type { EditorActiveFormatState } from '../../../hooks/useEditorFormat';
@@ -55,9 +55,9 @@ import {
   exportProjectEpisodesToZipBlob,
   sanitizeExportFileName,
 } from './exportDocumentUtils';
-import PlantForeshadowingModal from './Modals/PlantForeshadowingModal';
-import ResolveForeshadowingModal from './Modals/ResolveForeshadowingModal';
-import ForeshadowingListModal from './Modals/ForeshadowingListModal';
+const PlantForeshadowingModal = lazy(() => import('./Modals/PlantForeshadowingModal'));
+const ResolveForeshadowingModal = lazy(() => import('./Modals/ResolveForeshadowingModal'));
+const ForeshadowingListModal = lazy(() => import('./Modals/ForeshadowingListModal'));
 
 interface EditorToolbarProps {
   isDark: boolean;
@@ -1900,69 +1900,81 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
 
       {/* 복선 설치 모달 */}
-      <PlantForeshadowingModal
-        isDark={isDark}
-        isOpen={showPlantModal}
-        onClose={() => setShowPlantModal(false)}
-        episodes={episodes}
-        selectedEpisodeId={selectedEpisodeId}
-        onPlant={(title, description, createdChapter, targetChapter, plantedEpisodeId, plantedEpisodeTitle) => {
-          if (!setForeshadowings) return;
-          const newFs: Foreshadowing = {
-            id: crypto.randomUUID(),
-            projectId: selectedProjectId || foreshadowings?.[0]?.projectId || '',
-            title,
-            description,
-            createdChapter,
-            targetChapter,
-            createdEpisodeId: plantedEpisodeId,
-            createdEpisodeTitle: plantedEpisodeTitle,
-            isResolved: false,
-            createdAt: new Date().toISOString()
-          };
-          setForeshadowings(prev => [...prev, newFs]);
-          showAlert(`복선 "${title}"이(가) [${createdChapter}화] 문서에 설치되었습니다.`);
-        }}
-      />
+      {showPlantModal && (
+        <Suspense fallback={null}>
+          <PlantForeshadowingModal
+            isDark={isDark}
+            isOpen={showPlantModal}
+            onClose={() => setShowPlantModal(false)}
+            episodes={episodes}
+            selectedEpisodeId={selectedEpisodeId}
+            onPlant={(title, description, createdChapter, targetChapter, plantedEpisodeId, plantedEpisodeTitle) => {
+              if (!setForeshadowings) return;
+              const newFs: Foreshadowing = {
+                id: crypto.randomUUID(),
+                projectId: selectedProjectId || foreshadowings?.[0]?.projectId || '',
+                title,
+                description,
+                createdChapter,
+                targetChapter,
+                createdEpisodeId: plantedEpisodeId,
+                createdEpisodeTitle: plantedEpisodeTitle,
+                isResolved: false,
+                createdAt: new Date().toISOString()
+              };
+              setForeshadowings(prev => [...prev, newFs]);
+              showAlert(`복선 "${title}"이(가) [${createdChapter}화] 문서에 설치되었습니다.`);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* 복선 회수 모달 */}
-      <ResolveForeshadowingModal
-        isDark={isDark}
-        isOpen={showResolveModal}
-        onClose={() => setShowResolveModal(false)}
-        foreshadowings={foreshadowings || []}
-        currentChapterNumber={currentDocIndex}
-        onResolve={(id) => {
-          if (!setForeshadowings) return;
-          setForeshadowings(prev =>
-            prev.map(f => (f.id === id ? { ...f, isResolved: true } : f))
-          );
-          showAlert('복선이 회수 처리되었습니다.');
-        }}
-      />
+      {showResolveModal && (
+        <Suspense fallback={null}>
+          <ResolveForeshadowingModal
+            isDark={isDark}
+            isOpen={showResolveModal}
+            onClose={() => setShowResolveModal(false)}
+            foreshadowings={foreshadowings || []}
+            currentChapterNumber={currentDocIndex}
+            onResolve={(id) => {
+              if (!setForeshadowings) return;
+              setForeshadowings(prev =>
+                prev.map(f => (f.id === id ? { ...f, isResolved: true } : f))
+              );
+              showAlert('복선이 회수 처리되었습니다.');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* 복선 목록 관리 모달 */}
-      <ForeshadowingListModal
-        isDark={isDark}
-        isOpen={showForeshadowingListModal}
-        onClose={() => setShowForeshadowingListModal(false)}
-        foreshadowings={foreshadowings || []}
-        currentChapterNumber={currentDocIndex}
-        onUpdateForeshadowing={(updated) => {
-          if (!setForeshadowings) return;
-          setForeshadowings(prev => prev.map(f => (f.id === updated.id ? updated : f)));
-        }}
-        onDeleteForeshadowing={(id) => {
-          if (!setForeshadowings) return;
-          setForeshadowings(prev => prev.filter(f => f.id !== id));
-        }}
-        onToggleResolve={(id) => {
-          if (!setForeshadowings) return;
-          setForeshadowings(prev =>
-            prev.map(f => (f.id === id ? { ...f, isResolved: !f.isResolved } : f))
-          );
-        }}
-      />
+      {showForeshadowingListModal && (
+        <Suspense fallback={null}>
+          <ForeshadowingListModal
+            isDark={isDark}
+            isOpen={showForeshadowingListModal}
+            onClose={() => setShowForeshadowingListModal(false)}
+            foreshadowings={foreshadowings || []}
+            currentChapterNumber={currentDocIndex}
+            onUpdateForeshadowing={(updated) => {
+              if (!setForeshadowings) return;
+              setForeshadowings(prev => prev.map(f => (f.id === updated.id ? updated : f)));
+            }}
+            onDeleteForeshadowing={(id) => {
+              if (!setForeshadowings) return;
+              setForeshadowings(prev => prev.filter(f => f.id !== id));
+            }}
+            onToggleResolve={(id) => {
+              if (!setForeshadowings) return;
+              setForeshadowings(prev =>
+                prev.map(f => (f.id === id ? { ...f, isResolved: !f.isResolved } : f))
+              );
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

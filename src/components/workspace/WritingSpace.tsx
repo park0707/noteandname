@@ -38,15 +38,15 @@ import {
 import EpisodeSidebar from './writingspace/EpisodeSidebar';
 import EditorToolbar from './writingspace/EditorToolbar';
 import FindReplaceBar from './writingspace/FindReplaceBar';
-import DiffViewPane from './writingspace/DiffViewPane';
+const DiffViewPane = lazy(() => import('./writingspace/DiffViewPane'));
 import MainEditorCanvas from './writingspace/MainEditorCanvas';
 import CharacterInlineHoverCard from './writingspace/CharacterInlineHoverCard';
 const CharacterStatusExtractModal = lazy(() => import('./writingspace/Modals/CharacterStatusExtractModal'));
 import type { ApprovedCharacterChangeDraft } from './writingspace/Modals/CharacterStatusExtractModal';
-import TrashModal from './writingspace/Modals/TrashModal';
-import SnapshotHistoryModal from './writingspace/Modals/SnapshotHistoryModal';
-import SnapshotInputModal from './writingspace/Modals/SnapshotInputModal';
-import AutoSaveModal from './writingspace/Modals/AutoSaveModal';
+const TrashModal = lazy(() => import('./writingspace/Modals/TrashModal'));
+const SnapshotHistoryModal = lazy(() => import('./writingspace/Modals/SnapshotHistoryModal'));
+const SnapshotInputModal = lazy(() => import('./writingspace/Modals/SnapshotInputModal'));
+const AutoSaveModal = lazy(() => import('./writingspace/Modals/AutoSaveModal'));
 import {
   extractCharacterStatusChanges,
   validateExtractionPreconditions,
@@ -90,6 +90,18 @@ function emitAuxSyncWarning(domain: string, message?: string): void {
     new CustomEvent('novelflow:aux-sync-warning', {
       detail: { domain, message },
     })
+  );
+}
+
+// DEF-701: 손상된 localStorage 스냅샷 배열 원소 shape 가드
+function filterValidSnapshots(raw: unknown): Snapshot[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (s): s is Snapshot =>
+      Boolean(s) &&
+      typeof s === 'object' &&
+      !Array.isArray(s) &&
+      typeof (s as { id?: unknown }).id === 'string'
   );
 }
 
@@ -1092,7 +1104,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
         if (savedSnaps) {
           try {
             const rawParsed = JSON.parse(savedSnaps);
-            const parsed: Snapshot[] = Array.isArray(rawParsed) ? rawParsed : [];
+            const parsed: Snapshot[] = filterValidSnapshots(rawParsed);
             const filtered = parsed.filter(s => {
               if (s.isBookmarked || !s.createdAt) return true;
               return new Date(s.createdAt) >= thirtyDaysAgo;
@@ -1173,7 +1185,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
         if (savedSnaps) {
           try {
             const rawParsed = JSON.parse(savedSnaps);
-            const parsed: Snapshot[] = Array.isArray(rawParsed) ? rawParsed : [];
+            const parsed: Snapshot[] = filterValidSnapshots(rawParsed);
             const filtered = parsed.filter(s => {
               if (s.isBookmarked || !s.createdAt) return true;
               return new Date(s.createdAt) >= thirtyDaysAgo;
@@ -2098,7 +2110,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
       try {
         const savedRaw = localStorage.getItem(snapKey);
         const parsedExisting = savedRaw ? JSON.parse(savedRaw) : [];
-        const existing: Snapshot[] = Array.isArray(parsedExisting) ? parsedExisting : [];
+        const existing: Snapshot[] = filterValidSnapshots(parsedExisting);
         writeLocalOrWarn(snapKey, JSON.stringify([backupSnap, ...existing].slice(0, 50)));
       } catch {
         writeLocalOrWarn(snapKey, JSON.stringify([backupSnap]));
@@ -2991,16 +3003,28 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
             <div className="flex-1 flex overflow-hidden">
               {isDiffMode && diffTargetSnapshot ? (
-                /* 좌우 분할 Diff 비교 뷰 */
-                <DiffViewPane
-                  isDark={isDark}
-                  diffTargetSnapshot={diffTargetSnapshot}
-                  activeEpisode={activeEpisode}
-                  setIsDiffMode={setIsDiffMode}
-                  setDiffTargetSnapshot={setDiffTargetSnapshot}
-                  handleRestoreSnapshot={handleRestoreSnapshot}
-                  themeStyles={themeStyles}
-                />
+                /* 좌우 분할 Diff 비교 뷰 (DEF-703: 지연 로딩 분리) */
+                <Suspense
+                  fallback={
+                    <div
+                      className={`flex-1 flex items-center justify-center text-xs font-medium ${
+                        isDark ? 'bg-[#0F1012] text-gray-400' : 'bg-[#F9FAFB] text-gray-600'
+                      }`}
+                    >
+                      비교 화면을 불러오는 중...
+                    </div>
+                  }
+                >
+                  <DiffViewPane
+                    isDark={isDark}
+                    diffTargetSnapshot={diffTargetSnapshot}
+                    activeEpisode={activeEpisode}
+                    setIsDiffMode={setIsDiffMode}
+                    setDiffTargetSnapshot={setDiffTargetSnapshot}
+                    handleRestoreSnapshot={handleRestoreSnapshot}
+                    themeStyles={themeStyles}
+                  />
+                </Suspense>
               ) : (
                 /* 단일 화면 모드 (Centered Paper WYSIWYG) */
                 <MainEditorCanvas
@@ -3089,64 +3113,80 @@ export default function WritingSpace(props: WritingSpaceProps) {
       )}
 
       {/* 3. 휴지통 모달 */}
-      <TrashModal
-        isDark={isDark}
-        showTrashModal={showTrashModal}
-        setShowTrashModal={setShowTrashModal}
-        trashEpisodes={trashEpisodes}
-        handleSidebarRestoreEpisode={handleSidebarRestoreEpisode}
-        handleSidebarPermanentlyDeleteEpisode={handleSidebarPermanentlyDeleteEpisode}
-        handleSidebarEmptyTrash={handleSidebarEmptyTrash}
-      />
+      {showTrashModal && (
+        <Suspense fallback={null}>
+          <TrashModal
+            isDark={isDark}
+            showTrashModal={showTrashModal}
+            setShowTrashModal={setShowTrashModal}
+            trashEpisodes={trashEpisodes}
+            handleSidebarRestoreEpisode={handleSidebarRestoreEpisode}
+            handleSidebarPermanentlyDeleteEpisode={handleSidebarPermanentlyDeleteEpisode}
+            handleSidebarEmptyTrash={handleSidebarEmptyTrash}
+          />
+        </Suspense>
+      )}
 
       {/* 4. 버전 기록(스냅샷) 모달 */}
-      <SnapshotHistoryModal
-        isDark={isDark}
-        showHistoryModal={showHistoryModal}
-        setShowHistoryModal={setShowHistoryModal}
-        historySnapshots={historySnapshots}
-        snapshotNameEditId={snapshotNameEditId}
-        setSnapshotNameEditId={setSnapshotNameEditId}
-        snapshotNameEditValue={snapshotNameEditValue}
-        setSnapshotNameEditValue={setSnapshotNameEditValue}
-        handleUpdateSnapshotInfo={handleUpdateSnapshotInfo}
-        snapshotMemoEditId={snapshotMemoEditId}
-        setSnapshotMemoEditId={setSnapshotMemoEditId}
-        snapshotMemoEditValue={snapshotMemoEditValue}
-        setSnapshotMemoEditValue={setSnapshotMemoEditValue}
-        setDiffTargetSnapshot={setDiffTargetSnapshot}
-        setIsDiffMode={setIsDiffMode}
-        handleDeleteSnapshot={handleDeleteSnapshot}
-      />
+      {showHistoryModal && (
+        <Suspense fallback={null}>
+          <SnapshotHistoryModal
+            isDark={isDark}
+            showHistoryModal={showHistoryModal}
+            setShowHistoryModal={setShowHistoryModal}
+            historySnapshots={historySnapshots}
+            snapshotNameEditId={snapshotNameEditId}
+            setSnapshotNameEditId={setSnapshotNameEditId}
+            snapshotNameEditValue={snapshotNameEditValue}
+            setSnapshotNameEditValue={setSnapshotNameEditValue}
+            handleUpdateSnapshotInfo={handleUpdateSnapshotInfo}
+            snapshotMemoEditId={snapshotMemoEditId}
+            setSnapshotMemoEditId={setSnapshotMemoEditId}
+            snapshotMemoEditValue={snapshotMemoEditValue}
+            setSnapshotMemoEditValue={setSnapshotMemoEditValue}
+            setDiffTargetSnapshot={setDiffTargetSnapshot}
+            setIsDiffMode={setIsDiffMode}
+            handleDeleteSnapshot={handleDeleteSnapshot}
+          />
+        </Suspense>
+      )}
 
       {/* 5. 버전 스냅샷 이름/메모 인라인 입력 모달 */}
-      <SnapshotInputModal
-        isDark={isDark}
-        showSnapshotInputModal={showSnapshotInputModal}
-        setShowSnapshotInputModal={setShowSnapshotInputModal}
-        snapshotInputName={snapshotInputName}
-        setSnapshotInputName={setSnapshotInputName}
-        snapshotInputMemo={snapshotInputMemo}
-        setSnapshotInputMemo={setSnapshotInputMemo}
-        confirmCreateSnapshot={confirmCreateSnapshot}
-        isSubmitting={isCreatingSnapshot}
-      />
+      {showSnapshotInputModal && (
+        <Suspense fallback={null}>
+          <SnapshotInputModal
+            isDark={isDark}
+            showSnapshotInputModal={showSnapshotInputModal}
+            setShowSnapshotInputModal={setShowSnapshotInputModal}
+            snapshotInputName={snapshotInputName}
+            setSnapshotInputName={setSnapshotInputName}
+            snapshotInputMemo={snapshotInputMemo}
+            setSnapshotInputMemo={setSnapshotInputMemo}
+            confirmCreateSnapshot={confirmCreateSnapshot}
+            isSubmitting={isCreatingSnapshot}
+          />
+        </Suspense>
+      )}
 
       {/* 6. 자동 스냅샷 저장 설정 모달 */}
-      <AutoSaveModal
-        isDark={isDark}
-        showAutoSaveModal={showAutoSaveModal}
-        setShowAutoSaveModal={setShowAutoSaveModal}
-        tempWordsEnabled={tempWordsEnabled}
-        setTempWordsEnabled={setTempWordsEnabled}
-        tempWordsThreshold={tempWordsThreshold}
-        setTempWordsThreshold={setTempWordsThreshold}
-        tempTimeEnabled={tempTimeEnabled}
-        setTempTimeEnabled={setTempTimeEnabled}
-        tempTimeInterval={tempTimeInterval}
-        setTempTimeInterval={setTempTimeInterval}
-        saveAutoSaveConfig={saveAutoSaveConfig}
-      />
+      {showAutoSaveModal && (
+        <Suspense fallback={null}>
+          <AutoSaveModal
+            isDark={isDark}
+            showAutoSaveModal={showAutoSaveModal}
+            setShowAutoSaveModal={setShowAutoSaveModal}
+            tempWordsEnabled={tempWordsEnabled}
+            setTempWordsEnabled={setTempWordsEnabled}
+            tempWordsThreshold={tempWordsThreshold}
+            setTempWordsThreshold={setTempWordsThreshold}
+            tempTimeEnabled={tempTimeEnabled}
+            setTempTimeEnabled={setTempTimeEnabled}
+            tempTimeInterval={tempTimeInterval}
+            setTempTimeInterval={setTempTimeInterval}
+            saveAutoSaveConfig={saveAutoSaveConfig}
+          />
+        </Suspense>
+      )}
 
       {/* 7. AI 아카이브 설정·서사 변화 감지 및 요약 승인 모달 */}
       {showCharacterExtractModal && (

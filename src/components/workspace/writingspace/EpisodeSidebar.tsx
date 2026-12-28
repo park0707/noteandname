@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import type { Dispatch, SetStateAction, RefObject } from 'react';
 import {
@@ -23,7 +23,7 @@ import {
   type ClampedPopoverPosition,
 } from './editorUtils';
 import { sanitizeAndNormalizeEditorHtml } from './tiptap';
-import LocalImportModal from './Modals/LocalImportModal';
+const LocalImportModal = lazy(() => import('./Modals/LocalImportModal'));
 import type { FileEntry } from './Modals/LocalImportModal';
 import { useAlertConfirm } from '../../../context/AlertConfirmContext';
 
@@ -1064,15 +1064,19 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
           <ChevronRight className={`w-3 h-3 transition-transform ${innerSidebarCollapsed ? '' : 'rotate-180'}`} />
         </button>
       )}
-      <LocalImportModal
-        isDark={isDark}
-        isOpen={showLocalImportModal}
-        onClose={() => {
-          setShowLocalImportModal(false);
-          setImportTargetParentId(null);
-        }}
-        onImport={handleLocalImport}
-      />
+      {showLocalImportModal && (
+        <Suspense fallback={null}>
+          <LocalImportModal
+            isDark={isDark}
+            isOpen={showLocalImportModal}
+            onClose={() => {
+              setShowLocalImportModal(false);
+              setImportTargetParentId(null);
+            }}
+            onImport={handleLocalImport}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

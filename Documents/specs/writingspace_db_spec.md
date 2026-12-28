@@ -14,9 +14,10 @@
 | `episode_versions` | `version_type` (`'manual' \| 'auto_words' \| 'auto_time' \| 'pre_replace_backup'`) | `novelflow_snapshots_${projectId}_${episodeId}` | 회차별 스냅샷 저장/조회/30일 경과 자동 정리 |
 | `character_history_logs` | 신설 (`episode_id` `ON DELETE SET NULL`, `project_id` `ON DELETE CASCADE`) | `novelflow_char_history_${projectId}` | 소유자 RLS(`projects.user_id = auth.uid()`) 적용 |
 | `foreshadowings` | 기존 테이블 유지 | `novelflow_foreshadowings_${projectId}` | 400ms 디바운스 `upsert` + 차분 `delete` |
+| `user_settings` | 신설 (`user_id uuid PK`, `episode_naming_config jsonb`, `created_at`, `updated_at`) | `novelflow_episode_naming_config_${userId}`,<br>`novelflow_episode_naming_pending_${userId}` | 계정 전역(모든 작품 공통) 새 문서 자동 회차 제목 설정 클라우드 동기화, DB 저장 실패 시 로컬 미동기화 플래그로 서버 구값 덮어쓰기 차단 (`DEF-704`) |
 | `trash_episodes` | **DROPPED** (`episodes.deleted_at`로 이관 완료 후 제거) | - | `2026-12-18` 마이그레이션 `drop_legacy_trash_episodes` (`20261218092612`)로 `DROP` 완료 |
 
-> **RLS 현황 (2026-12-16)**: `projects`·`episodes`·`foreshadowings`·`nodes`·`relations`는 `projects.user_id = (select auth.uid())` 기반 소유자 정책(`TO authenticated`), `episode_versions`는 `episodes → projects` 경유 소유자 정책. `anon` 권한은 회수되었으며 게스트 모드는 DB를 호출하지 않으므로 무관.
+> **RLS 현황 (2026-12-28 최종 실측)**: `public` 스키마 10개 테이블(`projects`, `episodes`, `episode_versions`, `foreshadowings`, `archives`, `archive_settings`, `character_history_logs`, `nodes`, `relations`, `user_settings`) 전원 `RLS ON`, 테이블당 4종 소유자 정책(`TO authenticated`, `(select auth.uid())` initPlan 패턴), `USING (true)` 0건, `anon` 권한 전면 회수 및 `authenticated` 최소 CRUD 권한(`SELECT`/`INSERT`/`UPDATE`/`DELETE`) 적용 확인.
 
 ---
 
