@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Folder, GitCompare, PenLine, RotateCcw } from 'lucide-react';
-import { ChangeSet, EditorState } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { ChangeSet, EditorState, StateEffect, StateField } from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import {
   MergeView,
@@ -43,6 +43,51 @@ const KOREAN_MERGE_PHRASES = EditorState.phrases.of({
   'Revert this chunk': '이 구간 되돌리기',
   Accept: '로컬 유지',
   Reject: '서버로 교체',
+});
+
+interface OriginMarkRange {
+  from: number;
+  to: number;
+  origin: 'server' | 'local';
+}
+
+const addOriginMarks = StateEffect.define<OriginMarkRange[]>();
+const clearOriginMarks = StateEffect.define<null>();
+
+const serverOriginMark = Decoration.mark({
+  class: 'cm-origin-server',
+  attributes: { 'data-merge-origin': 'server' },
+});
+
+const localOriginMark = Decoration.mark({
+  class: 'cm-origin-local',
+  attributes: { 'data-merge-origin': 'local' },
+});
+
+const mergedOriginMarksField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(deco, tr) {
+    let next = deco.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (effect.is(clearOriginMarks)) {
+        next = Decoration.none;
+      } else if (effect.is(addOriginMarks)) {
+        const additions = effect.value
+          .filter(r => r.to > r.from)
+          .sort((a, b) => a.from - b.from || a.to - b.to)
+          .map(r =>
+            (r.origin === 'server' ? serverOriginMark : localOriginMark).range(r.from, r.to)
+          );
+        if (additions.length > 0) {
+          next = next.update({ add: additions, sort: true });
+        }
+      }
+    }
+    return next;
+  },
+  provide: field => EditorView.decorations.from(field),
 });
 
 function formatDateTime(iso: string | null): string {
@@ -183,6 +228,23 @@ function buildNovelflowProseTheme(isDark: boolean, isUnified: boolean) {
       '.cm-chunkButtons button:hover': {
         opacity: '0.88',
       },
+      // '둘 다 합쳐서 편집' 후 원본 출처 구분 밑줄 (저장 시 제외되는 시각 전용 데코레이션)
+      '.cm-origin-server': {
+        textDecorationLine: 'underline',
+        textDecorationColor: isDark ? 'rgba(248, 113, 113, 0.85)' : '#EF4444',
+        textDecorationThickness: '2px',
+        textUnderlineOffset: '4px',
+        backgroundColor: isDark ? 'rgba(239, 68, 68, 0.08)' : 'rgba(239, 68, 68, 0.06)',
+        borderRadius: '2px',
+      },
+      '.cm-origin-local': {
+        textDecorationLine: 'underline',
+        textDecorationColor: isDark ? 'rgba(52, 211, 153, 0.85)' : '#10B981',
+        textDecorationThickness: '2px',
+        textUnderlineOffset: '4px',
+        backgroundColor: isDark ? 'rgba(16, 185, 129, 0.08)' : 'rgba(16, 185, 129, 0.06)',
+        borderRadius: '2px',
+      },
     },
     { dark: isDark }
   );
@@ -222,16 +284,47 @@ function mergeBothChunk(view: EditorView, buttonEl: HTMLElement): boolean {
     orig.length
   );
 
+  const originMarks: OriginMarkRange[] = [];
+  const baseFrom = chunk.fromB;
+  if (serverPart.length > 0 && localPart.length > 0) {
+    originMarks.push({
+      from: baseFrom,
+      to: baseFrom + serverPart.length,
+      origin: 'server',
+    });
+    const localStart = baseFrom + serverPart.length + view.state.lineBreak.length;
+    originMarks.push({
+      from: localStart,
+      to: localStart + localPart.length,
+      origin: 'local',
+    });
+  } else if (serverPart.length > 0) {
+    originMarks.push({
+      from: baseFrom,
+      to: baseFrom + serverPart.length,
+      origin: 'server',
+    });
+  } else if (localPart.length > 0) {
+    originMarks.push({
+      from: baseFrom,
+      to: baseFrom + localPart.length,
+      origin: 'local',
+    });
+  }
+
   view.dispatch({
     changes: {
       from: chunk.fromB,
       to: Math.min(view.state.doc.length, chunk.toB),
       insert: insertForDoc,
     },
-    effects: updateOriginalDoc.of({
-      doc: origChanges.apply(orig),
-      changes: origChanges,
-    }),
+    effects: [
+      updateOriginalDoc.of({
+        doc: origChanges.apply(orig),
+        changes: origChanges,
+      }),
+      ...(originMarks.length > 0 ? [addOriginMarks.of(originMarks)] : []),
+    ],
     selection: { anchor: chunk.fromB },
     userEvent: 'input',
   });
@@ -428,6 +521,7 @@ export default function EpisodeDiffMergePanel({
           }),
           KOREAN_MERGE_PHRASES,
           buildNovelflowProseTheme(isDark, true),
+          mergedOriginMarksField,
           unifiedMergeView({
             original: serverPlain,
             highlightChanges: true,
@@ -475,6 +569,7 @@ export default function EpisodeDiffMergePanel({
     if (view) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: nextPlain },
+        effects: clearOriginMarks.of(null),
       });
     } else {
       onChangeMergedDraft(activeItem.id, nextPlain);
@@ -731,7 +826,7 @@ export default function EpisodeDiffMergePanel({
               </span>
             </div>
             <span className="text-[10px] text-gray-500">
-              저장 시 빨간 비교 영역은 제외되고 편집한 순수 원고만 저장됩니다
+              저장 시 빨간 비교 영역·밑줄 표시는 제외되고 편집한 순수 원고만 저장됩니다
             </span>
           </div>
 
