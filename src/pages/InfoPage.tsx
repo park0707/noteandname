@@ -353,6 +353,7 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
           <Li>Supabase (Apache 2.0 License)</Li>
           <Li>Tailwind CSS (MIT License)</Li>
           <Li>Vite (MIT License)</Li>
+          <Li>CodeMirror 6 (@codemirror/merge, @codemirror/view, @codemirror/state, @codemirror/commands — MIT License)</Li>
         </ul>
         <P>각 오픈소스의 라이선스는 해당 프로젝트의 공식 페이지에서 확인할 수 있습니다.</P>
       </Section>
@@ -514,6 +515,12 @@ function CopyrightContent({ isDark }: { isDark: boolean }) {
                 <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
                 <td className="px-3 py-2 font-mono">Copyright (c) 2019 Functional Software, Inc. dba Sentry</td>
                 <td className="px-3 py-2">클라이언트 런타임 오류 모니터링(선택 연동)</td>
+              </tr>
+              <tr className={`border-b ${isDark ? 'border-white/[0.04]' : 'border-black/[0.04]'}`}>
+                <td className="px-3 py-2 font-semibold">CodeMirror 6 (@codemirror/merge, @codemirror/view, @codemirror/state, @codemirror/commands)</td>
+                <td className="px-3 py-2 font-mono text-[#7480E2]">MIT License</td>
+                <td className="px-3 py-2 font-mono">Copyright (c) 2018-2026 Marijn Haverbeke and others</td>
+                <td className="px-3 py-2">충돌·복구 원고 비교(Diff) 및 인라인 병합 편집기</td>
               </tr>
             </tbody>
           </table>

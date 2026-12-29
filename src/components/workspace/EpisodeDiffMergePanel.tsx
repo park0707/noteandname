@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Folder, GitCompare, PenLine, RotateCcw } from 'lucide-react';
-import { diffWords } from './utils';
+import { EditorState } from '@codemirror/state';
+import { EditorView, keymap } from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { MergeView, unifiedMergeView } from '@codemirror/merge';
 import {
   countPlainTextWithSpaces,
   htmlToPlainTextForMerge,
@@ -28,6 +31,14 @@ interface EpisodeDiffMergePanelProps {
   onActiveModeChange: (mode: 'diff' | 'merge') => void;
 }
 
+const KOREAN_MERGE_PHRASES = EditorState.phrases.of({
+  '$ unchanged lines': '동일한 $줄 숨김 (클릭해 펼치기)',
+  '$ more lines': '$줄 더 보기',
+  'Revert this chunk': '이 구간 되돌리기',
+  Accept: '로컬 유지',
+  Reject: '서버로 교체',
+});
+
 function formatDateTime(iso: string | null): string {
   if (!iso) return '-';
   const d = new Date(iso);
@@ -39,49 +50,147 @@ function formatDateTime(iso: string | null): string {
   return `${d.getFullYear()}.${mm}.${dd} ${hh}:${mi}`;
 }
 
-function escapeHtmlText(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+function buildNovelflowProseTheme(isDark: boolean, isUnified: boolean) {
+  return EditorView.theme(
+    {
+      '&': {
+        backgroundColor: isDark ? '#0A0B0E' : '#FFFFFF',
+        color: isDark ? '#EDEDEF' : '#121316',
+        fontFamily:
+          'ui-serif, Georgia, Cambria, "Nanum Myeongjo", "Batang", "Times New Roman", serif',
+        fontSize: '13px',
+        lineHeight: '1.75',
+        ...(isUnified ? { height: '100%' } : {}),
+      },
+      '&.cm-focused': {
+        outline: 'none',
+      },
+      '.cm-scroller': {
+        fontFamily: 'inherit',
+        lineHeight: '1.75',
+        ...(isUnified
+          ? { overflow: 'auto', overscrollBehavior: 'contain' }
+          : { overflow: 'visible' }),
+      },
+      '.cm-content': {
+        padding: '12px 14px',
+        caretColor: isDark ? '#7480E2' : '#5E6AD2',
+      },
+      '.cm-line': {
+        padding: '1px 2px',
+      },
+      '.cm-gutters': {
+        backgroundColor: isDark ? '#0F1014' : '#F4F4F6',
+        borderRight: isDark
+          ? '1px solid rgba(255, 255, 255, 0.06)'
+          : '1px solid rgba(0, 0, 0, 0.06)',
+        color: isDark ? '#6B7280' : '#9CA3AF',
+      },
+      '.cm-changeGutter': {
+        width: '4px',
+      },
+      '.cm-changedLineGutter': {
+        backgroundColor: isDark ? '#10B981' : '#059669',
+      },
+      '.cm-deletedLineGutter': {
+        backgroundColor: isDark ? '#EF4444' : '#DC2626',
+      },
+      '.cm-collapsedLines': {
+        padding: '6px 12px',
+        margin: '6px 0',
+        borderRadius: '8px',
+        fontFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
+        fontSize: '11px',
+        fontWeight: '600',
+        textAlign: 'center',
+        cursor: 'pointer',
+        background: isDark
+          ? 'linear-gradient(180deg, rgba(94,106,210,0.14), rgba(94,106,210,0.08))'
+          : 'linear-gradient(180deg, rgba(94,106,210,0.12), rgba(94,106,210,0.06))',
+        color: isDark ? '#A5AEFF' : '#434FB8',
+        border: isDark
+          ? '1px solid rgba(94,106,210,0.28)'
+          : '1px solid rgba(94,106,210,0.25)',
+      },
+      '.cm-collapsedLines:hover': {
+        background: isDark ? 'rgba(94,106,210,0.22)' : 'rgba(94,106,210,0.16)',
+      },
+      // 서버 전용(적색) — MergeView 좌측(a) 및 unifiedMergeView 삭제 위젯
+      '.cm-deletedChunk': {
+        backgroundColor: isDark ? 'rgba(239, 68, 68, 0.13)' : '#FEF2F2',
+        borderLeft: isDark ? '3px solid rgba(248, 113, 113, 0.7)' : '3px solid #EF4444',
+        padding: '4px 8px',
+        margin: '4px 0',
+        borderRadius: '0 6px 6px 0',
+      },
+      '.cm-deletedLine': {
+        color: isDark ? '#FCA5A5' : '#B91C1C',
+      },
+      '.cm-merge-a .cm-changedLine': {
+        backgroundColor: isDark ? 'rgba(239, 68, 68, 0.14)' : '#FEF2F2',
+      },
+      '.cm-merge-a .cm-changedText, .cm-deletedText': {
+        backgroundColor: isDark ? 'rgba(239, 68, 68, 0.32)' : '#FECACA',
+        backgroundImage: 'none',
+        borderRadius: '3px',
+      },
+      // 로컬 변경(녹색) — MergeView 우측(b) 및 unifiedMergeView 편집 대상 줄
+      '.cm-merge-b .cm-changedLine, .cm-insertedLine, .cm-changedLine': {
+        backgroundColor: isDark ? 'rgba(16, 185, 129, 0.14)' : '#ECFDF5',
+      },
+      '.cm-merge-b .cm-changedText, .cm-changedText': {
+        backgroundColor: isDark ? 'rgba(16, 185, 129, 0.32)' : '#A7F3D0',
+        backgroundImage: 'none',
+        borderRadius: '3px',
+      },
+      '.cm-chunkButtons': {
+        display: 'flex',
+        justifyContent: 'flex-end',
+        gap: '6px',
+        padding: '4px 6px',
+        fontFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
+      },
+      '.cm-chunkButtons button': {
+        fontSize: '11px',
+        fontWeight: '700',
+        padding: '3px 10px',
+        borderRadius: '6px',
+        cursor: 'pointer',
+        border: '1px solid transparent',
+        transition: 'opacity 120ms ease, background-color 120ms ease',
+      },
+      '.cm-chunkButtons button[name="accept"]': {
+        backgroundColor: isDark ? 'rgba(16, 185, 129, 0.22)' : '#D1FAE5',
+        color: isDark ? '#6EE7B7' : '#047857',
+        borderColor: isDark ? 'rgba(16, 185, 129, 0.45)' : '#6EE7B7',
+      },
+      '.cm-chunkButtons button[name="reject"]': {
+        backgroundColor: isDark ? 'rgba(239, 68, 68, 0.22)' : '#FEE2E2',
+        color: isDark ? '#FCA5A5' : '#B91C1C',
+        borderColor: isDark ? 'rgba(239, 68, 68, 0.45)' : '#FCA5A5',
+      },
+      '.cm-chunkButtons button:hover': {
+        opacity: '0.88',
+      },
+    },
+    { dark: isDark }
+  );
 }
 
-function buildInlineDiffMergeHtml(
-  changes: { type: 'added' | 'removed' | 'common'; value: string }[],
-  isDark: boolean
-): string {
-  const serverCls = isDark
-    ? 'bg-red-500/20 text-red-300 border-b border-red-400/50 rounded px-0.5'
-    : 'bg-red-100 text-red-700 border-b border-red-400 rounded px-0.5';
-  const localCls = isDark
-    ? 'bg-emerald-500/20 text-emerald-300 border-b border-emerald-400/50 rounded px-0.5'
-    : 'bg-emerald-100 text-emerald-700 border-b border-emerald-400 rounded px-0.5';
-
-  return changes
-    .map(change => {
-      const escaped = escapeHtmlText(change.value);
-      if (change.type === 'removed') {
-        return `<span data-merge-origin="server" class="${serverCls}">${escaped}</span>`;
-      }
-      if (change.type === 'added') {
-        return `<span data-merge-origin="local" class="${localCls}">${escaped}</span>`;
-      }
-      return escaped;
-    })
-    .join('');
-}
-
-function buildCombinedPlainFromDiff(
-  changes: { type: 'added' | 'removed' | 'common'; value: string }[]
-): string {
-  return changes.map(c => c.value).join('');
-}
-
-function extractEditablePlainText(el: HTMLElement): string {
-  const raw = (el.innerText ?? el.textContent ?? '').replace(/\r\n/g, '\n').replace(/\u200B/g, '');
-  // contentEditable 끝부분에 브라우저가 삽입하는 단일 개행 정규화
-  return raw.endsWith('\n') && !raw.endsWith('\n\n') ? raw.slice(0, -1) : raw;
+function createMergeControlButton(
+  type: 'reject' | 'accept',
+  action: (e: MouseEvent) => void
+): HTMLElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.name = type;
+  btn.textContent = type === 'accept' ? '로컬 유지' : '서버로 교체';
+  btn.title =
+    type === 'accept'
+      ? '이 충돌 구간을 내 로컬 원고로 확정합니다'
+      : '이 충돌 구간을 서버 원고 내용으로 되돌립니다';
+  btn.addEventListener('click', action);
+  return btn;
 }
 
 export default function EpisodeDiffMergePanel({
@@ -96,12 +205,15 @@ export default function EpisodeDiffMergePanel({
     const firstDoc = items.find(i => !i.isFolder);
     return firstDoc?.id ?? items[0]?.id ?? '';
   });
-  const [editorResetNonce, setEditorResetNonce] = useState(0);
+  const [collapseUnchangedEnabled, setCollapseUnchangedEnabled] = useState<boolean>(true);
 
-  const mergeEditorRef = useRef<HTMLDivElement | null>(null);
-  const mergedHtmlCacheRef = useRef<{ [episodeId: string]: string }>({});
+  const splitHostRef = useRef<HTMLDivElement | null>(null);
+  const unifiedHostRef = useRef<HTMLDivElement | null>(null);
+  const unifiedViewRef = useRef<EditorView | null>(null);
   const onChangeMergedDraftRef = useRef(onChangeMergedDraft);
   onChangeMergedDraftRef.current = onChangeMergedDraft;
+  const mergedDraftsRef = useRef(mergedDrafts);
+  mergedDraftsRef.current = mergedDrafts;
 
   useEffect(() => {
     if (!items.some(i => i.id === selectedId)) {
@@ -124,57 +236,154 @@ export default function EpisodeDiffMergePanel({
     [activeItem?.localContent]
   );
 
-  const diffChanges = useMemo(() => {
-    if (!activeItem || activeItem.isFolder) return [];
-    return diffWords(activeItem.serverContent ?? '', activeItem.localContent ?? '');
-  }, [activeItem]);
+  const activeItemId = activeItem?.id ?? '';
+  const activeIsFolder = Boolean(activeItem?.isFolder);
 
-  // 직접 편집 병합 모드 진입 · 회차 전환 · 초기화 시에만 DOM innerHTML 주입 (타이핑/IME 중 커서 튐 0%)
+  // 탭 1: CodeMirror 6 MergeView (좌우 비교 · 공통 줄 자동 접기 · 동기화 마우스 휠 스크롤)
   useEffect(() => {
-    if (activeMode !== 'merge' || !activeItem || activeItem.isFolder) return;
-    const el = mergeEditorRef.current;
-    if (!el) return;
+    if (activeMode !== 'diff' || !activeItemId || activeIsFolder) return;
+    const host = splitHostRef.current;
+    if (!host) return;
+    host.innerHTML = '';
 
-    const cachedHtml = mergedHtmlCacheRef.current[activeItem.id];
-    if (cachedHtml !== undefined) {
-      el.innerHTML = cachedHtml;
-      return;
+    const sharedReadOnlyExtensions = [
+      EditorState.readOnly.of(true),
+      EditorView.editable.of(false),
+      EditorView.lineWrapping,
+      KOREAN_MERGE_PHRASES,
+      buildNovelflowProseTheme(isDark, false),
+    ];
+
+    const mergeView = new MergeView({
+      parent: host,
+      a: {
+        doc: serverPlain,
+        extensions: sharedReadOnlyExtensions,
+      },
+      b: {
+        doc: localPlain,
+        extensions: sharedReadOnlyExtensions,
+      },
+      highlightChanges: true,
+      gutter: true,
+      ...(collapseUnchangedEnabled
+        ? { collapseUnchanged: { margin: 1, minSize: 2 } }
+        : {}),
+    });
+
+    // @codemirror/merge 공식 규격: .cm-mergeView 자체에 높이와 overflow:auto를 지정해 좌우 동기화 휠 스크롤 보장
+    mergeView.dom.style.height = '100%';
+    mergeView.dom.style.overflowY = 'auto';
+    mergeView.dom.style.overscrollBehavior = 'contain';
+    mergeView.dom.setAttribute('data-cm-merge-scroll', 'split');
+
+    const editorsRow = mergeView.dom.querySelector<HTMLElement>('.cm-mergeViewEditors');
+    if (editorsRow) {
+      editorsRow.style.display = 'flex';
+      editorsRow.style.alignItems = 'stretch';
+    }
+    const panes = mergeView.dom.querySelectorAll<HTMLElement>('.cm-mergeViewEditor');
+    panes.forEach((pane, idx) => {
+      pane.style.flex = '1 1 0';
+      pane.style.minWidth = '0';
+      if (idx === 0) {
+        pane.style.borderRight = isDark
+          ? '1px solid rgba(255, 255, 255, 0.08)'
+          : '1px solid rgba(0, 0, 0, 0.08)';
+      }
+    });
+
+    return () => {
+      mergeView.destroy();
+    };
+  }, [
+    activeMode,
+    activeItemId,
+    activeIsFolder,
+    serverPlain,
+    localPlain,
+    isDark,
+    collapseUnchangedEnabled,
+  ]);
+
+  // 탭 2: CodeMirror 6 unifiedMergeView (단일 창 인라인 서버 적색 + 로컬 녹색 직접 편집 + 구간 원클릭 수락/교체)
+  useEffect(() => {
+    if (activeMode !== 'merge' || !activeItemId || activeIsFolder) return;
+    const host = unifiedHostRef.current;
+    if (!host) return;
+    host.innerHTML = '';
+
+    const hasExistingDraft = activeItemId in mergedDraftsRef.current;
+    const initialDoc = hasExistingDraft ? mergedDraftsRef.current[activeItemId] : localPlain;
+    if (!hasExistingDraft) {
+      onChangeMergedDraftRef.current(activeItemId, initialDoc);
     }
 
-    const initialHtml = buildInlineDiffMergeHtml(diffChanges, isDark);
-    mergedHtmlCacheRef.current[activeItem.id] = initialHtml;
-    el.innerHTML = initialHtml;
-    onChangeMergedDraftRef.current(activeItem.id, buildCombinedPlainFromDiff(diffChanges));
-  }, [activeMode, activeItem, diffChanges, isDark, editorResetNonce]);
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc: initialDoc,
+        extensions: [
+          history(),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
+          EditorView.lineWrapping,
+          EditorView.contentAttributes.of({
+            'aria-label': '병합할 최종 원고 편집',
+            spellcheck: 'false',
+            'data-cm-merge-input': 'true',
+          }),
+          KOREAN_MERGE_PHRASES,
+          buildNovelflowProseTheme(isDark, true),
+          unifiedMergeView({
+            original: serverPlain,
+            highlightChanges: true,
+            gutter: true,
+            syntaxHighlightDeletions: false,
+            allowInlineDiffs: false,
+            mergeControls: createMergeControlButton,
+            ...(collapseUnchangedEnabled
+              ? { collapseUnchanged: { margin: 1, minSize: 2 } }
+              : {}),
+          }),
+          EditorView.updateListener.of(update => {
+            if (update.docChanged) {
+              onChangeMergedDraftRef.current(activeItemId, update.state.doc.toString());
+            }
+          }),
+        ],
+      }),
+    });
+
+    unifiedViewRef.current = view;
+
+    return () => {
+      unifiedViewRef.current = null;
+      view.destroy();
+    };
+  }, [
+    activeMode,
+    activeItemId,
+    activeIsFolder,
+    serverPlain,
+    localPlain,
+    isDark,
+    collapseUnchangedEnabled,
+  ]);
 
   if (!activeItem) return null;
 
   const currentMergedText =
-    activeItem.id in mergedDrafts
-      ? mergedDrafts[activeItem.id]
-      : buildCombinedPlainFromDiff(diffChanges);
+    activeItem.id in mergedDrafts ? mergedDrafts[activeItem.id] : localPlain;
   const mergedCharCount = countPlainTextWithSpaces(currentMergedText);
 
-  const applyMergePreset = (mode: 'diff' | 'local' | 'server') => {
-    if (activeItem.isFolder) return;
-    let nextHtml: string;
-    let nextPlain: string;
-    if (mode === 'local') {
-      nextHtml = escapeHtmlText(localPlain);
-      nextPlain = localPlain;
-    } else if (mode === 'server') {
-      nextHtml = escapeHtmlText(serverPlain);
-      nextPlain = serverPlain;
+  const replaceUnifiedDoc = (nextPlain: string) => {
+    const view = unifiedViewRef.current;
+    if (view) {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: nextPlain },
+      });
     } else {
-      nextHtml = buildInlineDiffMergeHtml(diffChanges, isDark);
-      nextPlain = buildCombinedPlainFromDiff(diffChanges);
-    }
-    mergedHtmlCacheRef.current[activeItem.id] = nextHtml;
-    onChangeMergedDraft(activeItem.id, nextPlain);
-    if (mergeEditorRef.current) {
-      mergeEditorRef.current.innerHTML = nextHtml;
-    } else {
-      setEditorResetNonce(n => n + 1);
+      onChangeMergedDraft(activeItem.id, nextPlain);
     }
   };
 
@@ -219,7 +428,7 @@ export default function EpisodeDiffMergePanel({
         </div>
       )}
 
-      {/* 선택 회차 메타 + 모드 전환 바 */}
+      {/* 선택 회차 메타 + 공통 숨김 토글 + 모드 전환 바 */}
       <div
         className={`px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 shrink-0 ${
           isDark ? 'bg-[#0C0D10] border-white/[0.08]' : 'bg-[#F4F4F6] border-black/[0.08]'
@@ -250,37 +459,56 @@ export default function EpisodeDiffMergePanel({
         </div>
 
         {!activeItem.isFolder && (
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => onActiveModeChange('diff')}
-              aria-pressed={activeMode === 'diff'}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                activeMode === 'diff'
-                  ? 'bg-[#5E6AD2] border-[#5E6AD2] text-white'
-                  : isDark
-                    ? 'border-white/[0.08] text-[#A1A1AA] hover:text-white'
-                    : 'border-black/[0.08] text-[#55555A] hover:text-[#121316]'
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <label
+              className={`inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer select-none px-2 py-1 rounded-lg border ${
+                isDark
+                  ? 'border-white/[0.08] bg-white/[0.03] text-[#D4D4D8]'
+                  : 'border-black/[0.08] bg-white text-[#3F3F46]'
               }`}
             >
-              <GitCompare className="w-3 h-3 shrink-0" />
-              <span>좌우 차이 비교</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onActiveModeChange('merge')}
-              aria-pressed={activeMode === 'merge'}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                activeMode === 'merge'
-                  ? 'bg-emerald-600 border-emerald-600 text-white'
-                  : isDark
-                    ? 'border-white/[0.08] text-[#A1A1AA] hover:text-white'
-                    : 'border-black/[0.08] text-[#55555A] hover:text-[#121316]'
-              }`}
-            >
-              <PenLine className="w-3 h-3 shrink-0" />
-              <span>직접 편집해 병합</span>
-            </button>
+              <input
+                type="checkbox"
+                aria-label="공통 문단 숨기기"
+                checked={collapseUnchangedEnabled}
+                onChange={e => setCollapseUnchangedEnabled(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-gray-400 text-[#5E6AD2] focus:ring-[#5E6AD2] cursor-pointer"
+              />
+              <span>공통 문단 숨기기</span>
+            </label>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => onActiveModeChange('diff')}
+                aria-pressed={activeMode === 'diff'}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  activeMode === 'diff'
+                    ? 'bg-[#5E6AD2] border-[#5E6AD2] text-white'
+                    : isDark
+                      ? 'border-white/[0.08] text-[#A1A1AA] hover:text-white'
+                      : 'border-black/[0.08] text-[#55555A] hover:text-[#121316]'
+                }`}
+              >
+                <GitCompare className="w-3 h-3 shrink-0" />
+                <span>좌우 차이 비교</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onActiveModeChange('merge')}
+                aria-pressed={activeMode === 'merge'}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  activeMode === 'merge'
+                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                    : isDark
+                      ? 'border-white/[0.08] text-[#A1A1AA] hover:text-white'
+                      : 'border-black/[0.08] text-[#55555A] hover:text-[#121316]'
+                }`}
+              >
+                <PenLine className="w-3 h-3 shrink-0" />
+                <span>직접 편집해 병합</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -298,30 +526,40 @@ export default function EpisodeDiffMergePanel({
         </div>
       ) : activeMode === 'diff' ? (
         <div className="flex flex-col gap-2 min-h-0">
-          <div className="flex items-center gap-3 text-[11px] px-1 shrink-0 flex-wrap">
-            <span className="inline-flex items-center gap-1 text-red-400 font-medium">
-              <span className="w-2 h-2 rounded-sm bg-red-500/30 border border-red-500/60" />
-              서버에만 있는 내용
-            </span>
-            <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
-              <span className="w-2 h-2 rounded-sm bg-emerald-500/40 border border-emerald-500/60" />
-              로컬에 새로 추가된 내용
+          <div className="flex items-center justify-between gap-2 text-[11px] px-1 flex-wrap shrink-0">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="inline-flex items-center gap-1 text-red-400 font-medium">
+                <span className="w-2 h-2 rounded-sm bg-red-500/30 border border-red-500/60" />
+                좌측: 서버 버전
+              </span>
+              <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                <span className="w-2 h-2 rounded-sm bg-emerald-500/40 border border-emerald-500/60" />
+                우측: 내 로컬 원고
+              </span>
+            </div>
+            <span className="text-[10px] text-gray-500">
+              {collapseUnchangedEnabled
+                ? '동일한 문단은 자동 숨김 (클릭해 펼치기 가능)'
+                : '전체 문단 표시 중'}
             </span>
           </div>
 
-          {/* 명시적 높이 + grid-rows-[minmax(0,1fr)] + 자식 min-h-0으로 좌우 패널 독립 마우스 휠 스크롤 보장 */}
-          <div className="h-[46vh] min-h-[260px] max-h-[520px] grid grid-cols-1 md:grid-cols-2 grid-rows-2 md:grid-rows-[minmax(0,1fr)] gap-2.5">
-            {/* 좌측: 서버 버전 */}
+          <div
+            className={`rounded-xl border overflow-hidden flex flex-col ${
+              isDark ? 'bg-[#0A0B0E] border-white/[0.08]' : 'bg-white border-black/[0.08]'
+            }`}
+          >
+            {/* 좌/우 컬럼 고정 헤더 */}
             <div
-              className={`min-h-0 h-full rounded-xl border flex flex-col overflow-hidden ${
-                isDark ? 'bg-[#0A0B0E] border-white/[0.08]' : 'bg-white border-black/[0.08]'
+              className={`grid grid-cols-2 border-b text-[11px] font-bold shrink-0 ${
+                isDark ? 'border-white/[0.08]' : 'border-black/[0.08]'
               }`}
             >
               <div
-                className={`px-3 py-1.5 border-b text-[11px] font-bold flex items-center justify-between shrink-0 ${
+                className={`px-3 py-1.5 flex items-center justify-between border-r ${
                   isDark
-                    ? 'bg-red-500/[0.08] border-white/[0.06] text-red-300'
-                    : 'bg-red-50 border-black/[0.06] text-red-700'
+                    ? 'bg-red-500/[0.08] border-white/[0.08] text-red-300'
+                    : 'bg-red-50 border-black/[0.08] text-red-700'
                 }`}
               >
                 <span>서버 버전</span>
@@ -332,48 +570,10 @@ export default function EpisodeDiffMergePanel({
                 </span>
               </div>
               <div
-                data-diff-scroll="server"
-                tabIndex={0}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 text-xs font-serif leading-relaxed whitespace-pre-wrap break-words select-text"
-              >
-                {activeItem.serverContent === null ? (
-                  <span className="text-gray-500 italic">(서버에 저장된 본문이 없습니다)</span>
-                ) : serverPlain.length === 0 ? (
-                  <span className="text-gray-500 italic">(빈 원고)</span>
-                ) : (
-                  diffChanges.map((change, idx) => {
-                    if (change.type === 'added') return null;
-                    if (change.type === 'removed') {
-                      return (
-                        <span
-                          key={idx}
-                          className={
-                            isDark
-                              ? 'bg-red-500/20 text-red-300 line-through px-0.5 rounded'
-                              : 'bg-red-100 text-red-700 line-through px-0.5 rounded'
-                          }
-                        >
-                          {change.value}
-                        </span>
-                      );
-                    }
-                    return <span key={idx}>{change.value}</span>;
-                  })
-                )}
-              </div>
-            </div>
-
-            {/* 우측: 내 로컬 원고 */}
-            <div
-              className={`min-h-0 h-full rounded-xl border flex flex-col overflow-hidden ${
-                isDark ? 'bg-[#0A0B0E] border-white/[0.08]' : 'bg-white border-black/[0.08]'
-              }`}
-            >
-              <div
-                className={`px-3 py-1.5 border-b text-[11px] font-bold flex items-center justify-between shrink-0 ${
+                className={`px-3 py-1.5 flex items-center justify-between ${
                   isDark
-                    ? 'bg-emerald-500/[0.08] border-white/[0.06] text-emerald-300'
-                    : 'bg-emerald-50 border-black/[0.06] text-emerald-700'
+                    ? 'bg-emerald-500/[0.08] text-emerald-300'
+                    : 'bg-emerald-50 text-emerald-700'
                 }`}
               >
                 <span>내 로컬 원고</span>
@@ -381,75 +581,43 @@ export default function EpisodeDiffMergePanel({
                   {activeItem.localCharCount.toLocaleString()}자
                 </span>
               </div>
-              <div
-                data-diff-scroll="local"
-                tabIndex={0}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 text-xs font-serif leading-relaxed whitespace-pre-wrap break-words select-text"
-              >
-                {localPlain.length === 0 ? (
-                  <span className="text-gray-500 italic">(빈 원고)</span>
-                ) : (
-                  diffChanges.map((change, idx) => {
-                    if (change.type === 'removed') return null;
-                    if (change.type === 'added') {
-                      return (
-                        <span
-                          key={idx}
-                          className={
-                            isDark
-                              ? 'bg-emerald-500/20 text-emerald-300 font-semibold px-0.5 rounded'
-                              : 'bg-emerald-100 text-emerald-700 font-semibold px-0.5 rounded'
-                          }
-                        >
-                          {change.value}
-                        </span>
-                      );
-                    }
-                    return <span key={idx}>{change.value}</span>;
-                  })
-                )}
-              </div>
             </div>
+
+            {/* CodeMirror 6 MergeView 마운트 호스트 */}
+            <div
+              ref={splitHostRef}
+              data-cm-merge-host="split"
+              className="h-[44vh] min-h-[260px] max-h-[500px] w-full overflow-hidden"
+            />
           </div>
         </div>
       ) : (
-        /* 직접 편집해 병합 모드: 일치=일반 텍스트 · 서버=적색 · 로컬=녹색 인라인 하이라이트 편집기 */
+        /* 탭 2: CodeMirror 6 unifiedMergeView 직접 편집 병합기 */
         <div className="flex flex-col gap-2 min-h-0">
           <div className="flex items-center justify-between gap-2 flex-wrap shrink-0">
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
-                onClick={() => applyMergePreset('diff')}
+                onClick={() => replaceUnifiedDoc(localPlain)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                  isDark
-                    ? 'border-white/[0.12] bg-white/[0.04] text-[#EDEDEF] hover:bg-white/[0.08]'
-                    : 'border-black/[0.12] bg-gray-100 text-[#121316] hover:bg-gray-200'
-                }`}
-              >
-                <RotateCcw className="w-3 h-3 shrink-0" />
-                <span>충돌 표시로 초기화</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => applyMergePreset('local')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
                   isDark
                     ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
                     : 'border-emerald-500/40 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                 }`}
               >
-                로컬 원고만 남기기
+                <RotateCcw className="w-3 h-3 shrink-0" />
+                <span>로컬 원고로 초기화</span>
               </button>
               <button
                 type="button"
-                onClick={() => applyMergePreset('server')}
+                onClick={() => replaceUnifiedDoc(serverPlain)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
                   isDark
                     ? 'border-red-500/35 bg-red-500/10 text-red-300 hover:bg-red-500/20'
                     : 'border-red-500/40 bg-red-50 text-red-800 hover:bg-red-100'
                 }`}
               >
-                서버 원고만 남기기
+                서버 원고로 채우기
               </button>
             </div>
             <span className={`text-[11px] font-semibold tabular-nums ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
@@ -459,57 +627,26 @@ export default function EpisodeDiffMergePanel({
 
           <div className="flex items-center justify-between gap-2 text-[11px] px-1 flex-wrap shrink-0">
             <div className="flex items-center gap-3 flex-wrap">
-              <span className={isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}>일반 글자: 서버·로컬 일치</span>
               <span className="inline-flex items-center gap-1 text-red-400 font-medium">
                 <span className="w-2 h-2 rounded-sm bg-red-500/30 border border-red-500/60" />
-                빨간색: 서버 버전
+                위(빨간색): 서버 버전 참고
               </span>
               <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
                 <span className="w-2 h-2 rounded-sm bg-emerald-500/40 border border-emerald-500/60" />
-                초록색: 내 로컬 버전
+                아래(초록색): 내 로컬 원고 (직접 편집 · 구간 버튼 선택)
               </span>
             </div>
-            <span className={`text-[10px] ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
-              저장 시 색상은 제거되고 순수 글자만 저장됩니다
+            <span className="text-[10px] text-gray-500">
+              저장 시 빨간 비교 영역은 제외되고 편집한 순수 원고만 저장됩니다
             </span>
           </div>
 
+          {/* CodeMirror 6 unifiedMergeView 마운트 호스트 */}
           <div
-            ref={mergeEditorRef}
-            role="textbox"
-            aria-multiline="true"
-            aria-label="병합할 최종 원고 편집"
-            contentEditable={true}
-            suppressContentEditableWarning={true}
-            spellCheck={false}
-            data-merge-editor="true"
-            onInput={e => {
-              const el = e.currentTarget;
-              mergedHtmlCacheRef.current[activeItem.id] = el.innerHTML;
-              onChangeMergedDraft(activeItem.id, extractEditablePlainText(el));
-            }}
-            onDrop={e => e.preventDefault()}
-            onPaste={e => {
-              e.preventDefault();
-              const plain = e.clipboardData.getData('text/plain');
-              const selection = window.getSelection();
-              if (!selection || selection.rangeCount === 0) return;
-              const range = selection.getRangeAt(0);
-              range.deleteContents();
-              const textNode = document.createTextNode(plain);
-              range.insertNode(textNode);
-              range.setStartAfter(textNode);
-              range.setEndAfter(textNode);
-              selection.removeAllRanges();
-              selection.addRange(range);
-              const el = e.currentTarget;
-              mergedHtmlCacheRef.current[activeItem.id] = el.innerHTML;
-              onChangeMergedDraft(activeItem.id, extractEditablePlainText(el));
-            }}
-            className={`h-[44vh] min-h-[250px] max-h-[500px] w-full rounded-xl border p-4 text-xs font-serif leading-relaxed outline-none overflow-y-auto overscroll-contain whitespace-pre-wrap break-words select-text ${
-              isDark
-                ? 'bg-[#08090A] border-emerald-500/35 text-[#EDEDEF] focus:border-emerald-400'
-                : 'bg-white border-emerald-500/45 text-[#121316] focus:border-emerald-600'
+            ref={unifiedHostRef}
+            data-cm-merge-host="unified"
+            className={`h-[44vh] min-h-[260px] max-h-[500px] w-full rounded-xl border overflow-hidden ${
+              isDark ? 'bg-[#0A0B0E] border-emerald-500/35' : 'bg-white border-emerald-500/45'
             }`}
           />
         </div>
