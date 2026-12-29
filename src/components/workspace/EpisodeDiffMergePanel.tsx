@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Folder, GitCompare, PenLine, RotateCcw } from 'lucide-react';
-import { EditorState } from '@codemirror/state';
+import { ChangeSet, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { MergeView, unifiedMergeView } from '@codemirror/merge';
+import {
+  MergeView,
+  getChunks,
+  getOriginalDoc,
+  unifiedMergeView,
+  updateOriginalDoc,
+} from '@codemirror/merge';
 import {
   countPlainTextWithSpaces,
   htmlToPlainTextForMerge,
@@ -169,6 +175,11 @@ function buildNovelflowProseTheme(isDark: boolean, isUnified: boolean) {
         color: isDark ? '#FCA5A5' : '#B91C1C',
         borderColor: isDark ? 'rgba(239, 68, 68, 0.45)' : '#FCA5A5',
       },
+      '.cm-chunkButtons button[name="merge-both"]': {
+        backgroundColor: isDark ? 'rgba(94, 106, 210, 0.25)' : '#E0E7FF',
+        color: isDark ? '#C7D2FE' : '#3730A3',
+        borderColor: isDark ? 'rgba(94, 106, 210, 0.5)' : '#A5B4FC',
+      },
       '.cm-chunkButtons button:hover': {
         opacity: '0.88',
       },
@@ -177,20 +188,103 @@ function buildNovelflowProseTheme(isDark: boolean, isUnified: boolean) {
   );
 }
 
-function createMergeControlButton(
-  type: 'reject' | 'accept',
-  action: (e: MouseEvent) => void
-): HTMLElement {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.name = type;
-  btn.textContent = type === 'accept' ? '로컬 유지' : '서버로 교체';
-  btn.title =
-    type === 'accept'
-      ? '이 충돌 구간을 내 로컬 원고로 확정합니다'
-      : '이 충돌 구간을 서버 원고 내용으로 되돌립니다';
-  btn.addEventListener('click', action);
-  return btn;
+function mergeBothChunk(view: EditorView, buttonEl: HTMLElement): boolean {
+  const deletedChunkDom = buttonEl.closest('.cm-deletedChunk');
+  if (!deletedChunkDom) return false;
+  const pos = view.posAtDOM(deletedChunkDom);
+  const chunkInfo = getChunks(view.state);
+  const chunk = chunkInfo?.chunks.find(ch => ch.fromB <= pos && ch.endB >= pos);
+  if (!chunk) return false;
+
+  const orig = getOriginalDoc(view.state);
+  const serverPart =
+    chunk.fromA < chunk.toA
+      ? orig.sliceString(chunk.fromA, Math.max(chunk.fromA, chunk.toA - 1))
+      : '';
+  const localPart =
+    chunk.fromB < chunk.toB
+      ? view.state.sliceDoc(chunk.fromB, Math.max(chunk.fromB, chunk.toB - 1))
+      : '';
+  const combinedBase = [serverPart, localPart].filter(Boolean).join(view.state.lineBreak);
+
+  const hasDocTrailingBreak =
+    (chunk.fromB !== chunk.toB || chunk.fromA !== chunk.toA) &&
+    chunk.toB <= view.state.doc.length;
+  const insertForDoc = hasDocTrailingBreak ? combinedBase + view.state.lineBreak : combinedBase;
+
+  const hasOrigTrailingBreak =
+    (chunk.fromB !== chunk.toB || chunk.fromA !== chunk.toA) &&
+    chunk.toA <= orig.length;
+  const insertForOrig = hasOrigTrailingBreak ? combinedBase + view.state.lineBreak : combinedBase;
+
+  const origChanges = ChangeSet.of(
+    { from: chunk.fromA, to: Math.min(orig.length, chunk.toA), insert: insertForOrig },
+    orig.length
+  );
+
+  view.dispatch({
+    changes: {
+      from: chunk.fromB,
+      to: Math.min(view.state.doc.length, chunk.toB),
+      insert: insertForDoc,
+    },
+    effects: updateOriginalDoc.of({
+      doc: origChanges.apply(orig),
+      changes: origChanges,
+    }),
+    selection: { anchor: chunk.fromB },
+    userEvent: 'input',
+  });
+  view.focus();
+  return true;
+}
+
+function createMergeControlRenderer(getView: () => EditorView | null) {
+  return (type: 'reject' | 'accept', action: (e: MouseEvent) => void): HTMLElement => {
+    if (type === 'accept') {
+      const acceptBtn = document.createElement('button');
+      acceptBtn.type = 'button';
+      acceptBtn.name = 'accept';
+      acceptBtn.textContent = '로컬 유지';
+      acceptBtn.title = '이 충돌 구간을 내 로컬 원고로 확정합니다';
+      acceptBtn.addEventListener('click', action);
+      return acceptBtn;
+    }
+
+    const group = document.createElement('span');
+    group.style.display = 'inline-flex';
+    group.style.gap = '6px';
+
+    const rejectBtn = document.createElement('button');
+    rejectBtn.type = 'button';
+    rejectBtn.name = 'reject';
+    rejectBtn.textContent = '서버로 교체';
+    rejectBtn.title = '이 충돌 구간을 서버 원고로 바꾸고 바로 편집할 수 있게 합니다';
+    rejectBtn.addEventListener('click', e => {
+      action(e);
+      getView()?.focus();
+    });
+
+    const mergeBothBtn = document.createElement('button');
+    mergeBothBtn.type = 'button';
+    mergeBothBtn.name = 'merge-both';
+    mergeBothBtn.textContent = '둘 다 합쳐서 편집';
+    mergeBothBtn.title = '서버 문장과 로컬 문장을 모두 편집 영역으로 가져와 직접 합쳐 수정합니다';
+    mergeBothBtn.addEventListener('mousedown', e => {
+      e.preventDefault();
+    });
+    mergeBothBtn.addEventListener('click', e => {
+      e.preventDefault();
+      const view = getView();
+      if (view) {
+        mergeBothChunk(view, mergeBothBtn);
+      }
+    });
+
+    group.appendChild(rejectBtn);
+    group.appendChild(mergeBothBtn);
+    return group;
+  };
 }
 
 export default function EpisodeDiffMergePanel({
@@ -267,7 +361,7 @@ export default function EpisodeDiffMergePanel({
       highlightChanges: true,
       gutter: true,
       ...(collapseUnchangedEnabled
-        ? { collapseUnchanged: { margin: 1, minSize: 2 } }
+        ? { collapseUnchanged: { margin: 0, minSize: 2 } }
         : {}),
     });
 
@@ -340,9 +434,9 @@ export default function EpisodeDiffMergePanel({
             gutter: true,
             syntaxHighlightDeletions: false,
             allowInlineDiffs: false,
-            mergeControls: createMergeControlButton,
+            mergeControls: createMergeControlRenderer(() => unifiedViewRef.current),
             ...(collapseUnchangedEnabled
-              ? { collapseUnchanged: { margin: 1, minSize: 2 } }
+              ? { collapseUnchanged: { margin: 0, minSize: 2 } }
               : {}),
           }),
           EditorView.updateListener.of(update => {
@@ -629,11 +723,11 @@ export default function EpisodeDiffMergePanel({
             <div className="flex items-center gap-3 flex-wrap">
               <span className="inline-flex items-center gap-1 text-red-400 font-medium">
                 <span className="w-2 h-2 rounded-sm bg-red-500/30 border border-red-500/60" />
-                위(빨간색): 서버 버전 참고
+                위(빨간색): 서버 참고 (편집 시 &lsquo;서버로 교체&rsquo; 또는 &lsquo;둘 다 합쳐서 편집&rsquo;)
               </span>
               <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
                 <span className="w-2 h-2 rounded-sm bg-emerald-500/40 border border-emerald-500/60" />
-                아래(초록색): 내 로컬 원고 (직접 편집 · 구간 버튼 선택)
+                아래(초록색): 편집 중인 본문
               </span>
             </div>
             <span className="text-[10px] text-gray-500">
