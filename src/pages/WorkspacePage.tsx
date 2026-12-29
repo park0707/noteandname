@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useBlocker } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
@@ -25,11 +25,13 @@ import { useArchivesSync } from '../hooks/useArchivesSync';
 import { useForeshadowingsSync } from '../hooks/useForeshadowingsSync';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/Sidebar';
-const CreateProjectModal = lazy(() => import('../components/CreateProjectModal'));
-const EpisodeRecoveryModal = lazy(() => import('../components/workspace/EpisodeRecoveryModal'));
-const EpisodeConflictModal = lazy(() => import('../components/workspace/EpisodeConflictModal'));
+import LazyLoadBoundary from '../components/LazyLoadBoundary';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
+const CreateProjectModal = lazyWithRetry(() => import('../components/CreateProjectModal'));
+const EpisodeRecoveryModal = lazyWithRetry(() => import('../components/workspace/EpisodeRecoveryModal'));
+const EpisodeConflictModal = lazyWithRetry(() => import('../components/workspace/EpisodeConflictModal'));
 import { Plus, FolderOpen, Trash2, AlertCircle, AlertTriangle, RefreshCw, X } from 'lucide-react';
-const InfoPage = lazy(() => import('./InfoPage'));
+const InfoPage = lazyWithRetry(() => import('./InfoPage'));
 import { useAlertConfirm } from '../context/AlertConfirmContext';
 
 // Import new modularized components
@@ -1826,9 +1828,14 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
           ) : (
             <>
               {activeFeature === 'info' ? (
-                <Suspense fallback={null}>
+                <LazyLoadBoundary
+                  variant="inline"
+                  label="서비스 정보"
+                  isDark={isDark}
+                  onClose={() => handleFeatureSelect('projects')}
+                >
                   <InfoPage themeMode={themeMode} onClose={() => handleFeatureSelect('projects')} />
-                </Suspense>
+                </LazyLoadBoundary>
               ) : (
                 <>
                   <div className={`px-8 py-5 border-b flex items-center justify-between shrink-0 ${isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'}`}>
@@ -1920,18 +1927,27 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
 
       {/* 프로젝트 생성 모달 */}
       {showCreateModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="새 프로젝트 생성"
+          isDark={isDark}
+          onClose={() => setShowCreateModal(false)}
+        >
           <CreateProjectModal
             themeMode={themeMode}
             onClose={() => setShowCreateModal(false)}
             onSubmit={handleCreateProject}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* QA-01: 미동기화 로컬 원고 복구 선택·비교·병합 모달 */}
       {episodeRecoveryConflict && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="로컬 원고 복구"
+          isDark={isDark}
+        >
           <EpisodeRecoveryModal
             isDark={isDark}
             isOpen={true}
@@ -1942,12 +1958,16 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             onLoadServer={handleLoadServerEpisodes}
             onSaveMerged={merged => { void handleRecoverLocalEpisodes(merged); }}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* QA-06: 멀티 기기 동시 편집 충돌 비교·병합 해결 모달 */}
       {episodeSaveConflict && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="편집 충돌 해결"
+          isDark={isDark}
+        >
           <EpisodeConflictModal
             isDark={isDark}
             isOpen={true}
@@ -1958,7 +1978,7 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             onLoadServerLatest={handleLoadServerLatestConflict}
             onSaveMerged={merged => { void handleOverwriteServerConflict(merged); }}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* DEF-301: 모달 백드롭(z-[9990]) 뒤로 가려지지 않도록 최상위 포털 플로팅 배너 승격 (alertdialog z-[9999] 미만) */}

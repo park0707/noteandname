@@ -1,7 +1,8 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
-import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Home, WifiOff } from 'lucide-react';
 import { reportBoundaryError } from '../lib/errorReporter';
+import { isChunkLoadError, resetFailedLazyModules } from '../lib/lazyWithRetry';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -13,18 +14,20 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   hasError: boolean;
+  isOfflineOrChunk: boolean;
   errorMessage: string;
 }
 
 export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, isOfflineOrChunk: false, errorMessage: '' };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
+      isOfflineOrChunk: isChunkLoadError(error),
       errorMessage: error?.message || '알 수 없는 화면 오류가 발생했습니다.',
     };
   }
@@ -32,14 +35,17 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
   componentDidCatch(error: Error, info: ErrorInfo): void {
     const scopeLabel = this.props.scopeLabel || 'App';
     console.error(`[ErrorBoundary:${scopeLabel}]`, error, info.componentStack);
-    void reportBoundaryError(error, {
-      scopeLabel,
-      componentStack: info.componentStack ?? null,
-    });
+    if (!isChunkLoadError(error)) {
+      void reportBoundaryError(error, {
+        scopeLabel,
+        componentStack: info.componentStack ?? null,
+      });
+    }
   }
 
   private handleReset = () => {
-    this.setState({ hasError: false, errorMessage: '' });
+    resetFailedLazyModules();
+    this.setState({ hasError: false, isOfflineOrChunk: false, errorMessage: '' });
     this.props.onReset?.();
   };
 
@@ -75,20 +81,28 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
         >
           <div className="flex items-start gap-3">
             <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
-              <AlertTriangle className="w-5 h-5" />
+              {this.state.isOfflineOrChunk ? (
+                <WifiOff className="w-5 h-5" />
+              ) : (
+                <AlertTriangle className="w-5 h-5" />
+              )}
             </div>
             <div className="min-w-0 flex-1">
               <h2 className="text-sm font-bold tracking-tight">
-                {scopeLabel} 표시 중 일시적인 오류가 발생했습니다
+                {this.state.isOfflineOrChunk
+                  ? `${scopeLabel} 모듈을 불러올 수 없습니다`
+                  : `${scopeLabel} 표시 중 일시적인 오류가 발생했습니다`}
               </h2>
               <p
                 className={`mt-1.5 text-xs leading-relaxed ${
                   isDark ? 'text-gray-400' : 'text-gray-600'
                 }`}
               >
-                작업 중인 원고는 자동 백업되어 있으며, 아래 버튼으로 화면을 복구할 수 있습니다.
+                {this.state.isOfflineOrChunk
+                  ? '네트워크 연결이 끊겨 있거나 일시적으로 불안정합니다. 작성 중인 원고는 자동 백업되어 있으며, 연결 확인 후 다시 시도해 주세요.'
+                  : '작업 중인 원고는 자동 백업되어 있으며, 아래 버튼으로 화면을 복구할 수 있습니다.'}
               </p>
-              {this.state.errorMessage && (
+              {!this.state.isOfflineOrChunk && this.state.errorMessage && (
                 <p
                   className={`mt-2 px-2.5 py-1.5 rounded-lg text-[11px] font-mono break-all ${
                     isDark

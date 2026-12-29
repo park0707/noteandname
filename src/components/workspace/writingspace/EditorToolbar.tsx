@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction, RefObject } from 'react';
-import { useEffect, useRef, useState, useMemo, useCallback, lazy, Suspense } from 'react';
+import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import type { Editor } from '@tiptap/core';
 import type { EditorActiveFormatState } from '../../../hooks/useEditorFormat';
@@ -55,9 +55,11 @@ import {
   exportProjectEpisodesToZipBlob,
   sanitizeExportFileName,
 } from './exportDocumentUtils';
-const PlantForeshadowingModal = lazy(() => import('./Modals/PlantForeshadowingModal'));
-const ResolveForeshadowingModal = lazy(() => import('./Modals/ResolveForeshadowingModal'));
-const ForeshadowingListModal = lazy(() => import('./Modals/ForeshadowingListModal'));
+import LazyLoadBoundary from '../../LazyLoadBoundary';
+import { lazyWithRetry } from '../../../lib/lazyWithRetry';
+const PlantForeshadowingModal = lazyWithRetry(() => import('./Modals/PlantForeshadowingModal'));
+const ResolveForeshadowingModal = lazyWithRetry(() => import('./Modals/ResolveForeshadowingModal'));
+const ForeshadowingListModal = lazyWithRetry(() => import('./Modals/ForeshadowingListModal'));
 
 interface EditorToolbarProps {
   isDark: boolean;
@@ -1903,7 +1905,12 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
       {/* 복선 설치 모달 */}
       {showPlantModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="복선 설치"
+          isDark={isDark}
+          onClose={() => setShowPlantModal(false)}
+        >
           <PlantForeshadowingModal
             isDark={isDark}
             isOpen={showPlantModal}
@@ -1928,12 +1935,17 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               showAlert(`복선 "${title}"이(가) [${createdChapter}화] 문서에 설치되었습니다.`);
             }}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* 복선 회수 모달 */}
       {showResolveModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="복선 회수"
+          isDark={isDark}
+          onClose={() => setShowResolveModal(false)}
+        >
           <ResolveForeshadowingModal
             isDark={isDark}
             isOpen={showResolveModal}
@@ -1948,12 +1960,17 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               showAlert('복선이 회수 처리되었습니다.');
             }}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* 복선 목록 관리 모달 */}
       {showForeshadowingListModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="복선 관리"
+          isDark={isDark}
+          onClose={() => setShowForeshadowingListModal(false)}
+        >
           <ForeshadowingListModal
             isDark={isDark}
             isOpen={showForeshadowingListModal}
@@ -1975,7 +1992,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               );
             }}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
     </div>
   );

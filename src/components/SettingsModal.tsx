@@ -32,7 +32,10 @@ import {
 } from '../lib/episodeNaming';
 import type { Project } from './workspace/types';
 import { MyPageContent } from './MyPageModal';
-import InfoPage from '../pages/InfoPage';
+import LazyLoadBoundary from './LazyLoadBoundary';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
+
+const InfoPage = lazyWithRetry(() => import('../pages/InfoPage'));
 
 export type SettingsTabId = 'appearance' | 'editor' | 'project' | 'account' | 'info';
 
@@ -470,7 +473,9 @@ export default function SettingsModal({
 
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {activeTab === 'info' ? (
-              <InfoPage themeMode={themeMode} onClose={onClose} embedded />
+              <LazyLoadBoundary variant="inline" label="서비스 정보" isDark={isDark}>
+                <InfoPage themeMode={themeMode} onClose={onClose} embedded />
+              </LazyLoadBoundary>
             ) : (
               <div className="flex-1 overflow-y-auto p-6">
                 {activeTab === 'appearance' && (

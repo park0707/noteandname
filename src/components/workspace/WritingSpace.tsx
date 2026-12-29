@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
@@ -40,14 +40,16 @@ import { useCharacterExtract } from '../../hooks/useCharacterExtract';
 import EpisodeSidebar from './writingspace/EpisodeSidebar';
 import EditorToolbar from './writingspace/EditorToolbar';
 import FindReplaceBar from './writingspace/FindReplaceBar';
-const DiffViewPane = lazy(() => import('./writingspace/DiffViewPane'));
+import LazyLoadBoundary from '../LazyLoadBoundary';
+import { lazyWithRetry } from '../../lib/lazyWithRetry';
+const DiffViewPane = lazyWithRetry(() => import('./writingspace/DiffViewPane'));
 import MainEditorCanvas from './writingspace/MainEditorCanvas';
 import CharacterInlineHoverCard from './writingspace/CharacterInlineHoverCard';
-const CharacterStatusExtractModal = lazy(() => import('./writingspace/Modals/CharacterStatusExtractModal'));
-const TrashModal = lazy(() => import('./writingspace/Modals/TrashModal'));
-const SnapshotHistoryModal = lazy(() => import('./writingspace/Modals/SnapshotHistoryModal'));
-const SnapshotInputModal = lazy(() => import('./writingspace/Modals/SnapshotInputModal'));
-const AutoSaveModal = lazy(() => import('./writingspace/Modals/AutoSaveModal'));
+const CharacterStatusExtractModal = lazyWithRetry(() => import('./writingspace/Modals/CharacterStatusExtractModal'));
+const TrashModal = lazyWithRetry(() => import('./writingspace/Modals/TrashModal'));
+const SnapshotHistoryModal = lazyWithRetry(() => import('./writingspace/Modals/SnapshotHistoryModal'));
+const SnapshotInputModal = lazyWithRetry(() => import('./writingspace/Modals/SnapshotInputModal'));
+const AutoSaveModal = lazyWithRetry(() => import('./writingspace/Modals/AutoSaveModal'));
 
 // Import shared editor utilities
 import {
@@ -2114,7 +2116,14 @@ export default function WritingSpace(props: WritingSpaceProps) {
               (!diffTargetSnapshot.episodeId ||
                 diffTargetSnapshot.episodeId === selectedEpisodeId) ? (
                 /* 좌우 분할 Diff 비교 뷰 (DEF-703: 지연 로딩 분리 · DEF-P1-03: 회차 일치 가드) */
-                <Suspense
+                <LazyLoadBoundary
+                  variant="inline"
+                  label="버전 비교"
+                  isDark={isDark}
+                  onClose={() => {
+                    setIsDiffMode(false);
+                    setDiffTargetSnapshot(null);
+                  }}
                   fallback={
                     <div
                       className={`flex-1 flex items-center justify-center text-xs font-medium ${
@@ -2134,7 +2143,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
                     handleRestoreSnapshot={handleRestoreSnapshot}
                     themeStyles={themeStyles}
                   />
-                </Suspense>
+                </LazyLoadBoundary>
               ) : (
                 /* 단일 화면 모드 (Centered Paper WYSIWYG) */
                 <MainEditorCanvas
@@ -2224,7 +2233,12 @@ export default function WritingSpace(props: WritingSpaceProps) {
 
       {/* 3. 휴지통 모달 */}
       {showTrashModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="휴지통"
+          isDark={isDark}
+          onClose={() => setShowTrashModal(false)}
+        >
           <TrashModal
             isDark={isDark}
             showTrashModal={showTrashModal}
@@ -2234,12 +2248,17 @@ export default function WritingSpace(props: WritingSpaceProps) {
             handleSidebarPermanentlyDeleteEpisode={handleSidebarPermanentlyDeleteEpisode}
             handleSidebarEmptyTrash={handleSidebarEmptyTrash}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* 4. 버전 기록(스냅샷) 모달 */}
       {showHistoryModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="버전 기록"
+          isDark={isDark}
+          onClose={() => setShowHistoryModal(false)}
+        >
           <SnapshotHistoryModal
             isDark={isDark}
             showHistoryModal={showHistoryModal}
@@ -2258,12 +2277,17 @@ export default function WritingSpace(props: WritingSpaceProps) {
             setIsDiffMode={setIsDiffMode}
             handleDeleteSnapshot={handleDeleteSnapshot}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* 5. 버전 스냅샷 이름/메모 인라인 입력 모달 */}
       {showSnapshotInputModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="스냅샷 저장"
+          isDark={isDark}
+          onClose={() => setShowSnapshotInputModal(false)}
+        >
           <SnapshotInputModal
             isDark={isDark}
             showSnapshotInputModal={showSnapshotInputModal}
@@ -2275,12 +2299,17 @@ export default function WritingSpace(props: WritingSpaceProps) {
             confirmCreateSnapshot={confirmCreateSnapshot}
             isSubmitting={isCreatingSnapshot}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* 6. 자동 스냅샷 저장 설정 모달 */}
       {showAutoSaveModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="자동 저장 설정"
+          isDark={isDark}
+          onClose={() => setShowAutoSaveModal(false)}
+        >
           <AutoSaveModal
             isDark={isDark}
             showAutoSaveModal={showAutoSaveModal}
@@ -2295,12 +2324,17 @@ export default function WritingSpace(props: WritingSpaceProps) {
             setTempTimeInterval={setTempTimeInterval}
             saveAutoSaveConfig={saveAutoSaveConfig}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
 
       {/* 7. AI 아카이브 설정·서사 변화 감지 및 요약 승인 모달 */}
       {showCharacterExtractModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="설정 변화 감지"
+          isDark={isDark}
+          onClose={() => setShowCharacterExtractModal(false)}
+        >
           <CharacterStatusExtractModal
             isDark={isDark}
             isOpen={showCharacterExtractModal}
@@ -2316,7 +2350,7 @@ export default function WritingSpace(props: WritingSpaceProps) {
             onForceReanalyze={() => handleTriggerCharacterExtract(true)}
             onApproveSelected={handleApproveCharacterChanges}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
     </div>
   );

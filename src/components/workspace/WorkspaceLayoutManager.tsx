@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, lazy, Suspense } from 'react';
+import { useState, useRef, useEffect, Suspense } from 'react';
 import { Columns, Rows, X, Plus, ChevronDown } from 'lucide-react';
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import type { LayoutNode, PanelNode } from './layoutUtils';
@@ -13,15 +13,16 @@ import type {
   ProjectChronologyConfig,
 } from './types';
 import ErrorBoundary from '../ErrorBoundary';
+import { lazyWithRetry } from '../../lib/lazyWithRetry';
 
-// Import modular components (집필실 외 대형 모듈은 React.lazy로 코드 분할)
+// Import modular components (집필실 외 대형 모듈은 lazyWithRetry로 코드 분할 + 오프라인 재시도 복구)
 import WritingSpace from './WritingSpace';
 
-const NamingEngineHub = lazy(() => import('./naming/NamingEngineHub'));
-const RelationsMap = lazy(() => import('./RelationsMap'));
-const WorldMap = lazy(() => import('./WorldMap'));
-const ArchiveManager = lazy(() => import('./ArchiveManager'));
-const InfoPage = lazy(() => import('../../pages/InfoPage'));
+const NamingEngineHub = lazyWithRetry(() => import('./naming/NamingEngineHub'));
+const RelationsMap = lazyWithRetry(() => import('./RelationsMap'));
+const WorldMap = lazyWithRetry(() => import('./WorldMap'));
+const ArchiveManager = lazyWithRetry(() => import('./ArchiveManager'));
+const InfoPage = lazyWithRetry(() => import('../../pages/InfoPage'));
 
 const FEATURE_LABELS: { [key: string]: string } = {
   editor: '집필실',

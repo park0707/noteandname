@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { Dispatch, SetStateAction, RefObject } from 'react';
 import {
@@ -23,7 +23,9 @@ import {
   type ClampedPopoverPosition,
 } from './editorUtils';
 import { sanitizeAndNormalizeEditorHtml } from './tiptap';
-const LocalImportModal = lazy(() => import('./Modals/LocalImportModal'));
+import LazyLoadBoundary from '../../LazyLoadBoundary';
+import { lazyWithRetry } from '../../../lib/lazyWithRetry';
+const LocalImportModal = lazyWithRetry(() => import('./Modals/LocalImportModal'));
 import type { FileEntry } from './Modals/LocalImportModal';
 import { useAlertConfirm } from '../../../context/AlertConfirmContext';
 
@@ -1077,7 +1079,15 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
         </button>
       )}
       {showLocalImportModal && (
-        <Suspense fallback={null}>
+        <LazyLoadBoundary
+          variant="modal"
+          label="문서 가져오기"
+          isDark={isDark}
+          onClose={() => {
+            setShowLocalImportModal(false);
+            setImportTargetParentId(null);
+          }}
+        >
           <LocalImportModal
             isDark={isDark}
             isOpen={showLocalImportModal}
@@ -1087,7 +1097,7 @@ export default function EpisodeSidebar(props: EpisodeSidebarProps) {
             }}
             onImport={handleLocalImport}
           />
-        </Suspense>
+        </LazyLoadBoundary>
       )}
     </>
   );

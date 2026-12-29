@@ -325,19 +325,65 @@ export async function verifyAuthenticatedUser(
   return { ok: true, userId: user.id };
 }
 
+type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
+interface CallGeminiOptions {
+  timeoutMs?: number;
+  thinkingLevel?: GeminiThinkingLevel;
+}
+
+function isTransientUpstreamError(message: string): boolean {
+  const lower = message.toLowerCase();
+  // 429(쿼터 초과) 및 400/401/403(클라이언트·권한 오류)은 재시도하지 않고 즉시 폴백/반환
+  if (
+    lower.includes('(400)') ||
+    lower.includes('(401)') ||
+    lower.includes('(403)') ||
+    lower.includes('(429)') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota')
+  ) {
+    return false;
+  }
+  return (
+    lower.includes('(503)') ||
+    lower.includes('(500)') ||
+    lower.includes('(502)') ||
+    lower.includes('(504)') ||
+    lower.includes('unavailable') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('aborterror') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network')
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 async function callGeminiRaw(
   prompt: string,
   apiKey: string,
   modelName: string,
-  systemInstruction?: string
+  systemInstruction?: string,
+  options?: CallGeminiOptions
 ): Promise<string> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
 
+  const generationConfig: Record<string, unknown> = {
+    responseMimeType: 'application/json',
+  };
+  if (options?.thinkingLevel) {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: options.thinkingLevel,
+    };
+  }
+
   const bodyPayload: Record<string, unknown> = {
     contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: {
-      responseMimeType: 'application/json',
-    },
+    generationConfig,
   };
 
   if (systemInstruction) {
@@ -346,6 +392,7 @@ async function callGeminiRaw(
     };
   }
 
+  const timeoutMs = options?.timeoutMs ?? 25_000;
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -353,7 +400,7 @@ async function callGeminiRaw(
       'x-goog-api-key': apiKey,
     },
     body: JSON.stringify(bodyPayload),
-    signal: AbortSignal.timeout(25_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!response.ok) {
@@ -399,10 +446,16 @@ export async function executeServerMultiAiChain(
 
   const errorsLogged: string[] = [];
 
-  // Google AI Studio 단일 공급자 2단계 모델 체인 (Gemini 3.5 Flash Lite -> 3.8 Flash)
+  // Google AI Studio 단일 공급자 2단계 모델 체인:
+  // 1-a) Gemini 3.5 Flash Lite (thinkingLevel: minimal, 12s)
+  // 1-b) 일시 오류(503/5xx/timeout) 시 700~1,100ms 지터 대기 후 3.5 Flash Lite 1회 재시도 (12s)
+  // 2)   연속 실패 시 Gemini 3.8 Flash (thinkingLevel: low, 25s — 기본 medium 추론 타임아웃 방지)
   try {
     const rawText = assertValidJsonPayload(
-      await callGeminiRaw(prompt, geminiKey, 'gemini-3.5-flash-lite', systemInstruction),
+      await callGeminiRaw(prompt, geminiKey, 'gemini-3.5-flash-lite', systemInstruction, {
+        thinkingLevel: 'minimal',
+        timeoutMs: 12_000,
+      }),
       'Gemini 3.5 Flash Lite'
     );
     return {
@@ -413,11 +466,39 @@ export async function executeServerMultiAiChain(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn('[aiChain] stage 1 failed (Gemini 3.5 Flash Lite):', msg);
-    errorsLogged.push(`Gemini 3.5 Flash Lite: ${msg}`);
+    console.warn('[aiChain] stage 1-a failed (Gemini 3.5 Flash Lite):', msg);
+    errorsLogged.push(`Gemini 3.5 Flash Lite (1st): ${msg}`);
+
+    if (isTransientUpstreamError(msg)) {
+      const jitterMs = 700 + Math.floor(Math.random() * 400);
+      await sleep(jitterMs);
+      try {
+        const retryText = assertValidJsonPayload(
+          await callGeminiRaw(prompt, geminiKey, 'gemini-3.5-flash-lite', systemInstruction, {
+            thinkingLevel: 'minimal',
+            timeoutMs: 12_000,
+          }),
+          'Gemini 3.5 Flash Lite (retry)'
+        );
+        return {
+          ok: true,
+          rawText: retryText,
+          providerName: 'Google Gemini 3.5 Flash Lite',
+          isFallbackUsed: false,
+        };
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        console.warn('[aiChain] stage 1-b retry failed (Gemini 3.5 Flash Lite):', retryMsg);
+        errorsLogged.push(`Gemini 3.5 Flash Lite (retry): ${retryMsg}`);
+      }
+    }
+
     try {
       const rawText = assertValidJsonPayload(
-        await callGeminiRaw(prompt, geminiKey, 'gemini-3.8-flash', systemInstruction),
+        await callGeminiRaw(prompt, geminiKey, 'gemini-3.8-flash', systemInstruction, {
+          thinkingLevel: 'low',
+          timeoutMs: 25_000,
+        }),
         'Gemini 3.8 Flash'
       );
       return {
