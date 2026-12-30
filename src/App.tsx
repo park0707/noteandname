@@ -47,9 +47,8 @@ function useThemeMode() {
 function RouteLoadingFallback({ isDark }: { isDark: boolean }) {
   return (
     <div
-      className={`w-full min-h-screen flex items-center justify-center text-xs font-medium ${
-        isDark ? 'bg-[#08090A] text-gray-400' : 'bg-[#F4F4F6] text-gray-600'
-      }`}
+      className={`w-full min-h-screen flex items-center justify-center text-xs font-medium ${isDark ? 'bg-[#08090A] text-gray-400' : 'bg-[#F4F4F6] text-gray-600'
+        }`}
     >
       화면을 불러오는 중...
     </div>
@@ -86,16 +85,14 @@ function RouteErrorFallback() {
   return (
     <div
       role="alert"
-      className={`w-full min-h-screen font-sans flex items-center justify-center p-6 ${
-        isDark ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'
-      }`}
+      className={`w-full min-h-screen font-sans flex items-center justify-center p-6 ${isDark ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'
+        }`}
     >
       <div
-        className={`w-full max-w-md rounded-2xl border p-6 shadow-xl ${
-          isDark
+        className={`w-full max-w-md rounded-2xl border p-6 shadow-xl ${isDark
             ? 'bg-[#121316] border-white/[0.08]'
             : 'bg-white border-black/[0.08]'
-        }`}
+          }`}
       >
         <div className="flex items-start gap-3">
           <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
@@ -112,9 +109,8 @@ function RouteErrorFallback() {
                 : '화면을 표시하는 중 일시적인 오류가 발생했습니다'}
             </h1>
             <p
-              className={`mt-1.5 text-xs leading-relaxed ${
-                isDark ? 'text-gray-400' : 'text-gray-600'
-              }`}
+              className={`mt-1.5 text-xs leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-600'
+                }`}
             >
               {offlineOrChunk
                 ? '작성 중인 원고는 이 브라우저에 자동 백업되어 있습니다. 인터넷 연결을 확인한 뒤 새로고침해 주세요.'
@@ -126,11 +122,10 @@ function RouteErrorFallback() {
           <button
             type="button"
             onClick={() => window.location.assign('/')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-              isDark
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${isDark
                 ? 'border-white/[0.1] text-gray-300 hover:bg-white/[0.06]'
                 : 'border-black/[0.1] text-gray-700 hover:bg-black/[0.04]'
-            }`}
+              }`}
           >
             <Home className="w-3.5 h-3.5" />
             <span>홈으로</span>
@@ -234,16 +229,14 @@ export default function App() {
     return (
       <div
         role="alert"
-        className={`w-full min-h-screen font-sans flex items-center justify-center p-6 ${
-          isDark ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'
-        }`}
+        className={`w-full min-h-screen font-sans flex items-center justify-center p-6 ${isDark ? 'bg-[#08090A] text-[#EDEDEF]' : 'bg-[#F4F4F6] text-[#121316]'
+          }`}
       >
         <div
-          className={`w-full max-w-md rounded-2xl border p-6 shadow-xl ${
-            isDark
+          className={`w-full max-w-md rounded-2xl border p-6 shadow-xl ${isDark
               ? 'bg-[#121316] border-white/[0.08]'
               : 'bg-white border-black/[0.08]'
-          }`}
+            }`}
         >
           <div className="flex items-start gap-3">
             <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
@@ -254,18 +247,16 @@ export default function App() {
                 서비스 환경 설정 오류
               </h1>
               <p
-                className={`mt-1.5 text-xs leading-relaxed ${
-                  isDark ? 'text-gray-400' : 'text-gray-600'
-                }`}
+                className={`mt-1.5 text-xs leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-600'
+                  }`}
               >
                 {SUPABASE_CONFIG_ERROR_MESSAGE}
               </p>
               <div
-                className={`mt-3 px-3 py-2 rounded-lg text-[11px] font-mono break-all ${
-                  isDark
+                className={`mt-3 px-3 py-2 rounded-lg text-[11px] font-mono break-all ${isDark
                     ? 'bg-white/[0.04] text-amber-300 border border-white/[0.06]'
                     : 'bg-black/[0.04] text-amber-700 border border-black/[0.06]'
-                }`}
+                  }`}
               >
                 누락 항목: {missingSupabaseEnvKeys.join(', ')}
               </div>

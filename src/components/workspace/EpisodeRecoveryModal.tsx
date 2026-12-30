@@ -8,6 +8,12 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import EpisodeDiffMergePanel, { type DiffMergeTargetItem } from './EpisodeDiffMergePanel';
+import ConflictSaveConfirmDialog, { type ConfirmSummaryRow } from './ConflictSaveConfirmDialog';
+import type { ConflictResolutionSide } from '../../hooks/useEpisodesSync';
+import {
+  countPlainTextWithSpaces,
+  htmlToPlainTextForMerge,
+} from '../../lib/episodeSyncUtils';
 
 export interface DirtyEpisodeConflictItem {
   id: string;
@@ -29,7 +35,10 @@ interface EpisodeRecoveryModalProps {
   errorMessage?: string | null;
   onRecoverLocal: () => void;
   onLoadServer: () => void;
-  onSaveMerged?: (mergedPlainById: { [episodeId: string]: string }) => void;
+  onSaveMerged?: (
+    mergedPlainById: { [episodeId: string]: string },
+    chosenSide?: ConflictResolutionSide
+  ) => void;
 }
 
 export default function EpisodeRecoveryModal({
@@ -44,11 +53,17 @@ export default function EpisodeRecoveryModal({
 }: EpisodeRecoveryModalProps) {
   const [activeMode, setActiveMode] = useState<'diff' | 'merge'>('diff');
   const [mergedDrafts, setMergedDrafts] = useState<{ [episodeId: string]: string }>({});
+  const [serverDrafts, setServerDrafts] = useState<{ [episodeId: string]: string }>({});
+  const [localDrafts, setLocalDrafts] = useState<{ [episodeId: string]: string }>({});
+  const [pendingConfirmSide, setPendingConfirmSide] = useState<ConflictResolutionSide | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setActiveMode('diff');
       setMergedDrafts({});
+      setServerDrafts({});
+      setLocalDrafts({});
+      setPendingConfirmSide(null);
     }
   }, [isOpen]);
 
@@ -71,7 +86,101 @@ export default function EpisodeRecoveryModal({
 
   if (!isOpen || typeof document === 'undefined') return null;
 
-  const hasMergedEdits = Object.keys(mergedDrafts).length > 0;
+  const docItems = panelItems.filter(item => !item.isFolder);
+  const editedServerIds = docItems
+    .filter(
+      item =>
+        item.id in serverDrafts &&
+        serverDrafts[item.id] !== htmlToPlainTextForMerge(item.serverContent ?? '')
+    )
+    .map(item => item.id);
+  const editedLocalIds = docItems
+    .filter(
+      item =>
+        item.id in localDrafts &&
+        localDrafts[item.id] !== htmlToPlainTextForMerge(item.localContent)
+    )
+    .map(item => item.id);
+  const hasServerEdits = editedServerIds.length > 0;
+  const hasLocalEdits = editedLocalIds.length > 0;
+
+  const buildConfirmRows = (side: ConflictResolutionSide): ConfirmSummaryRow[] =>
+    docItems.map(item => {
+      const serverBase = htmlToPlainTextForMerge(item.serverContent ?? '');
+      const localBase = htmlToPlainTextForMerge(item.localContent);
+      if (side === 'server') {
+        const text = item.id in serverDrafts ? serverDrafts[item.id] : serverBase;
+        const isEdited = text !== serverBase;
+        return {
+          id: item.id,
+          title: item.title,
+          chosenCharCount: countPlainTextWithSpaces(text),
+          isEdited,
+          isServerEmpty: item.serverCharCount === null && !isEdited,
+        };
+      }
+      if (side === 'local') {
+        const text = item.id in localDrafts ? localDrafts[item.id] : localBase;
+        return {
+          id: item.id,
+          title: item.title,
+          chosenCharCount: countPlainTextWithSpaces(text),
+          isEdited: text !== localBase,
+        };
+      }
+      const text = item.id in mergedDrafts ? mergedDrafts[item.id] : localBase;
+      return {
+        id: item.id,
+        title: item.title,
+        chosenCharCount: countPlainTextWithSpaces(text),
+        isEdited: text !== localBase || text !== serverBase,
+      };
+    });
+
+  const handleConfirmSave = () => {
+    const side = pendingConfirmSide;
+    if (!side) return;
+    setPendingConfirmSide(null);
+
+    if (side === 'server') {
+      if (!hasServerEdits || !onSaveMerged) {
+        onLoadServer();
+        return;
+      }
+      const serverPayload: { [episodeId: string]: string } = {};
+      docItems.forEach(item => {
+        const serverBase = htmlToPlainTextForMerge(item.serverContent ?? '');
+        const text = item.id in serverDrafts ? serverDrafts[item.id] : serverBase;
+        if (item.serverCharCount !== null || text.trim().length > 0) {
+          serverPayload[item.id] = text;
+        }
+      });
+      onSaveMerged(serverPayload, 'server');
+      return;
+    }
+
+    if (side === 'local') {
+      if (!hasLocalEdits || !onSaveMerged) {
+        onRecoverLocal();
+        return;
+      }
+      const localPayload: { [episodeId: string]: string } = {};
+      editedLocalIds.forEach(id => {
+        localPayload[id] = localDrafts[id];
+      });
+      onSaveMerged(localPayload, 'local');
+      return;
+    }
+
+    if (onSaveMerged) {
+      const mergedPayload: { [episodeId: string]: string } = {};
+      docItems.forEach(item => {
+        const localBase = htmlToPlainTextForMerge(item.localContent);
+        mergedPayload[item.id] = item.id in mergedDrafts ? mergedDrafts[item.id] : localBase;
+      });
+      onSaveMerged(mergedPayload, 'merged');
+    }
+  };
 
   return createPortal(
     <div className="fixed inset-0 z-[9996] flex items-center justify-center p-4 font-sans">
@@ -98,7 +207,7 @@ export default function EpisodeRecoveryModal({
               서버에 동기화되지 않은 로컬 원고가 있습니다
             </h2>
             <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-[#A1A1AA]' : 'text-[#55555A]'}`}>
-              서버 버전과 내 로컬 원고의 차이점을 비교해 보고, 원하는 버전을 선택하거나 직접 편집해 병합 저장할 수 있습니다.
+              좌우 비교에서 서버본·로컬본을 각각 직접 수정해 저장하거나, 한 창에서 두 버전을 합쳐 병합본으로 저장할 수 있습니다.
             </p>
           </div>
         </div>
@@ -109,6 +218,14 @@ export default function EpisodeRecoveryModal({
           mergedDrafts={mergedDrafts}
           onChangeMergedDraft={(episodeId, nextPlain) =>
             setMergedDrafts(prev => ({ ...prev, [episodeId]: nextPlain }))
+          }
+          serverDrafts={serverDrafts}
+          onChangeServerDraft={(episodeId, nextPlain) =>
+            setServerDrafts(prev => ({ ...prev, [episodeId]: nextPlain }))
+          }
+          localDrafts={localDrafts}
+          onChangeLocalDraft={(episodeId, nextPlain) =>
+            setLocalDrafts(prev => ({ ...prev, [episodeId]: nextPlain }))
           }
           activeMode={activeMode}
           onActiveModeChange={setActiveMode}
@@ -123,49 +240,77 @@ export default function EpisodeRecoveryModal({
         <div className={`pt-3 border-t flex flex-col-reverse sm:flex-row sm:justify-end gap-2 shrink-0 ${
           isDark ? 'border-white/[0.06]' : 'border-black/[0.06]'
         }`}>
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={onLoadServer}
-            className={`px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
-              isDark
-                ? 'border-white/[0.1] text-[#A1A1AA] hover:bg-white/[0.05] hover:text-white'
-                : 'border-black/[0.1] text-[#55555A] hover:bg-black/[0.04] hover:text-[#121316]'
-            }`}
-          >
-            <CloudDownload className="w-4 h-4 shrink-0" />
-            <span>서버 버전 불러오기</span>
-          </button>
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={onRecoverLocal}
-            className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {isSubmitting ? (
-              <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-            ) : (
-              <HardDrive className="w-4 h-4 shrink-0" />
-            )}
-            <span>로컬 최신본 복구 (DB에 반영)</span>
-          </button>
-          {onSaveMerged && (activeMode === 'merge' || hasMergedEdits) && (
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={() => onSaveMerged(mergedDrafts)}
-              className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {isSubmitting ? (
-                <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              )}
-              <span>병합본으로 저장 (DB에 반영)</span>
-            </button>
+          {activeMode === 'diff' ? (
+            <>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => setPendingConfirmSide('server')}
+                className={`px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
+                  hasServerEdits
+                    ? 'border-red-500/60 bg-red-600 hover:bg-red-500 text-white'
+                    : isDark
+                      ? 'border-red-500/35 bg-red-500/10 text-red-300 hover:bg-red-500/20'
+                      : 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100'
+                }`}
+              >
+                {isSubmitting ? (
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <CloudDownload className="w-4 h-4 shrink-0" />
+                )}
+                <span>{hasServerEdits ? '서버본 저장 (편집됨)' : '서버본 저장'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => setPendingConfirmSide('local')}
+                className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-[#5E6AD2] hover:bg-[#7480E2] text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting ? (
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <HardDrive className="w-4 h-4 shrink-0" />
+                )}
+                <span>{hasLocalEdits ? '로컬본 저장 (편집됨)' : '로컬본 저장'}</span>
+              </button>
+            </>
+          ) : (
+            onSaveMerged && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => setPendingConfirmSide('merged')}
+                className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting ? (
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>병합본 저장</span>
+              </button>
+            )
           )}
         </div>
       </div>
+
+      <ConflictSaveConfirmDialog
+        isDark={isDark}
+        isOpen={pendingConfirmSide !== null}
+        chosenSide={pendingConfirmSide}
+        rows={pendingConfirmSide ? buildConfirmRows(pendingConfirmSide) : []}
+        oppositeEditedCount={
+          pendingConfirmSide === 'server'
+            ? editedLocalIds.length
+            : pendingConfirmSide === 'local'
+              ? editedServerIds.length
+              : 0
+        }
+        isSubmitting={isSubmitting}
+        onCancel={() => setPendingConfirmSide(null)}
+        onConfirm={handleConfirmSave}
+      />
     </div>,
     document.body
   );

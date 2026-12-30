@@ -1954,9 +1954,11 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             conflicts={episodeRecoveryConflict.conflicts}
             isSubmitting={isResolvingRecovery}
             errorMessage={recoveryError}
-            onRecoverLocal={() => { void handleRecoverLocalEpisodes(); }}
-            onLoadServer={handleLoadServerEpisodes}
-            onSaveMerged={merged => { void handleRecoverLocalEpisodes(merged); }}
+            onRecoverLocal={() => { void handleRecoverLocalEpisodes(undefined, { chosenSide: 'local' }); }}
+            onLoadServer={() => { void handleLoadServerEpisodes(); }}
+            onSaveMerged={(merged, chosenSide) => {
+              void handleRecoverLocalEpisodes(merged, { chosenSide });
+            }}
           />
         </LazyLoadBoundary>
       )}
@@ -1974,9 +1976,11 @@ export default function WorkspacePage({ themeMode, setThemeMode }: WorkspacePage
             conflicts={episodeSaveConflict.conflicts}
             isSubmitting={isResolvingSaveConflict}
             errorMessage={saveConflictError}
-            onOverwriteServer={() => { void handleOverwriteServerConflict(); }}
-            onLoadServerLatest={handleLoadServerLatestConflict}
-            onSaveMerged={merged => { void handleOverwriteServerConflict(merged); }}
+            onOverwriteServer={() => { void handleOverwriteServerConflict(undefined, { chosenSide: 'local' }); }}
+            onLoadServerLatest={() => { void handleLoadServerLatestConflict(); }}
+            onSaveMerged={(merged, chosenSide) => {
+              void handleOverwriteServerConflict(merged, { chosenSide });
+            }}
           />
         </LazyLoadBoundary>
       )}

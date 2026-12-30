@@ -35,6 +35,10 @@ interface EpisodeDiffMergePanelProps {
   onChangeMergedDraft: (episodeId: string, nextPlainText: string) => void;
   activeMode: 'diff' | 'merge';
   onActiveModeChange: (mode: 'diff' | 'merge') => void;
+  serverDrafts?: { [episodeId: string]: string };
+  onChangeServerDraft?: (episodeId: string, nextPlainText: string) => void;
+  localDrafts?: { [episodeId: string]: string };
+  onChangeLocalDraft?: (episodeId: string, nextPlainText: string) => void;
 }
 
 const KOREAN_MERGE_PHRASES = EditorState.phrases.of({
@@ -387,6 +391,10 @@ export default function EpisodeDiffMergePanel({
   onChangeMergedDraft,
   activeMode,
   onActiveModeChange,
+  serverDrafts,
+  onChangeServerDraft,
+  localDrafts,
+  onChangeLocalDraft,
 }: EpisodeDiffMergePanelProps) {
   const [selectedId, setSelectedId] = useState<string>(() => {
     const firstDoc = items.find(i => !i.isFolder);
@@ -395,12 +403,21 @@ export default function EpisodeDiffMergePanel({
   const [collapseUnchangedEnabled, setCollapseUnchangedEnabled] = useState<boolean>(true);
 
   const splitHostRef = useRef<HTMLDivElement | null>(null);
+  const splitMergeViewRef = useRef<MergeView | null>(null);
   const unifiedHostRef = useRef<HTMLDivElement | null>(null);
   const unifiedViewRef = useRef<EditorView | null>(null);
   const onChangeMergedDraftRef = useRef(onChangeMergedDraft);
   onChangeMergedDraftRef.current = onChangeMergedDraft;
   const mergedDraftsRef = useRef(mergedDrafts);
   mergedDraftsRef.current = mergedDrafts;
+  const onChangeServerDraftRef = useRef(onChangeServerDraft);
+  onChangeServerDraftRef.current = onChangeServerDraft;
+  const serverDraftsRef = useRef(serverDrafts ?? {});
+  serverDraftsRef.current = serverDrafts ?? {};
+  const onChangeLocalDraftRef = useRef(onChangeLocalDraft);
+  onChangeLocalDraftRef.current = onChangeLocalDraft;
+  const localDraftsRef = useRef(localDrafts ?? {});
+  localDraftsRef.current = localDrafts ?? {};
 
   useEffect(() => {
     if (!items.some(i => i.id === selectedId)) {
@@ -426,30 +443,57 @@ export default function EpisodeDiffMergePanel({
   const activeItemId = activeItem?.id ?? '';
   const activeIsFolder = Boolean(activeItem?.isFolder);
 
-  // 탭 1: CodeMirror 6 MergeView (좌우 비교 · 공통 줄 자동 접기 · 동기화 마우스 휠 스크롤)
+  // 탭 1: CodeMirror 6 MergeView (좌측 서버·우측 로컬 양쪽 모두 직접 편집 가능 · 실시간 diff · 공통 줄 자동 접기 · 동기화 마우스 휠 스크롤)
   useEffect(() => {
     if (activeMode !== 'diff' || !activeItemId || activeIsFolder) return;
     const host = splitHostRef.current;
     if (!host) return;
     host.innerHTML = '';
 
-    const sharedReadOnlyExtensions = [
-      EditorState.readOnly.of(true),
-      EditorView.editable.of(false),
+    const canEditServer = Boolean(onChangeServerDraftRef.current);
+    const canEditLocal = Boolean(onChangeLocalDraftRef.current);
+
+    const initialServerDoc =
+      activeItemId in serverDraftsRef.current ? serverDraftsRef.current[activeItemId] : serverPlain;
+    const initialLocalDoc =
+      activeItemId in localDraftsRef.current ? localDraftsRef.current[activeItemId] : localPlain;
+
+    const buildPaneExtensions = (side: 'server' | 'local', editable: boolean) => [
+      ...(editable
+        ? [history(), keymap.of([...defaultKeymap, ...historyKeymap])]
+        : [EditorState.readOnly.of(true), EditorView.editable.of(false)]),
       EditorView.lineWrapping,
+      EditorView.contentAttributes.of({
+        'aria-label': side === 'server' ? '서버 버전 직접 편집' : '내 로컬 원고 직접 편집',
+        spellcheck: 'false',
+        'data-cm-split-side': side,
+      }),
       KOREAN_MERGE_PHRASES,
       buildNovelflowProseTheme(isDark, false),
+      ...(editable
+        ? [
+            EditorView.updateListener.of(update => {
+              if (!update.docChanged) return;
+              const nextText = update.state.doc.toString();
+              if (side === 'server') {
+                onChangeServerDraftRef.current?.(activeItemId, nextText);
+              } else {
+                onChangeLocalDraftRef.current?.(activeItemId, nextText);
+              }
+            }),
+          ]
+        : []),
     ];
 
     const mergeView = new MergeView({
       parent: host,
       a: {
-        doc: serverPlain,
-        extensions: sharedReadOnlyExtensions,
+        doc: initialServerDoc,
+        extensions: buildPaneExtensions('server', canEditServer),
       },
       b: {
-        doc: localPlain,
-        extensions: sharedReadOnlyExtensions,
+        doc: initialLocalDoc,
+        extensions: buildPaneExtensions('local', canEditLocal),
       },
       highlightChanges: true,
       gutter: true,
@@ -457,6 +501,8 @@ export default function EpisodeDiffMergePanel({
         ? { collapseUnchanged: { margin: 0, minSize: 2 } }
         : {}),
     });
+
+    splitMergeViewRef.current = mergeView;
 
     // @codemirror/merge 공식 규격: .cm-mergeView 자체에 높이와 overflow:auto를 지정해 좌우 동기화 휠 스크롤 보장
     mergeView.dom.style.height = '100%';
@@ -481,6 +527,7 @@ export default function EpisodeDiffMergePanel({
     });
 
     return () => {
+      splitMergeViewRef.current = null;
       mergeView.destroy();
     };
   }, [
@@ -564,6 +611,30 @@ export default function EpisodeDiffMergePanel({
     activeItem.id in mergedDrafts ? mergedDrafts[activeItem.id] : localPlain;
   const mergedCharCount = countPlainTextWithSpaces(currentMergedText);
 
+  const currentServerText =
+    serverDrafts && activeItem.id in serverDrafts ? serverDrafts[activeItem.id] : serverPlain;
+  const currentLocalText =
+    localDrafts && activeItem.id in localDrafts ? localDrafts[activeItem.id] : localPlain;
+  const isServerEdited = currentServerText !== serverPlain;
+  const isLocalEdited = currentLocalText !== localPlain;
+  const currentServerCharCount = countPlainTextWithSpaces(currentServerText);
+  const currentLocalCharCount = countPlainTextWithSpaces(currentLocalText);
+
+  const resetSplitSide = (side: 'server' | 'local') => {
+    const mv = splitMergeViewRef.current;
+    const originalText = side === 'server' ? serverPlain : localPlain;
+    if (mv) {
+      const targetView = side === 'server' ? mv.a : mv.b;
+      targetView.dispatch({
+        changes: { from: 0, to: targetView.state.doc.length, insert: originalText },
+      });
+    } else if (side === 'server') {
+      onChangeServerDraft?.(activeItem.id, originalText);
+    } else {
+      onChangeLocalDraft?.(activeItem.id, originalText);
+    }
+  };
+
   const replaceUnifiedDoc = (nextPlain: string) => {
     const view = unifiedViewRef.current;
     if (view) {
@@ -583,7 +654,10 @@ export default function EpisodeDiffMergePanel({
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 shrink-0">
           {items.map(item => {
             const isSelected = item.id === activeItem.id;
-            const hasEditedDraft = item.id in mergedDrafts;
+            const hasEditedDraft =
+              item.id in mergedDrafts ||
+              (serverDrafts && item.id in serverDrafts && serverDrafts[item.id] !== htmlToPlainTextForMerge(item.serverContent ?? '')) ||
+              (localDrafts && item.id in localDrafts && localDrafts[item.id] !== htmlToPlainTextForMerge(item.localContent ?? ''));
             return (
               <button
                 key={item.id}
@@ -680,7 +754,7 @@ export default function EpisodeDiffMergePanel({
                 }`}
               >
                 <GitCompare className="w-3 h-3 shrink-0" />
-                <span>좌우 차이 비교</span>
+                <span>좌우 비교 · 편집</span>
               </button>
               <button
                 type="button"
@@ -695,7 +769,7 @@ export default function EpisodeDiffMergePanel({
                 }`}
               >
                 <PenLine className="w-3 h-3 shrink-0" />
-                <span>직접 편집해 병합</span>
+                <span>한 창에서 합쳐 편집</span>
               </button>
             </div>
           </div>
@@ -719,11 +793,11 @@ export default function EpisodeDiffMergePanel({
             <div className="flex items-center gap-3 flex-wrap">
               <span className="inline-flex items-center gap-1 text-red-400 font-medium">
                 <span className="w-2 h-2 rounded-sm bg-red-500/30 border border-red-500/60" />
-                좌측: 서버 버전
+                좌측: 서버본 (직접 편집 가능)
               </span>
               <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
                 <span className="w-2 h-2 rounded-sm bg-emerald-500/40 border border-emerald-500/60" />
-                우측: 내 로컬 원고
+                우측: 로컬본 (직접 편집 가능)
               </span>
             </div>
             <span className="text-[10px] text-gray-500">
@@ -745,29 +819,73 @@ export default function EpisodeDiffMergePanel({
               }`}
             >
               <div
-                className={`px-3 py-1.5 flex items-center justify-between border-r ${
+                className={`px-3 py-1.5 flex items-center justify-between gap-2 border-r ${
                   isDark
                     ? 'bg-red-500/[0.08] border-white/[0.08] text-red-300'
                     : 'bg-red-50 border-black/[0.08] text-red-700'
                 }`}
               >
-                <span>서버 버전</span>
-                <span className="font-normal opacity-80">
-                  {activeItem.serverCharCount === null
-                    ? '없음'
-                    : `${activeItem.serverCharCount.toLocaleString()}자`}
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span>서버 버전</span>
+                  {isServerEdited && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        isDark ? 'bg-red-500/25 text-red-200' : 'bg-red-100 text-red-800'
+                      }`}
+                    >
+                      편집됨
+                    </span>
+                  )}
+                </span>
+                <span className="inline-flex items-center gap-2 shrink-0">
+                  {isServerEdited && (
+                    <button
+                      type="button"
+                      onClick={() => resetSplitSide('server')}
+                      className="text-[10px] font-semibold underline opacity-85 hover:opacity-100 cursor-pointer"
+                    >
+                      원본 복원
+                    </button>
+                  )}
+                  <span className="font-normal opacity-80 tabular-nums">
+                    {activeItem.serverCharCount === null && !isServerEdited
+                      ? '없음'
+                      : `${currentServerCharCount.toLocaleString()}자`}
+                  </span>
                 </span>
               </div>
               <div
-                className={`px-3 py-1.5 flex items-center justify-between ${
+                className={`px-3 py-1.5 flex items-center justify-between gap-2 ${
                   isDark
                     ? 'bg-emerald-500/[0.08] text-emerald-300'
                     : 'bg-emerald-50 text-emerald-700'
                 }`}
               >
-                <span>내 로컬 원고</span>
-                <span className="font-normal opacity-80">
-                  {activeItem.localCharCount.toLocaleString()}자
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span>내 로컬 원고</span>
+                  {isLocalEdited && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        isDark ? 'bg-emerald-500/25 text-emerald-200' : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      편집됨
+                    </span>
+                  )}
+                </span>
+                <span className="inline-flex items-center gap-2 shrink-0">
+                  {isLocalEdited && (
+                    <button
+                      type="button"
+                      onClick={() => resetSplitSide('local')}
+                      className="text-[10px] font-semibold underline opacity-85 hover:opacity-100 cursor-pointer"
+                    >
+                      원본 복원
+                    </button>
+                  )}
+                  <span className="font-normal opacity-80 tabular-nums">
+                    {currentLocalCharCount.toLocaleString()}자
+                  </span>
                 </span>
               </div>
             </div>

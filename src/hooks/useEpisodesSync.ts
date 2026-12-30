@@ -17,6 +17,7 @@ import {
   countPlainTextWithSpaces,
   filterValidObjectsWithStringId,
   getEpisodesDbSyncedKey,
+  htmlToPlainTextForMerge,
   isDifferentTimestamp,
   isValidUUID,
   markDirtyEpisodesMeta,
@@ -30,7 +31,120 @@ import {
 } from '../lib/episodeSyncUtils';
 import type { DirtyEpisodeConflictItem } from '../components/workspace/EpisodeRecoveryModal';
 import type { SaveConflictEpisodeItem } from '../components/workspace/EpisodeConflictModal';
-import type { Episode, Project } from '../components/workspace/types';
+import type { Episode, Project, Snapshot } from '../components/workspace/types';
+
+export type ConflictResolutionSide = 'server' | 'local' | 'merged';
+
+interface BackupSnapshotCandidate {
+  episodeId: string;
+  origin: 'server' | 'local';
+  content: string;
+  memo: string;
+  canInsertToDb: boolean;
+}
+
+function formatConflictBackupDates(date: Date = new Date()): {
+  display: string;
+  snapshotTimestamp: string;
+  iso: string;
+} {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return {
+    display: `${yyyy}-${mm}-${dd} ${hh}:${min}`,
+    snapshotTimestamp: `${yyyy}-${mm}-${dd}-${hh}-${min}`,
+    iso: date.toISOString(),
+  };
+}
+
+async function saveConflictBackupSnapshots(
+  projectId: string,
+  userId: string | null,
+  candidates: BackupSnapshotCandidate[]
+): Promise<void> {
+  if (candidates.length === 0) return;
+  const dates = formatConflictBackupDates();
+  const dbRows: Array<{
+    id: string;
+    episode_id: string;
+    name: string;
+    memo: string;
+    content: string;
+    char_count: number;
+    version_type: 'pre_replace_backup';
+  }> = [];
+
+  for (const item of candidates) {
+    const plain = htmlToPlainTextForMerge(item.content);
+    const charCount = countPlainTextWithSpaces(plain);
+    if (charCount === 0) continue;
+
+    const snapId = crypto.randomUUID();
+    const versionLabel = item.origin === 'server' ? '서버 버전' : '로컬 버전';
+    const snapName = `${dates.display} 복구 (${versionLabel})`;
+
+    const newSnap: Snapshot = {
+      id: snapId,
+      episodeId: item.episodeId,
+      timestamp: dates.snapshotTimestamp,
+      name: snapName,
+      memo: item.memo,
+      content: item.content,
+      charCount,
+      type: 'pre_replace_backup',
+      createdAt: dates.iso,
+    };
+
+    // 로컬 스냅샷 캐시에 즉시 반영 (50개 상한)
+    const snapKey = `novelflow_snapshots_${projectId}_${item.episodeId}`;
+    const canWriteLocal = !userId || isProjectCacheOwnedBy(projectId, userId);
+    if (canWriteLocal) {
+      let existing: Snapshot[] = [];
+      const raw = safeGetItem(snapKey);
+      if (raw) {
+        try {
+          existing = filterValidObjectsWithStringId<Snapshot>(JSON.parse(raw));
+        } catch {
+          existing = [];
+        }
+      }
+      const nextList = [newSnap, ...existing.filter(s => s.id !== snapId)].slice(0, 50);
+      writeLocalOrWarn(snapKey, JSON.stringify(nextList));
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('novelflow:snapshot-added', {
+          detail: { projectId, episodeId: item.episodeId, snapshot: newSnap },
+        })
+      );
+    }
+
+    if (userId && item.canInsertToDb && isValidUUID(item.episodeId)) {
+      dbRows.push({
+        id: snapId,
+        episode_id: item.episodeId,
+        name: snapName,
+        memo: item.memo,
+        content: item.content,
+        char_count: charCount,
+        version_type: 'pre_replace_backup',
+      });
+    }
+  }
+
+  if (dbRows.length > 0) {
+    try {
+      const { error } = await supabase.from('episode_versions').insert(dbRows);
+      if (error) throw error;
+    } catch (err) {
+      console.error('Failed to save conflict backup snapshots to Supabase:', err);
+    }
+  }
+}
 
 export interface EpisodeSaveConflictState {
   projectId: string;
@@ -1192,11 +1306,14 @@ export function useEpisodesSync({
     [clearPendingLocalEpisodesForProject]
   );
 
-  // QA-06: 멀티 기기 충돌 모달 — 내 현재 원고로 덮어쓰기 (선택적으로 직접 병합 편집본 반영)
+  // QA-06: 멀티 기기 충돌 모달 — 서버본(편집됨)·로컬본·병합본 저장 및 미선택 원본 스냅샷 자동 백업
   const handleOverwriteServerConflict = useCallback(
-    async (mergedPlainById?: { [episodeId: string]: string }) => {
+    async (
+      mergedPlainById?: { [episodeId: string]: string },
+      options?: { chosenSide?: ConflictResolutionSide }
+    ) => {
       if (!episodeSaveConflict || isResolvingSaveConflict) return;
-      const { projectId } = episodeSaveConflict;
+      const { projectId, conflicts } = episodeSaveConflict;
       if (selectedProjectRef.current?.id !== projectId) {
         setEpisodeSaveConflict(null);
         return;
@@ -1211,6 +1328,9 @@ export function useEpisodesSync({
 
         const nowIso = new Date().toISOString();
         const hasMerged = Boolean(mergedPlainById && Object.keys(mergedPlainById).length > 0);
+        const chosenSide: ConflictResolutionSide =
+          options?.chosenSide ?? (hasMerged ? 'merged' : 'local');
+
         const targetEpisodes = hasMerged
           ? episodesRef.current.map(ep => {
               if (!mergedPlainById || !(ep.id in mergedPlainById)) return ep;
@@ -1241,6 +1361,48 @@ export function useEpisodesSync({
           );
           return;
         }
+
+        // 선택하지 않은 원본 버전을 스냅샷에 자동 백업 (DB 저장 완료 후 FK 안전 시점)
+        const backupCandidates: BackupSnapshotCandidate[] = [];
+        for (const item of conflicts) {
+          if (item.isFolder) continue;
+          const finalPlain =
+            mergedPlainById && item.id in mergedPlainById
+              ? mergedPlainById[item.id]
+              : htmlToPlainTextForMerge(item.localContent);
+          const localPlain = htmlToPlainTextForMerge(item.localContent);
+          const serverPlain =
+            item.serverDeletedState !== 'deleted' && item.serverContent
+              ? htmlToPlainTextForMerge(item.serverContent)
+              : '';
+
+          if ((chosenSide === 'local' || chosenSide === 'merged') && serverPlain && serverPlain !== finalPlain) {
+            backupCandidates.push({
+              episodeId: item.id,
+              origin: 'server',
+              content: item.serverContent!,
+              memo:
+                chosenSide === 'merged'
+                  ? '병합본 저장 시 자동 백업된 충돌 전 서버 원본'
+                  : '로컬본 저장 시 선택하지 않은 서버 원본 자동 백업',
+              canInsertToDb: true,
+            });
+          }
+          if ((chosenSide === 'server' || chosenSide === 'merged') && localPlain && localPlain !== finalPlain) {
+            backupCandidates.push({
+              episodeId: item.id,
+              origin: 'local',
+              content: item.localContent,
+              memo:
+                chosenSide === 'merged'
+                  ? '병합본 저장 시 자동 백업된 충돌 전 로컬 원본'
+                  : '서버본 저장 시 선택하지 않은 로컬 원본 자동 백업',
+              canInsertToDb: true,
+            });
+          }
+        }
+        await saveConflictBackupSnapshots(projectId, userIdRef.current, backupCandidates);
+
         if (hasMerged) {
           const syncedTargetEpisodes = targetEpisodes.map(ep =>
             syncedEpisodeUpdatedAtRef.current[ep.id]
@@ -1266,38 +1428,67 @@ export function useEpisodesSync({
         setIsResolvingSaveConflict(false);
       }
     },
-    [episodeSaveConflict, isResolvingSaveConflict, persistEpisodesToDb, selectedProjectRef]
+    [episodeSaveConflict, isResolvingSaveConflict, persistEpisodesToDb, selectedProjectRef, userIdRef]
   );
 
-  // QA-06: 멀티 기기 충돌 모달 — 서버 최신본 불러오기
-  const handleLoadServerLatestConflict = useCallback(() => {
+  // QA-06: 멀티 기기 충돌 모달 — 서버 원본 불러오기 (+ 미선택 로컬 원본 스냅샷 자동 백업)
+  const handleLoadServerLatestConflict = useCallback(async () => {
     if (!episodeSaveConflict || isResolvingSaveConflict) return;
-    const { projectId } = episodeSaveConflict;
+    const { projectId, conflicts } = episodeSaveConflict;
     if (selectedProjectRef.current?.id !== projectId) {
       setEpisodeSaveConflict(null);
       return;
     }
 
-    clearDirtyEpisodesMeta(projectId);
-    clearPendingLocalEpisodesForProject(projectId);
-    pendingEpisodesSaveRef.current = false;
-    setEpisodeSaveConflict(null);
-    setSaveConflictError(null);
-    setEditorSaveStatus('saving');
-    setEditorSaveError(null);
-    setEpisodesReloadTick(t => t + 1);
+    setIsResolvingSaveConflict(true);
+    try {
+      const backupCandidates: BackupSnapshotCandidate[] = [];
+      for (const item of conflicts) {
+        if (item.isFolder) continue;
+        const localPlain = htmlToPlainTextForMerge(item.localContent);
+        const serverPlain =
+          item.serverDeletedState !== 'deleted' && item.serverContent
+            ? htmlToPlainTextForMerge(item.serverContent)
+            : '';
+        if (localPlain && localPlain !== serverPlain) {
+          backupCandidates.push({
+            episodeId: item.id,
+            origin: 'local',
+            content: item.localContent,
+            memo: '서버본 저장 시 선택하지 않은 로컬 원본 자동 백업',
+            canInsertToDb: item.serverDeletedState !== 'deleted',
+          });
+        }
+      }
+      await saveConflictBackupSnapshots(projectId, userIdRef.current, backupCandidates);
+
+      clearDirtyEpisodesMeta(projectId);
+      clearPendingLocalEpisodesForProject(projectId);
+      pendingEpisodesSaveRef.current = false;
+      setEpisodeSaveConflict(null);
+      setSaveConflictError(null);
+      setEditorSaveStatus('saving');
+      setEditorSaveError(null);
+      setEpisodesReloadTick(t => t + 1);
+    } finally {
+      setIsResolvingSaveConflict(false);
+    }
   }, [
     episodeSaveConflict,
     isResolvingSaveConflict,
     clearPendingLocalEpisodesForProject,
     selectedProjectRef,
+    userIdRef,
   ]);
 
-  // QA-01: 로컬 미동기화 최신본 복구(DB 반영) 또는 직접 병합 편집본 저장 핸들러
+  // QA-01: 로컬 복구 모달 — 서버본(편집됨)·로컬본·병합본 저장 및 미선택 원본 스냅샷 자동 백업
   const handleRecoverLocalEpisodes = useCallback(
-    async (mergedPlainById?: { [episodeId: string]: string }) => {
+    async (
+      mergedPlainById?: { [episodeId: string]: string },
+      options?: { chosenSide?: ConflictResolutionSide }
+    ) => {
       if (!episodeRecoveryConflict || isResolvingRecovery) return;
-      const { projectId, dbEpisodes, localEpisodes, dirtyMeta } = episodeRecoveryConflict;
+      const { projectId, dbEpisodes, localEpisodes, dirtyMeta, conflicts } = episodeRecoveryConflict;
       if (selectedProjectRef.current?.id !== projectId) {
         setEpisodeRecoveryConflict(null);
         return;
@@ -1313,6 +1504,10 @@ export function useEpisodesSync({
         });
 
         const nowIso = new Date().toISOString();
+        const hasMerged = Boolean(mergedPlainById && Object.keys(mergedPlainById).length > 0);
+        const chosenSide: ConflictResolutionSide =
+          options?.chosenSide ?? (hasMerged ? 'merged' : 'local');
+
         const applyMergedDraft = (ep: Episode): Episode => {
           if (!mergedPlainById || !(ep.id in mergedPlainById)) return ep;
           const plain = mergedPlainById[ep.id];
@@ -1325,13 +1520,25 @@ export function useEpisodesSync({
         };
 
         const mergedEpisodes: Episode[] = dbEpisodes.map(dbEp => {
-          const base = dirtyIdSet.has(dbEp.id) && localEpMap[dbEp.id] ? localEpMap[dbEp.id] : dbEp;
+          const base =
+            chosenSide === 'server'
+              ? dbEp
+              : dirtyIdSet.has(dbEp.id) && localEpMap[dbEp.id]
+                ? localEpMap[dbEp.id]
+                : dbEp;
           return applyMergedDraft(base);
         });
         const dbIdSet = new Set(dbEpisodes.map(ep => ep.id));
         localEpisodes.forEach(localEp => {
           if (dirtyIdSet.has(localEp.id) && !dbIdSet.has(localEp.id)) {
-            mergedEpisodes.push(applyMergedDraft(localEp));
+            if (chosenSide === 'server') {
+              // 서버에 없던 회차라도 사용자가 좌측 서버 창에서 내용을 입력했다면 포함
+              if (mergedPlainById && localEp.id in mergedPlainById && mergedPlainById[localEp.id].trim()) {
+                mergedEpisodes.push(applyMergedDraft(localEp));
+              }
+            } else {
+              mergedEpisodes.push(applyMergedDraft(localEp));
+            }
           }
         });
 
@@ -1353,6 +1560,44 @@ export function useEpisodesSync({
           );
           return;
         }
+
+        // 선택하지 않은 원본을 스냅샷에 자동 백업 (DB 저장 완료 후 FK 안전 시점)
+        const persistedIdSet = new Set(mergedEpisodes.map(ep => ep.id));
+        const backupCandidates: BackupSnapshotCandidate[] = [];
+        for (const item of conflicts) {
+          if (item.isFolder) continue;
+          const finalEp = mergedEpisodes.find(ep => ep.id === item.id);
+          const finalPlain = finalEp ? htmlToPlainTextForMerge(finalEp.content) : '';
+          const localPlain = htmlToPlainTextForMerge(item.localContent ?? '');
+          const serverPlain = item.serverContent ? htmlToPlainTextForMerge(item.serverContent) : '';
+          const canInsertToDb = persistedIdSet.has(item.id);
+
+          if ((chosenSide === 'local' || chosenSide === 'merged') && serverPlain && serverPlain !== finalPlain) {
+            backupCandidates.push({
+              episodeId: item.id,
+              origin: 'server',
+              content: item.serverContent!,
+              memo:
+                chosenSide === 'merged'
+                  ? '병합본 저장 시 자동 백업된 복구 전 서버 원본'
+                  : '로컬본 저장 시 선택하지 않은 서버 원본 자동 백업',
+              canInsertToDb,
+            });
+          }
+          if ((chosenSide === 'server' || chosenSide === 'merged') && localPlain && localPlain !== finalPlain) {
+            backupCandidates.push({
+              episodeId: item.id,
+              origin: 'local',
+              content: item.localContent ?? '',
+              memo:
+                chosenSide === 'merged'
+                  ? '병합본 저장 시 자동 백업된 복구 전 로컬 원본'
+                  : '서버본 저장 시 선택하지 않은 로컬 원본 자동 백업',
+              canInsertToDb,
+            });
+          }
+        }
+        await saveConflictBackupSnapshots(projectId, userIdRef.current, backupCandidates);
 
         clearDirtyEpisodesMeta(projectId);
         writeLocalOrWarn(getEpisodesDbSyncedKey(projectId), '1');
@@ -1377,20 +1622,43 @@ export function useEpisodesSync({
     ]
   );
 
-  // QA-01: 서버 버전 불러오기 선택 핸들러
-  const handleLoadServerEpisodes = useCallback(() => {
+  // QA-01: 서버 원본 불러오기 선택 핸들러 (+ 미선택 로컬 원본 스냅샷 자동 백업)
+  const handleLoadServerEpisodes = useCallback(async () => {
     if (!episodeRecoveryConflict || isResolvingRecovery) return;
-    const { projectId, dbEpisodes } = episodeRecoveryConflict;
+    const { projectId, dbEpisodes, conflicts } = episodeRecoveryConflict;
     if (selectedProjectRef.current?.id !== projectId) {
       setEpisodeRecoveryConflict(null);
       return;
     }
 
-    clearDirtyEpisodesMeta(projectId);
-    writeLocalOrWarn(getEpisodesDbSyncedKey(projectId), '1');
-    applyLoadedEpisodes(projectId, dbEpisodes, userIdRef.current);
-    setEpisodeRecoveryConflict(null);
-    setRecoveryError(null);
+    setIsResolvingRecovery(true);
+    try {
+      const dbIdSet = new Set(dbEpisodes.map(ep => ep.id));
+      const backupCandidates: BackupSnapshotCandidate[] = [];
+      for (const item of conflicts) {
+        if (item.isFolder) continue;
+        const localPlain = htmlToPlainTextForMerge(item.localContent ?? '');
+        const serverPlain = item.serverContent ? htmlToPlainTextForMerge(item.serverContent) : '';
+        if (localPlain && localPlain !== serverPlain) {
+          backupCandidates.push({
+            episodeId: item.id,
+            origin: 'local',
+            content: item.localContent ?? '',
+            memo: '서버본 저장 시 선택하지 않은 로컬 원본 자동 백업',
+            canInsertToDb: dbIdSet.has(item.id),
+          });
+        }
+      }
+      await saveConflictBackupSnapshots(projectId, userIdRef.current, backupCandidates);
+
+      clearDirtyEpisodesMeta(projectId);
+      writeLocalOrWarn(getEpisodesDbSyncedKey(projectId), '1');
+      applyLoadedEpisodes(projectId, dbEpisodes, userIdRef.current);
+      setEpisodeRecoveryConflict(null);
+      setRecoveryError(null);
+    } finally {
+      setIsResolvingRecovery(false);
+    }
   }, [
     episodeRecoveryConflict,
     isResolvingRecovery,

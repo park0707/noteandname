@@ -137,6 +137,32 @@ export function useEpisodeSnapshots({
     setHistorySnapshots(prev => [snap, ...prev].slice(0, 50));
   }, []);
 
+  // 충돌/복구 모달 등 외부 경로에서 자동 백업 스냅샷이 생성될 때 메모리 상태 즉시 동기화
+  useEffect(() => {
+    if (typeof window === 'undefined' || !selectedEpisodeId) return;
+    const handleExternalSnapshotAdded = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ projectId?: string; episodeId?: string; snapshot?: Snapshot }>
+      ).detail;
+      if (
+        !detail ||
+        detail.projectId !== projectId ||
+        detail.episodeId !== selectedEpisodeId ||
+        !detail.snapshot
+      ) {
+        return;
+      }
+      setHistorySnapshots(prev => {
+        if (prev.some(s => s.id === detail.snapshot!.id)) return prev;
+        return [detail.snapshot!, ...prev].slice(0, 50);
+      });
+    };
+    window.addEventListener('novelflow:snapshot-added', handleExternalSnapshotAdded);
+    return () => {
+      window.removeEventListener('novelflow:snapshot-added', handleExternalSnapshotAdded);
+    };
+  }, [projectId, selectedEpisodeId]);
+
   // Load and sync snapshots
   useEffect(() => {
     let isCancelled = false;

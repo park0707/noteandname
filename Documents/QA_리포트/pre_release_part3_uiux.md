@@ -1,0 +1,79 @@
+# 노벨플로우 집필실 최종 배포 전 점검 — Part 3: UI/UX · 한글 IME · 반응형 · 접근성 · 시각 마감 감사 리포트
+
+- **감사 수행 일시**: 2026-12-29 KST
+- **감사 역할**: 시니어 프로덕트 디자이너 겸 프론트엔드 UX/접근성(A11y) QA 엔지니어 *(Read-Only 감사 전용 — UI/CSS/컴포넌트 소스 수정 `0건`)*
+- **참조 기준선 문서**:
+  - `Documents/Coding_Rules.md`
+  - `Documents/system_architecture.md`
+  - `Documents/QA_리포트/session7_final_readiness_audit.md`
+- **실측 환경**:
+  - 프로덕션 빌드(`dist/`, `npm run build` / `npx tsc -b` `0 errors` / `oxlint` `0 warnings, 0 errors`, `>500 kB` 청크 경고 `0건`) + `vite preview`
+  - 실 Google Chrome (`159.0.8154.108`, Playwright CDP `Input.imeSetComposition` + Canvas sRGB/`oklab()` 실측 휘도 대비 계측) + `**/*.supabase.co/**` 100% 네트워크 모킹 격리 (라이브 DB 오염 `0건`)
+  - 외부 인프라·도메인·OAuth 콘솔·결제 설정은 `Coding_Rules.md`의 **외부 설정 최후 수행 규정**에 따라 본 파트 범위에서 제외
+
+---
+
+## 1. Part 3 UI/UX 판정 요약
+
+- **종합 판정**: **`CONDITIONAL`** *(집필실 코어 기능·반응형 레이아웃·한글 IME 보호·단축키·지연 로딩 모달/오프라인 격리·집필실 이모지 금지 규칙은 모두 안정적이나, **라이트 모드 보조 뷰·배지의 WCAG AA 명도 대비 미달 및 `hover:text-white` 잔존(`UX-P3-01`~`02`)**과 일부 보조 마감 항목이 확인되어 시각 마감 보완 권고)*
+
+### 핵심 게이트 집계
+| 점검 차원 | 실측 결과 | 판정 |
+|:---|:---|:---:|
+| **정적·번들 무결성 & 런타임 오류** | `tsc -b` **0 에러**, `oxlint` **0 경고 / 0 에러** (96 files), `vite build` 성공(`WorkspacePage` `338.42 kB`), 실 Chrome 전 시나리오 `pageErrors: 0` · `consoleWarnings: 0` | **PASS** |
+| **이모지 금지 규칙 (`Coding_Rules.md`)** | **집필실(`WritingSpace`, `EditorToolbar`, `EpisodeSidebar`, `MainEditorCanvas`, `FindReplaceBar`, `DiffViewPane`, `CharacterInlineHoverCard`, 집필실 모달 전종, `SettingsModal`, `LoginPage`) 텍스트 이모지 `0건`** (`lucide-react` 100% 통일). 단, 집필실 외 워크스페이스 서브 도구(`WorldMap.tsx`, `naming/*`) 및 미사용 레거시 `AppPage.tsx`에 텍스트 이모지 잔존(`UX-P3-03`) | **CONDITIONAL** |
+| **Phase 1: 레이아웃 · 반응형 · Split View(`<580px`)** | `1920x1080` · `1366x860` · `540x860` · Split View 2패널(`503px` / `501px`) 전원 **가로 스크롤 누수 `0px` (`scrollWidth === clientWidth`)**, 1·2단 툴바 슬라이드 화살표 및 팝오버 경계 클램핑 정상, `<580px` 내부 사이드바 자동 접힘 및 백드롭 오버레이 개폐 정상, 편집 폭 3종(`576px`/`768px`/`1024px`)·줄간격(`1.2~2.5`)·타이프라이터 중앙 정렬(`Δ 0~1px`) 정상 | **PASS** |
+| **Phase 1: 다크 / 라이트 테마 시각 마감** | 본문·제목·메인 모달·`CharacterInlineHoverCard`·검색 하이라이트·저장 토스트·용량 경고 배너는 다크/라이트 모두 고대비(`5.34:1 ~ 19.04:1`) 충족. **단, 라이트 모드에서 `DiffViewPane` 추가/삭제 하이라이트(`1.85:1` / `2.85:1`) 및 스냅샷·복선 모달의 다크 전용 배지/닫기 호버(`hover:text-white`)가 저대비(`2.28:1 ~ 2.94:1`)로 측정됨(`UX-P3-01`, `UX-P3-02`)** | **CONDITIONAL** |
+| **Phase 2: 한글 IME · 단축키 · 포커스** | CDP 한글 조합 중(`ㅎ`→`한`, >200ms 경과) 디바운스 동기화·검색/엔티티 `DecorationSet` DOM 변이 차단 정상(자모 분리·중복 `0건`), 조합 중 `Escape`(`isComposing`/`keyCode: 229`) 모달 오닫힘 차단 정상. `Ctrl+S`·`Ctrl+F`·`Ctrl+H`·`Ctrl+Z`(단일 스텝 실행, 이중 실행 `0건`)·`Ctrl+Y`·`Ctrl+Shift+Z`·`Ctrl+B/I/U`·집중 모드 전환 시 포커스 유실 `0건` | **PASS** |
+| **Phase 3: 지연 모달 15종 · 빈 상태 · 에러 CTA · A11y** | 집필실·워크스페이스 모달 및 지연 뷰 15종 전원 오픈/포털 경계 내 렌더링, `<LazyLoadBoundary>` 오프라인 청크 격리 완료, `role="dialog"`/`aria-modal="true"` 완비, 중첩 `alertdialog` 1차 `Escape` 시 상위 모달 보호 정상, 충돌/복구 모달 실수 `Escape` 닫힘 방지 정상. 빈 작품 자동 1화 생성 및 0회차 빈 상태 `[새 회차 만들기]` CTA·저장 실패 `[저장 실패 · 재시도]` CTA·로컬 용량 초과 배너 정상. 미작동(Dead) 버튼 `0건`, 집필실 미명명 아이콘 버튼 `0건` | **PASS** *(경미 A11y 개선 `UX-P3-04`~`06` 참고)* |
+
+### 심각도별 발견 항목 집계 (총 6건)
+| 심각도 | 건수 | 항목 ID | 요약 |
+|:---|---:|:---|:---|
+| **Blocker / Critical** | **0** | — | 원고 유실·입력 깨짐·레이아웃 붕괴·크래시 결함 없음 |
+| **Major** | **1** | `UX-P3-01` | 라이트 모드 `DiffViewPane` 추가(`text-green-500`, `1.85:1`)·삭제(`text-red-500`, `2.85:1`) 변경점 텍스트 명도 대비 WCAG AA 미달 |
+| **Minor** | **4** | `UX-P3-02`, `UX-P3-03`, `UX-P3-04`, `UX-P3-05` | 라이트 모드 일부 서브 모달 배지 대비 및 닫기(`X`) 버튼 `hover:text-white` 잔존(`02`), 집필실 외 타 도구(`WorldMap`·`naming`) 이모지 잔존(`03`), 일부 모달 닫기 `X` 버튼 `aria-label` 누락(`04`), 모달 오픈 시 키보드 `Tab` 포커스 트랩 미적용(`05`) |
+| **Polish (마감 제안)** | **1** | `UX-P3-06` | `768px` 미만 뷰포트에서 좌측 전역 사이드바 자동 접힘 후 `1920px` 등 데스크톱 폭 복귀 시 수동 펼침 필요 |
+
+---
+
+## 2. 영역별 UX/시각 점검표
+
+| ID | 영역 | 뷰포트 / 테마 | 검증 결과 (실 Chrome DOM & 휘도 계측 증빙) | 개선·결함 여부 |
+|:---:|:---|:---|:---|:---:|
+| **CHK-01** | 데스크톱 표준 레이아웃 & 툴바 | `1920x1080` / Dark & Light | `docScrollWidth: 1920 === docClientWidth: 1920` (가로 누수 `0px`). 1단 서식 툴바(`1219px`)·2단 보조 바(`1438px`) 스크롤 없이 전 항목 한눈에 노출, 본문 종이 폭 `768px`(`ProseMirror` `736px`) 중앙 정렬 정상. | **PASS** |
+| **CHK-02** | 노트북 표준 레이아웃 & 1단 툴바 슬라이드 | `1366x860` / Dark & Light | `docScrollWidth: 1366 === 1366` (가로 누수 `0px`). 1단 툴바(`clientWidth: 665px < scrollWidth: 734px`)에서 우측 슬라이드 화살표 자동 활성화 및 마우스 휠 가로 스크롤 연동 정상. | **PASS** |
+| **CHK-03** | 좁은 창 & Split View 컴팩트 패널 (`<580px`) | `540x860` 및 `1080x860` 2분할 (`503px` / `501px`) | 2분할 각 패널 폭 `503px`/`501px`(`<580px`) 진입 즉시 내부 `EpisodeSidebar` 자동 접힘(`autoCollapsedInnerSidebar: true`), 1·2단 툴바 슬라이드 화살표 정상 노출, `문서 목록 열기` 클릭 시 `z-30` 오버레이 + `bg-black/45` 백드롭 렌더링 및 백드롭 클릭 닫힘 정상. 동일 회차 동시 열림 실시간 동기화 안내 배지(`role="status"`) 정상 노출, 가로 스크롤 누수 `0px`. | **PASS** |
+| **CHK-04** | 에디터 편집 폭 · 줄간격 · 타이프라이터 정렬 | `1366x860` & `1920x1080` / Dark | `SettingsModal` ↔ 집필실 실시간 연동 확인: `narrow`(`max-width: 576px`, 제목·본문 `576px` 일치), `normal`(`768px`), `wide`(`1024px`). 줄간격 `1.2 ~ 2.5` 즉시 반영(`style.lineHeight: "2.5"`). 타이프라이터 모드 ON 시 하단 `55vh` 스페이서 생성 및 스크롤 컨테이너 정중앙(`657px`) 대비 캐럿 중심(`656px`) 오차 **`0~1px`** 정밀 유지(상단 제목·연도 헤더는 스크롤과 분리 고정). | **PASS** |
+| **CHK-05** | 본문 · 제목 · 메인 설정 모달 테마 대비 | `1920x1080` / Dark & Light | **다크 모드**: 본문 `#EDEDEF` on `#0F1012` **`16.28:1`**, 제목 `#FFFFFF` **`19.04:1`**, `SettingsModal` 제목 **`16.51:1`**. **라이트 모드**: 본문 `#121316` on `#F0F0F3`/`#FFFFFF` **`16.33:1`**, 제목 `#000000` **`18.46:1`**, `SettingsModal` 제목 **`18.58:1`**. 두 테마 모두 AAA 수준 가독성 확보. | **PASS** |
+| **CHK-06** | 검색 하이라이트 (`SearchHighlightExtension`) | `1920x1080` / Dark & Light | 일반 일치(`rgba(250,204,21,0.28)`) 및 현재 활성 일치(`rgba(249,115,22,0.55)`) 텍스트 대비 실측: **다크 모드 `5.84:1`**, **라이트 모드 `9.73:1`** (양 테마 모두 WCAG AA `4.5:1` 충족). | **PASS** |
+| **CHK-07** | 아카이브 인라인 호버 카드 (`CharacterInlineHoverCard`) | `1920x1080` & Split View / Dark & Light | `.novelflow-entity-highlight` 호버 시 포털 카드(`352×236px`)가 패널/뷰포트 경계 내 자동 클램핑(`inViewport: true`). **다크 모드** 제목 `15.68:1`·배지 `7.89:1`·요약 `13.79:1`·직전등장 `7.15:1` / **라이트 모드** 제목 `16.66:1`·배지 `7.24:1`·요약 `13.87:1`·직전등장 `4.33:1`로 시인성 우수. | **PASS** |
+| **CHK-08** | 버전 비교 뷰 (`DiffViewPane`) 다크/라이트 | `1920x1080` & `<680px` 스택 / Dark & Light | 패널 폭 `<680px` 시 좌우 분할에서 상하 스택으로 자동 전환 정상, 일반 본문 대비 다크 `14.49:1` / 라이트 `14.67:1`. **결함**: 라이트 모드 흰 종이 위에서 추가 텍스트(`bg-green-500/20 text-green-500`) 대비가 **`1.85:1`**, 삭제 텍스트(`bg-red-500/20 text-red-500`) 대비가 **`2.85:1`**로 떨어져 식별이 피로함. | **결함 (`UX-P3-01` Major)** |
+| **CHK-09** | 저장 상태 배지 · `Ctrl+S` 토스트 · 로컬 용량 경고 배너 | `1920x1080` / Dark & Light | `Ctrl+S` 경량 토스트(`pointer-events-none`, 포커스 비간섭): 다크 `11.75:1` / 라이트 `5.34:1` / 에러 토스트 `9.07:1`. 상단 툴바 `[저장 실패 · 재시도]` 배지 대비 `5.44:1` 및 클릭 즉시 재저장 복구(`저장 완료` 녹색 도트 전환) 확인. `QuotaExceeded` 최상위 포털 배너(`z-[9998]`) 대비 `12.94:1`. | **PASS** |
+| **CHK-10** | 서브 모달 다크/라이트 배지 및 닫기 버튼 호버 | `1920x1080` / Light | 라이트 모드에서 `SnapshotHistoryModal` 유형 배지(`text-blue-400`, **`2.28:1`**)·메모(`text-gray-400`, **`2.53:1`**), `ForeshadowingListModal` 비활성 탭(`text-gray-400`, **`2.36:1`**)·총계 배지(`text-[#7480E2]`, **`2.94:1`**), `ResolveForeshadowingModal` 긴급 제목(`text-red-400`, **`2.66:1`**)이 저대비이며, `AutoSave`/`SnapshotInput`/`Plant`/`Resolve`/`ForeshadowingList` 모달 및 `EpisodeSidebar` `⋮` 버튼에 `hover:text-white`가 남아 라이트 배경 호버 시 아이콘이 흐려짐. | **개선 필요 (`UX-P3-02` Minor)** |
+| **CHK-11** | 한글 IME 조합 보호 (`compositionstart`~`end`) | `1920x1080` / 실 Chrome CDP | 검색 하이라이트 + 엔티티 하이라이트가 동시에 켜진 상태에서 한글 조합(`ㅎ`→`한`) 중 **260ms 대기(>200ms 디바운스 구간)** 시에도 `editor.view.composing` 가드가 React 상태 커밋과 Decoration 재계산을 지연시켜 자모 분리·중복(`ㅎ한`, `한한글`) **0건** 확인. 모달 입력창 한글 조합 중 `Escape`(`isComposing: true`, `keyCode: 229`) 시 모달 유지(`true`), 조합 종료 후 `Escape` 시 정상 닫힘(`true`). | **PASS** |
+| **CHK-12** | 단축키 8종 & 집중 모드 포커스 유지 | `1920x1080` / Dark | `[단축키1]` → `[단축키2]` 입력 후 `Ctrl+Z` 1회 시 정확히 `[단축키2]`만 취소(**TipTap 내장 키맵과 글로벌 핸들러 간 이중 실행 0건**), `Ctrl+Y` 및 `Ctrl+Shift+Z` Redo 정상, `Ctrl+B`/`I`/`U` 서식 적용 후 `ProseMirror` 포커스 100% 유지(`editorStillFocused: true`), `Ctrl+F`(찾기 단독) / `Ctrl+H`(바꾸기 확장) 구분 정상, 집중 모드 전환 시 보조바·내부 사이드바 숨김/복원 정상. | **PASS** |
+| **CHK-13** | 온디맨드/지연 로딩 모달 및 뷰 15종 개폐 · A11y · 중첩 `Escape` | `1920x1080` / Dark & Light | 15종(`SettingsModal`, `작품 설정 탭`/`ProjectSettingsModal`, `InfoPage`, `CreateProjectModal`, `TrashModal`, `SnapshotInputModal`, `SnapshotHistoryModal`, `AutoSaveModal`, `DiffViewPane`, `PlantForeshadowingModal`, `ResolveForeshadowingModal`, `ForeshadowingListModal`, `LocalImportModal`, `CharacterStatusExtractModal`, `EpisodeConflictModal`, `EpisodeRecoveryModal`) 전수 확인: 전원 `role="dialog"`·`aria-modal="true"` 보유, `<LazyLoadBoundary>` 오프라인 에러 격리 적용. **`SnapshotHistoryModal` 내 삭제 `alertdialog` 중첩 시 1차 `Escape`는 `alertdialog`만 닫고 부모 모달 유지(`nestedAlertEscapeProtected: true`)**, 2차 `Escape`로 부모 닫힘 확인. 데이터 보호용 `EpisodeConflictModal`·`EpisodeRecoveryModal`은 의도된 `Escape`/백드롭 닫힘 차단 확인. *(일부 닫기 `X` 버튼 `aria-label` 및 포커스 트랩은 `UX-P3-04`·`05` 참고)* | **PASS** *(경미 보완 `UX-P3-04`·`05`)* |
+| **CHK-14** | 빈 작품(0회차) · 초장문/특수문자/이모지 제목 · Dead 버튼 | `1920x1080` / Dark | ① 회차 0건 신규 작품 진입 시 자동 회차 명명 규칙(`제 1화`)으로 첫 에피소드 즉시 생성; 유일 회차를 휴지통으로 이동해 활성 0건이 되면 중앙 안내 문구(`"집필할 회차를 선택하거나 새 회차를 만들어 주세요."`)와 `[새 회차 만들기]` CTA가 노출되며 클릭 즉시 에디터 복구 확인. ② 130자+ 특수문자·이모지 혼합 제목 입력 시 본문 가로 누수 `0px`, `EpisodeSidebar`(`240px`) 내 `153px` 폭에서 `text-overflow: ellipsis`로 깔끔하게 말줄임(`containedInsideSidebar: true`). ③ 집필실 화면 내 버튼 42개 전수 스캔 결과 Dead 버튼 **0건**, 미명명 아이콘 버튼 **0건**. | **PASS** |
+| **CHK-15** | 텍스트 이모지 금지 규칙 (`Coding_Rules.md`) | `src/**` 및 `dist/assets/**` 전수 스캔 | **집필실 관련 모든 컴포넌트·모달·툴바·사이드바·드롭다운 `<option>` 내 텍스트 이모지 `0건`** (`lucide-react` 단일 표준 준수). 단, 워크스페이스 내 타 도구인 `WorldMap.tsx`(모달 헤더·버튼 `📝`, `🎬`, `📂`, `💡`, `🔝`, `🔽`, 문자 `✕`)와 `naming/TargetCategorySelector.tsx`(`🌐`), `naming/WorldbuildingRuleModal.tsx`(`🏷️`), 미라우팅 `AppPage.tsx`(`✅`)에 텍스트 이모지 잔존 확인. | **개선 필요 (`UX-P3-03` Minor)** |
+
+---
+
+## 3. UX 결함 및 마감 개선 목록
+
+| ID | 심각도 | 컴포넌트 / 화면 | 현상 (실측 근거) | 작가 경험 영향 | 개선 제안 |
+|:---:|:---:|:---|:---|:---|:---|
+| **UX-P3-01** | **Major** | `src/components/workspace/writingspace/DiffViewPane.tsx:95, 100, 130, 135` | 스냅샷 비교 화면(`DiffViewPane`)에서 추가/삭제 변경점 스팬이 테마 분기 없이 `bg-green-500/20 text-green-500` 및 `bg-red-500/20 text-red-500`으로 고정되어 있음. 라이트 모드 흰 종이(`#FFFFFF`) 위 실측 명도 대비가 **추가 텍스트 `1.85:1`** (`rgb(0,201,80)` on `rgb(204,244,220)`), **삭제 텍스트 `2.85:1`** (`rgb(251,44,54)` on `rgb(254,213,215)`)에 불과하며 다크 모드 삭제 텍스트도 `3.88:1`로 WCAG AA(`4.5:1`) 미달. | 주간 라이트 모드로 퇴고·버전 비교를 수행하는 작가가 어떤 어절이 추가·삭제되었는지 읽을 때 눈의 피로도가 높고 형광 녹색 글씨가 흰 배경에 묻혀 보임. | `isDark` 분기를 적용해 라이트 모드에서는 `bg-emerald-500/15 text-emerald-800` (대비 `≥ 7:1`) 및 `bg-red-500/15 text-red-800` (대비 `≥ 6.5:1`), 다크 모드에서는 `bg-emerald-500/20 text-emerald-300` 및 `bg-red-500/20 text-red-300`으로 보정. |
+| **UX-P3-02** | **Minor** | `SnapshotHistoryModal.tsx:141, 256-264, 317`<br>`AutoSaveModal.tsx:89`<br>`SnapshotInputModal.tsx:64`<br>`PlantForeshadowingModal.tsx:127`<br>`ResolveForeshadowingModal.tsx:94, 135`<br>`ForeshadowingListModal.tsx:219, 237, 258`<br>`EpisodeSidebar.tsx:703` | 1) **라이트 모드 저대비 배지·보조 텍스트**: 다크 모드 기준 밝은 텍스트(`text-blue-400`, `text-green-400`, `text-purple-400`, `text-yellow-400`, `text-red-400`, `text-[#7480E2]`, `text-gray-400`)가 라이트 모드 모달 카드(`#FFFFFF`/`#F3F4F6`) 위에도 동일 적용되어 스냅샷 유형 배지(`2.28:1`), 메모(`2.53:1`), 복선 비활성 탭(`2.36:1`), 복선 총계 배지(`2.94:1`), 긴급 회수 복선 제목(`2.66:1`)의 대비가 낮음 (`ResolveForeshadowingModal.tsx:135`의 `dark:text-red-300`도 앱이 `.dark` 루트 클래스 대신 `isDark` prop을 사용하므로 미작동).<br>2) **라이트 모드 `hover:text-white` 잔존**: `AutoSaveModal`·`SnapshotInputModal`(`hover:text-gray-200`), `Plant`/`Resolve`/`ForeshadowingListModal` 상단 닫기(`X`) 버튼 및 `EpisodeSidebar` 문서 행 더보기(`⋮`) 버튼에 다크 전용 `hover:text-white hover:bg-white/[0.08]`가 고정되어 라이트 모드에서 마우스 호버 시 아이콘이 흰색으로 변해 배경에 묻힘. | 라이트 모드에서 스냅샷 이력이나 복선 목록을 관리할 때 배지 텍스트가 흐릿하게 보이고, 닫기(`X`)나 회차 더보기(`⋮`) 버튼에 마우스를 올리는 순간 아이콘이 사라지는 시각적 어색함 발생. | 1) 각 모달의 배지·비활성 탭·메모 텍스트에 `isDark` 분기(라이트 시 `-700` 계열 색상 및 `text-gray-600`)를 적용하고 미작동 `dark:` 접두사를 `isDark ? ... : ...`로 통일.<br>2) 닫기(`X`) 및 `EpisodeSidebar` `⋮` 버튼의 호버 클래스를 `isDark ? 'text-gray-400 hover:text-white hover:bg-white/[0.06]' : 'text-gray-500 hover:text-gray-900 hover:bg-black/[0.05]'`로 분기. |
+| **UX-P3-03** | **Minor** | `src/components/workspace/WorldMap.tsx:6471, 6606, 6937, 6970, 6976, 7594, 7600, 7672, 7677, 7749, 7754, 7811, 7867, 7933, 8215, 8217, 8313, 8318`<br>`src/components/workspace/naming/TargetCategorySelector.tsx:189`<br>`src/components/workspace/naming/WorldbuildingRuleModal.tsx:59`<br>`src/pages/AppPage.tsx:16` | **집필실(`WritingSpace` 및 하위 전체)은 이모지 0건으로 100% 준수**되었으나, 동일 워크스페이스(`WorkspaceLayoutManager` 분할 화면으로 집필실 옆에 나란히 띄울 수 있는 서브 도구)인 `WorldMap.tsx`(모달 제목·레이어 버튼의 `📝`, `🎬`, `📂`, `💡`, `🔝`, `🔽` 및 닫기 문자 `✕`)와 작명 엔진(`TargetCategorySelector` `<optgroup label="🌐 ...">`, `WorldbuildingRuleModal` `🏷️`) 및 현재 라우터에서 미사용 중인 `AppPage.tsx`(`✅`)에 OS 텍스트 이모지가 남아 있음 (`dist/assets/WorldMap-*.js` 번들 포함 확인). | 작가가 집필실과 세계관 지도·작명 엔진을 좌우 Split View로 동시에 띄워 집필할 때, 집필실의 정제된 `lucide-react` 아이콘 톤앤매너와 서브 도구의 OS 컬러 이모지/문자 `✕` 간 시각적 일관성이 깨지며 `Coding_Rules.md`의 텍스트 이모지 전면 금지 규칙에 저촉됨. | `WorldMap.tsx` 및 작명 엔진의 잔여 텍스트 이모지와 문자 `✕`를 대응 `lucide-react` 아이콘(`<Edit3 />`, `<Film />`, `<FolderPlus />`, `<Lightbulb />`, `<ArrowUpToLine />`, `<ArrowDownToLine />`, `<Tag />`, `<X />`) 및 순수 텍스트 `<optgroup>` 라벨로 치환하고, 미참조 레거시 `AppPage.tsx`는 정리 검토. |
+| **UX-P3-04** | **Minor** | `FindReplaceBar.tsx:218`<br>`AutoSaveModal.tsx:86`<br>`SnapshotInputModal.tsx:61`<br>`SnapshotHistoryModal.tsx:114`<br>`TrashModal.tsx:55`<br>`PlantForeshadowingModal.tsx:124`<br>`ResolveForeshadowingModal.tsx:91`<br>`ForeshadowingListModal.tsx:234`<br>`LocalImportModal.tsx:293`<br>`CharacterStatusExtractModal.tsx:233`<br>`WorkspacePage.tsx:1908` | 집필실 기본 툴바·사이드바의 아이콘 버튼 42개는 모두 접근성 이름(`aria-label` 또는 `title`)을 갖추고 있으나, `FindReplaceBar` 우측 닫기(`X`) 버튼, 집필실 지연 로딩 모달 9종의 우측 상단 닫기(`X`) 아이콘 전용 버튼, 프로젝트 목록 카드의 우측 상단 휴지통 삭제 아이콘 버튼(`WorkspacePage.tsx:1908`, `type="button"`도 미지정)에 `aria-label="닫기"` / `aria-label="프로젝트 삭제"`가 누락되어 있음 (`SettingsModal`, `CreateProjectModal`, `ProjectSettingsModal`, `LazyLoadBoundary`에는 `aria-label="닫기"` 기적용). | 스크린리더 또는 키보드 내비게이션을 사용하는 작가가 모달 상단 닫기 버튼이나 찾기 바 닫기 버튼에 포커스했을 때 버튼의 용도를 음성으로 안내받지 못함. | 해당 아이콘 전용 닫기(`X`) 버튼 10곳에 `aria-label="닫기"` `title="닫기"`를, 프로젝트 카드 삭제 버튼에 `type="button"` `aria-label={`${project.name} 삭제`}`를 일괄 부여. |
+| **UX-P3-05** | **Minor** | 집필실 및 워크스페이스 포털 모달 공통 (`SettingsModal`, `TrashModal`, `SnapshotHistoryModal`, `AlertConfirmContext` 등) | 모든 모달에 `role="dialog"`(또는 `alertdialog`), `aria-modal="true"`, `Escape` 닫기(중첩 보호 포함)가 구현되어 있으나, 키보드 `Tab` / `Shift+Tab` 순환을 모달 내부로 가두는 포커스 트랩(Focus Trap)과 모달 닫힘 후 원래 트리거 버튼으로의 포커스 복귀, 그리고 `AlertConfirmContext` 오픈 시 `[확인]`/`[취소]` 버튼 자동 포커스가 적용되어 있지 않음. | 키보드 위주로 집필하는 작가가 모달을 연 뒤 `Tab` 키를 여러 번 누르면 포커스가 백드롭 뒤쪽의 비활성 툴바·사이드바로 빠져나가거나, 확인창(`showConfirm`)을 `Enter` 키 한 번으로 즉시 승인하기 어려움. | 경량 공통 `useModalFocusTrap(dialogRef, isOpen)` 훅을 도입해 첫 포커스 가능 요소(또는 `autoFocus` 지정 인풋 / `AlertConfirmContext`의 확인 버튼)로 초기 포커스를 이동시키고 `Tab`/`Shift+Tab` 래핑 및 언마운트 시 `previousActiveElement.focus()` 복귀를 지원. |
+| **UX-P3-06** | **Polish** | `src/components/Sidebar.tsx:66-76` | 브라우저 창 너비가 `768px` 미만으로 줄어들 때 좌측 전역 `Sidebar`를 자동으로 접는(`setCollapsed(true)`) 반응형 로직이 단방향으로만 동작하여, 작가가 잠시 창을 좁혔다가 다시 데스크톱 전체 화면(`1920px` 등)으로 최대화했을 때 전역 사이드바가 아이콘 전용(`64px`) 접힘 상태로 남아 수동으로 `사이드바 펼치기`를 눌러야 함. | 화면 분할(OS Snap)로 참고 자료와 브라우저를 반반 띄웠다가 다시 전체 화면으로 집필실을 넓혔을 때 메뉴 라벨과 `프로젝트 목록` 버튼이 자동으로 펼쳐지지 않아 작은 마찰이 발생함. | 사용자가 수동으로 접기 버튼을 누른 경우(`userManuallyCollapsedRef`)는 존중하되, 반응형 축소에 의해 자동 접힘된 경우에만 `window.innerWidth >= 1024` 복귀 시 자동 펼침(`setCollapsed(false)`)되도록 보완 제안. |
+
+---
+
+## 4. 감사 종료 및 환경 정리 확인
+
+1. **소스 코드 무수정 및 사용자 코드 보존 원칙 준수**: 감사 과정에서 에이전트에 의한 `src/`, `index.html`, `vite.config.ts`, `package.json` 등 애플리케이션 소스·스타일 파일 수정 **`0건`** (사용자가 별도 저장한 `src/App.tsx` 포매팅 변경분은 임의 수정 없이 100% 원형 보존).
+2. **라이브 DB 무오염**: 모든 실 Chrome 동적 검증은 `context.route('**/*.supabase.co/**')` 100% 로컬 모킹으로 격리 실행되어 운영 Supabase 프로젝트에 단 1건의 읽기/쓰기도 발생하지 않음.
+3. **임시 서버 및 스크립트 정리**: 프로덕션 검증용 `vite preview` 프로세스(포트 `4199`) 및 임시 감사 스크립트/결과 JSON 정리 완료.
